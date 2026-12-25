@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import { parseOkfDocument, type OkfDocument } from '../okf/index.js';
+import { readFreshness, type FreshnessReport } from '../freshness/index.js';
 
 export const KNOWLEDGE_TOKENIZER_VERSION = 'zh-CN-word-unicode61-v1';
 const segmenter = new Intl.Segmenter('zh-CN', { granularity: 'word' });
@@ -13,6 +14,7 @@ export interface SearchBudget {
 export interface KnowledgeSearchHit {
   readonly document: OkfDocument;
   readonly match: 'literal' | 'fts';
+  readonly freshness: FreshnessReport;
 }
 export interface KnowledgeSearchResult {
   readonly hits: readonly KnowledgeSearchHit[];
@@ -42,7 +44,7 @@ function order(a: SearchRow, b: SearchRow): number {
 function literal(row: SearchRow, query: string): boolean {
   return `${row.concept_id}\n${row.source}`.toLowerCase().includes(query.toLowerCase());
 }
-function mergeHits(fts: SearchRow[], scanned: SearchRow[], options: { query: string; limit: number }): readonly KnowledgeSearchHit[] {
+function mergeHits(fts: SearchRow[], scanned: SearchRow[], options: { query: string; limit: number }): readonly Omit<KnowledgeSearchHit, 'freshness'>[] {
   const { query, limit } = options;
   const candidates = new Map<number, SearchRow>();
   for (const row of fts) candidates.set(row.id, row);
@@ -67,6 +69,8 @@ export function searchKnowledge(db: Database.Database, text: string, budget: Sea
   const fts = ftsRows(db, query, limit);
   const scanned = db.prepare('SELECT * FROM nodes ORDER BY pack_id COLLATE BINARY, concept_id COLLATE BINARY LIMIT ?')
     .all(scanLimit + 1) as SearchRow[];
-  return Object.freeze({ hits: mergeHits(fts, scanned.slice(0, scanLimit), { query, limit }),
+  const hits = mergeHits(fts, scanned.slice(0, scanLimit), { query, limit }).map(hit => Object.freeze({ ...hit,
+    freshness: readFreshness(db, hit.document.key!)! }));
+  return Object.freeze({ hits: Object.freeze(hits),
     literalScanTruncated: scanned.length > scanLimit });
 }

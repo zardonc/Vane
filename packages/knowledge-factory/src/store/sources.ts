@@ -45,3 +45,10 @@ export function assertExternalCache(cacheDirectory: string, roots: readonly stri
     }
   }
 }
+/** Internal derived files must remain physically inside the verified cache, including junction aliases. */
+export function assertWithinCache(path: string, cacheDirectory: string): void {
+  const child = relative(physicalPath(cacheDirectory), physicalPath(path));
+  if (isAbsolute(child) || child === '..' || child.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`)) {
+    throw new Error('Batch staging path must stay physically inside the external cache');
+  }
+}

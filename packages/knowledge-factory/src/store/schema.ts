@@ -23,5 +23,18 @@ export function initializeSchema(db: Database.Database): void {
       sha256 TEXT NOT NULL, PRIMARY KEY(pack_id, rel_path)
     );
     CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS node_freshness (
+      node_id INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+      config_json TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'unknown', report_json TEXT
+    );
+    CREATE TABLE IF NOT EXISTS write_batches (
+      id TEXT PRIMARY KEY, pack_id TEXT NOT NULL COLLATE BINARY,
+      paths_json TEXT NOT NULL, status TEXT NOT NULL, result_json TEXT
+    );
+    CREATE TABLE IF NOT EXISTS write_scopes (
+      batch_id TEXT NOT NULL REFERENCES write_batches(id),
+      pack_id TEXT NOT NULL COLLATE BINARY, rel_path TEXT NOT NULL COLLATE BINARY,
+      path_key TEXT NOT NULL UNIQUE, PRIMARY KEY(pack_id, rel_path)
+    );
   `);
 }

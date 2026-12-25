@@ -13,7 +13,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run --root ../.. packages/knowledge-factory/tests",
     "demo:okf": "tsx src/okf/demo.ts",
-    "demo:search": "tsx src/search/demo.ts"
+    "demo:search": "tsx src/search/demo.ts",
+    "demo:freshness": "tsx src/freshness/demo.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",

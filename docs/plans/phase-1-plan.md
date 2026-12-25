@@ -107,6 +107,18 @@ M0 协议勘测:     [P1-01]
   - `pnpm --filter @vane/knowledge-factory test` 通过 **T07** 用例：5,000 篇中英文档语料增量更新 `≤ 1s`；行号移动不误报 `stale`、内容变更准确标 `stale`；环路依赖不死循环；6 跳依赖在第 5 跳截断并带提示。
   - `pnpm run lint && pnpm run typecheck && pnpm run build` 通过，ESLint 确认 `@vane/knowledge-factory` 零逆向依赖。
 
+- **用户已确认的 P1-04 规则（2026-12-25）**：
+  - 公共锚点／新鲜度／显式批次和只读图查询接口使用真实临时源码与 SQLite 测试；已授权在相同接口范围内补充验证，无需重复确认。UI 与 Librarian 不在授权范围内。
+  - 锚点行号 1-based inclusive；CRLF/LF 统一 LF，选中行以 LF 拼接、UTF-8 SHA-256，不额外加末尾换行。内容哈希重定位，单独行号移动不使知识过期。缺校验基准／来源为显式 `unknown`；内容变化或无法定位为 `stale`。
+  - 重定位行号只存外置缓存，不重写 Markdown。多个相同内容候选优先仍匹配的缓存行号、否则最小行号，并报告语义身份未消歧。
+  - 既有可选 `stale_after` 遵循 ADR-0002：日期在 UTC 日初到期，时间戳要求 RFC3339 显式偏移；已到期为 `stale`，无效期限不能判 `fresh`。未来期限不替代缺失的内容锚点基准。
+  - `beginWriteBatch` 只记录指定知识包与路径范围、设置 `updating`；`commitWriteBatch` 只应用调用方显式提供的文档（可以是范围子集）及乐观 `base_sha256`，不自动修改无关 Markdown。不新增 `synced_hash` 等生产者必填字段。
+  - 提交前全量验证／外置暂存，重叠范围锁和哈希冲突拦截；失败恢复所有尝试过的原件，新建文件删除。恢复失败保留原件／清单证据、锁和 `updating`，返回 `recovery_required`，不声称成功恢复。
+  - 显式提交的源码写入已获授权；自动发现、索引和校验继续只读。只保证进程内失败时 all-or-restore，不承诺多文件操作系统／断电原子性，也不实现本任务之外的恢复工作流。
+  - 图查询只有 SQLite 只读接口，无运行态 Agent／逆向导入／源码写入；关系按包及大小写敏感身份传播，环路去重，默认 5 跳并报告截断。
+  - T07 初始 5,000 篇真实中英文档入库在计时外；代表性单篇变化加锚点行移，计时包含完整增量目录读取、哈希、解析／索引、新鲜度与图刷新，必须 `≤1000ms`，不替换为模拟计时。
+  - API／限制与安全演示见 `packages/knowledge-factory/src/freshness/README.md`；红绿和验证证据见 `packages/knowledge-factory/tests/P1-04-evidence.md`。父线程集成后暂停人工验收。
+
 ---
 
 ### Milestone 2：Phase 1A-0 核心 — 网关、执行模型与单写者守护进程

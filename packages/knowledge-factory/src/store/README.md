@@ -45,7 +45,7 @@ frontmatter. Original source, unknown fields and original source SHA are retaine
 
 `openKnowledgeIndex` creates/opens `<cacheDirectory>/knowledge-index.db` and reads
 the current snapshot. `opening.rebuildReason` is `new`, `icu`, `tokenizer`, `schema`,
-or `null`. `schema_meta` stores `schema_version=1`, `icu_version=process.versions.icu`
+or `null`. `schema_meta` stores `schema_version=2`, `icu_version=process.versions.icu`
 and `tokenizer_version=zh-CN-word-unicode61-v1`. An ICU/tokenizer mismatch clears
 all derived rows and indexes the supplied **current** source snapshot in one
 transaction. Parsing/indexing failure rolls back rows and metadata; opening throws
@@ -59,11 +59,14 @@ case-sensitive unique `(pack_id, concept_id)` key. `edges.source_id` cascades on
 source deletion; its `target_id` is a normalized concept ID in the source pack and
 has **no target foreign key**, so unresolved references survive. Only normalized
 concept relations are stored as edges; other original targets remain in source.
-No graph traversal or freshness API is exposed. Connections use WAL, NORMAL,
+P1-04 adds `node_freshness`, `write_batches` and `write_scopes` to the five original
+tables, with `schema_version=2`. Readonly graph, derived freshness, scoped explicit
+writer APIs and their limits are documented in `../freshness/README.md`.
+Connections use WAL, NORMAL,
 busy timeout 5000 ms and foreign keys ON. The caller owns connection lifetime and
 single-writer scheduling.
 
-Refresh hashes all current files using the parser's SHA-256 and changes index rows
+Refresh decodes and hashes all current files with the parser's exact UTF-8 SHA-256 semantics, parses only changed files and changes index rows
 only for changed/new files; unchanged hashes skip index writes. Deleted files and
 concepts that become unmarked Markdown lose nodes, FTS rows and outgoing edges.
 Nonconcept files still have hash rows. Duplicate normalized source identities are
