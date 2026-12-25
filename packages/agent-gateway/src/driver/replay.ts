@@ -6,7 +6,7 @@ export type ReplayScript = readonly ReplayStep[] | ((request: TurnRequest, sessi
 
 function snapshot(script: readonly ReplayStep[]): readonly ReplayStep[] {
   return Object.freeze(script.map((step) => {
-    if (step.type === 'usage') return Object.freeze({ ...step, lifetime: Object.freeze({ ...step.lifetime }),
+    if (step.type === 'usage') return Object.freeze({ ...step, ...(step.lifetime ? { lifetime: Object.freeze({ ...step.lifetime }) } : {}),
       ...(step.lastCall ? { lastCall: Object.freeze({ ...step.lastCall }) } : {}) });
     if (step.type === 'permission_requested') return Object.freeze({ ...step, request: Object.freeze({ ...step.request }) });
     return Object.freeze({ ...step });
@@ -44,7 +44,7 @@ function recordUsage(session: ReplaySession, usage: TokenUsage): void {
 }
 async function* replayStep(step: ReplayStep, execution: ReplayExecution): AsyncGenerator<NormalizedAgentEvent, boolean> {
   const { session, state, request, canceled, emit } = execution;
-  if (step.type === 'usage') recordUsage(session, step.lifetime);
+  if (step.type === 'usage' && step.lifetime) recordUsage(session, step.lifetime);
   if (step.type === 'disconnected') {
     state.active = false;
     session.status = 'tainted';

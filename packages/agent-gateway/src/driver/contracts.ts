@@ -39,7 +39,7 @@ export type AgentEventPayload =
   | { readonly type: 'text_delta'; readonly text: string }
   | { readonly type: 'permission_requested'; readonly request: PermissionRequest }
   | { readonly type: 'permission_resolved'; readonly requestId: string; readonly decision: PermissionDecision }
-  | { readonly type: 'usage'; readonly lifetime: TokenUsage; readonly lastCall?: TokenUsage; readonly contextTokens?: number; readonly contextWindowTokens?: number }
+  | { readonly type: 'usage'; readonly lifetime?: TokenUsage; readonly lastCall?: TokenUsage; readonly contextTokens?: number; readonly contextWindowTokens?: number }
   | { readonly type: 'provider_compaction'; readonly reason: 'compaction' | 'truncation' }
   | { readonly type: 'write_receipt'; readonly operationId: string; readonly path: string }
   | { readonly type: 'disconnected'; readonly writeReceipt: 'lost' | 'none'; readonly retrySafe: false }
