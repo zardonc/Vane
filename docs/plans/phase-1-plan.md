@@ -79,6 +79,13 @@ M0 协议勘测:     [P1-01]
   - `pnpm --filter @vane/knowledge-factory test` 通过 **C1** 用例：双包同相对路径不冲突、仅含 `type` 合法、顶层 `superseded_by` 替代链可跟且非 `deprecated` 告警、解析前后原文件 `sha256` 100% 不变。
   - 在临时 Git 仓执行探测后，`git status --porcelain` 为空（0 文件写入目标目录）。
 
+- **用户已确认的 P1-02 schema（2026-12-25）**：
+  - `x_console.relations` 为 `{type, target}` 列表；`type` 仅 `depends_on` / `derived_from`，`target` 按 OKF 文档相对 / Bundle 根相对 URI 路径规则解析。
+  - `x_console.anchors` 为 `{path, lines, sha256}` 列表；`lines = [start, end]`，1-based inclusive，SHA-256 为 64 位十六进制。此任务仅解析，不实现锚点文件校验。
+  - `entry_node` 正文以 UTF-8 字节计，默认内联预算固定 `≤4096`；超预算仍可解析并完整保留正文，必须告警且 `defaultInlineEligible = false`，不截断、不覆盖预算。
+  - 不引入 `synced_hash` 或其他未经确认的必填字段；未知字段及原文无损保留。层字段保留生产者原值。
+  - 公开 API 与安全临时仓演示见 `packages/knowledge-factory/src/okf/README.md`；当前任务不含后续索引或项目初始化。
+
 #### `P1-03` `better-sqlite3` 外置索引、ICU 版本检测与中英/字面混合检索
 
 - **前置依赖**：`P1-02`

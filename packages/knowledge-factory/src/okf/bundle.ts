@@ -1,0 +1,53 @@
+import { parseOkfDocument, type OkfDocument, type OkfDocumentInput, type OkfWarning } from './index.js';
+import { freezeValue } from './values.js';
+
+export interface OkfBundleInput {
+  readonly packId: string;
+  readonly documents: readonly Omit<OkfDocumentInput, 'packId'>[];
+}
+export interface OkfReplacement {
+  readonly state: 'resolved' | 'missing' | 'cycle' | 'external' | 'invalid' | 'asset';
+  readonly chain: readonly string[];
+  readonly target: readonly [string, string] | null;
+}
+export interface OkfBundle {
+  readonly packId: string;
+  readonly documents: readonly OkfDocument[];
+  readonly replacements: Readonly<Record<string, OkfReplacement>>;
+  readonly warnings: readonly OkfWarning[];
+}
+function replacement(start: OkfDocument, byId: ReadonlyMap<string, OkfDocument>): OkfReplacement {
+  const chain: string[] = [];
+  const visited = new Set<string>();
+  let current = start;
+  while (current.conceptId !== null) {
+    const id = current.conceptId;
+    chain.push(id);
+    if (visited.has(id)) return { state: 'cycle', chain, target: null };
+    visited.add(id);
+    const next = current.supersededBy;
+    if (!next) return { state: 'resolved', chain, target: current.key };
+    if (next.kind !== 'concept') return { state: next.kind, chain, target: null };
+    const found = byId.get(next.conceptId);
+    if (!found) return { state: 'missing', chain: [...chain, next.conceptId], target: null };
+    current = found;
+  }
+  return { state: 'invalid', chain, target: null };
+}
+/** Parsing and replacement traversal only; no disk reads, indexing, or write-back. */
+export function parseOkfBundle(input: OkfBundleInput): OkfBundle {
+  const documents = input.documents.map(document => parseOkfDocument({ ...document, packId: input.packId }));
+  const byId = new Map<string, OkfDocument>();
+  for (const document of documents) {
+    if (document.conceptId === null) continue;
+    if (byId.has(document.conceptId)) throw new Error(`Duplicate concept identity: ${document.conceptId}`);
+    byId.set(document.conceptId, document);
+  }
+  const replacements: Record<string, OkfReplacement> = Object.create(null);
+  const warnings = documents.flatMap(document => document.warnings);
+  for (const [id, document] of byId) {
+    replacements[id] = replacement(document, byId);
+    if (replacements[id].state !== 'resolved') warnings.push({ code: `replacement-${replacements[id].state}`, message: `Replacement for ${id} is ${replacements[id].state}` });
+  }
+  return freezeValue({ packId: input.packId, documents, replacements, warnings });
+}
