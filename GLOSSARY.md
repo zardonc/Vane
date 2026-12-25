@@ -7,9 +7,11 @@
 | **Project（项目）** | 绑定本地目录（可选 Git 仓）、已挂载知识包及运行态任务账本的工作空间单元 | 项目 |
 | **ZeroLLM / BYO-Agent** | 底座不接模型 API Key、不内置推理循环，仅通过通用协议或官方原生接口调度本机已安装的外部 Agent | 本地连接你已有的 AI 工具 |
 | **单写者架构（Single-Writer Daemon）** | Vane 运行态由本地守护进程作为全局唯一数据库写者；CLI 与 MCP 为零原生依赖薄代理，桌面未开时自动无窗口拉起守护进程 | 后台本地服务 |
-| **`Role`（系统角色抽象）** | 定义权限边界、允许写域与默认驱动的系统层抽象（不向模型硬编码注入特定提示词），首版内置 `Worker` 与 `Librarian` | 执行角色 / 管理员 |
-| **`Librarian`（知识库管理员）** | 专用于执行 `kind: 'kb_maintenance'` 知识库维护特殊任务的系统专属角色，可绑定任意外部 Agent，仅通过影子提案更新 L2 知识 | 知识库管理员 |
-| **`Task` / `Run` / `Step`** | `Task` 是逻辑任务单元（含 `in_review` 与 `paused`）；`Run` 是某次具体执行尝试；`Step` 是流程模板中的单步定义，实例化为独立 `Task` | 任务 / 本次执行 / 步骤 |
+| **`Role`（系统角色抽象）** | 定义权限边界、允许写域与默认 `Runner` 的系统层抽象（不向模型硬编码注入特定提示词），首版内置 `Worker` 与 `Librarian` | 执行角色 / 管理员 |
+| **`Runner`（执行器配置）** | 外部 Agent 的可复用执行配置与并发槽位实体（绑定驱动类型、命令/模型参数、`maxConcurrency` 与上下文轮换策略），由 `Role` 默认指向并可按 `Task` 覆写 | AI 执行配置 |
+| **`Session`（底层 CLI 会话）** | 对应外部 CLI 的一次真实会话/线程（`active`/`idle`/`rotated`/`tainted`/`closed`），强绑定单个 `(Task, Runner)` 绝不跨任务共享；上下文超阈值、方向跑偏或换 Runner 时自动轮换新会话并注入接续卡 | 底层 AI 会话 |
+| **`Librarian`（知识库管理员）** | 专用于执行 `kind: 'kb_maintenance'` 知识库维护特殊任务的系统专属角色，可绑定任意 `Runner`，每次运行强制新开干净 `Session` 并仅通过影子提案更新 L2 知识 | 知识库管理员 |
+| **`Task` / `Run` / `Step`** | `Task` 是逻辑任务单元（`1:N` 对应 `Run` 与 `Session`，含 `in_review` 与 `paused`）；`Run` 是某次具体执行尝试；`Step` 是流程模板中的单步定义，实例化为独立 `Task` | 任务 / 本次执行 / 步骤 |
 | **`Runbook`（流程模板）** | 由若干声明独立输出写域与 `dependsOn` 依赖的 `Step` 组成的静态流程模板（非低代码条件流引擎），首版内置「提案—审校 Runbook」 | 协作流程模板 |
 | **OKF Concept ID / 内部主键** | 对齐 OKF v0.3 的概念标识（Bundle 内相对路径去掉 `.md`）；底座内部主键为 `(pack_id, rel_path_without_ext)` 防跨包冲突 | 文档路径 / 知识条目 |
 | **知识工厂（L0～L3）** | 按信任度与生命周期分四层：L0 运行账本、L1 原始素材与 `flag_observation`、L2 项目可写编译知识、L3 跨项目只读共享包与 Skills | 项目知识 / 共享技能库 |
