@@ -1,0 +1,81 @@
+/** All control commands and events refer to this exact execution revision. */
+export interface ExecutionIdentity {
+  readonly runId: string;
+  readonly runEpoch: number;
+  readonly expectedTurnId: string;
+  readonly requirementRevision: number;
+}
+
+export interface SessionHandle {
+  readonly sessionId: string;
+  readonly taskId: string;
+  readonly runnerId: string;
+  readonly externalSessionId?: string;
+}
+
+export interface SessionRequest {
+  readonly taskId: string;
+  readonly runnerId: string;
+  readonly cwd: string;
+}
+
+export interface PermissionRequest {
+  readonly requestId: string;
+  readonly description: string;
+}
+export type PermissionDecision = 'allow' | 'deny';
+
+/** Lifetime usage is accounting, never exact context occupancy. */
+export interface TokenUsage {
+  readonly totalTokens: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cachedInputTokens?: number;
+  readonly reasoningOutputTokens?: number;
+}
+
+export type AgentEventPayload =
+  | { readonly type: 'turn_started' }
+  | { readonly type: 'text_delta'; readonly text: string }
+  | { readonly type: 'permission_requested'; readonly request: PermissionRequest }
+  | { readonly type: 'permission_resolved'; readonly requestId: string; readonly decision: PermissionDecision }
+  | { readonly type: 'usage'; readonly lifetime: TokenUsage; readonly lastCall?: TokenUsage; readonly contextTokens?: number; readonly contextWindowTokens?: number }
+  | { readonly type: 'provider_compaction'; readonly reason: 'compaction' | 'truncation' }
+  | { readonly type: 'write_receipt'; readonly operationId: string; readonly path: string }
+  | { readonly type: 'disconnected'; readonly writeReceipt: 'lost' | 'none'; readonly retrySafe: false }
+  | { readonly type: 'turn_completed'; readonly status: 'completed' | 'interrupted' | 'failed'; readonly reason?: string };
+
+export type NormalizedAgentEvent = AgentEventPayload & {
+  readonly identity: ExecutionIdentity;
+  readonly sessionId: string;
+  readonly sequence: number;
+};
+
+export interface TurnRequest {
+  readonly identity: ExecutionIdentity;
+  readonly prompt: string;
+  /** Deterministic caller-produced handoff; the driver never generates a model summary. */
+  readonly handoff?: string;
+  readonly onPermission?: (request: PermissionRequest, identity: ExecutionIdentity) => Promise<PermissionDecision>;
+}
+
+export interface TurnHandle {
+  readonly identity: ExecutionIdentity;
+  readonly sessionId: string;
+  /** Single-consumer stream. A disconnected stream must never be automatically retried. */
+  readonly events: AsyncIterable<NormalizedAgentEvent>;
+}
+
+export type SteerResult =
+  | { readonly status: 'accepted'; readonly identity: ExecutionIdentity }
+  | { readonly status: 'rejected'; readonly reason: 'unsupported'; readonly requiresHandoff: true }
+  | { readonly status: 'rejected'; readonly reason: 'stale_identity' | 'turn_not_active'; readonly requiresHandoff: false };
+
+export interface AgentDriver {
+  startSession(request: SessionRequest): Promise<SessionHandle>;
+  resumeSession(session: SessionHandle, request: SessionRequest): Promise<SessionHandle>;
+  closeSession(session: SessionHandle): Promise<void>;
+  startTurn(session: SessionHandle, request: TurnRequest): Promise<TurnHandle>;
+  steerTask(turn: TurnHandle, identity: ExecutionIdentity, prompt: string): Promise<SteerResult>;
+  interruptTurn(turn: TurnHandle, identity: ExecutionIdentity): Promise<void>;
+}
