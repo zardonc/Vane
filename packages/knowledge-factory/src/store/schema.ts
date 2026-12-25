@@ -1,0 +1,27 @@
+import type Database from 'better-sqlite3';
+
+export function initializeSchema(db: Database.Database): void {
+  db.pragma('journal_mode = WAL');
+  db.pragma('synchronous = NORMAL');
+  db.pragma('busy_timeout = 5000');
+  db.pragma('foreign_keys = ON');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS nodes (
+      id INTEGER PRIMARY KEY, pack_id TEXT NOT NULL COLLATE BINARY,
+      concept_id TEXT NOT NULL COLLATE BINARY, rel_path TEXT NOT NULL,
+      source TEXT NOT NULL, sha256 TEXT NOT NULL,
+      UNIQUE(pack_id, concept_id)
+    );
+    CREATE TABLE IF NOT EXISTS edges (
+      source_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+      type TEXT NOT NULL, target_id TEXT NOT NULL,
+      PRIMARY KEY(source_id, type, target_id)
+    );
+    CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(text, tokenize='unicode61');
+    CREATE TABLE IF NOT EXISTS file_hashes (
+      pack_id TEXT NOT NULL COLLATE BINARY, rel_path TEXT NOT NULL COLLATE BINARY,
+      sha256 TEXT NOT NULL, PRIMARY KEY(pack_id, rel_path)
+    );
+    CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+  `);
+}

@@ -2,7 +2,9 @@
 
 The public package entry exports `parseOkfDocument`, `parseOkfBundle`,
 `resolveOkfReference`, and `discoverProject`, plus their readonly input/output types.
-The library has no reverse dependencies, indexing, initialization, or write-back.
+The parser has no indexing, initialization, or write-back. The library has no
+reverse dependencies. External indexing/search now has a separate public API,
+documented in `../store/README.md` (P1-03).
 
 ## Confirmed schema
 
