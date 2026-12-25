@@ -1,0 +1,13 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": "src",
+    "outDir": "dist",
+    "composite": true
+  },
+  "references": [
+    { "path": "../knowledge-factory" },
+    { "path": "../agent-gateway" }
+  ],
+  "include": ["src"]
+}

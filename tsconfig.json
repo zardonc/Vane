@@ -1,0 +1,10 @@
+{
+  "files": [],
+  "references": [
+    { "path": "packages/knowledge-factory" },
+    { "path": "packages/agent-gateway" },
+    { "path": "packages/orchestrator" },
+    { "path": "packages/workbench-ui" },
+    { "path": "apps/desktop" }
+  ]
+}

@@ -1,0 +1,41 @@
+# Local environment & private developer docs
+LOCAL-DEV-ENV.md
+
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build & typecheck outputs
+dist/
+out/
+build/
+release/
+target/
+*.tsbuildinfo
+
+# Runtime data, local databases & logs
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Test & coverage artifacts
+coverage/
+.vitest/
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json

@@ -1,0 +1,22 @@
+{
+  "name": "@vane/agent-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "^2.16.1",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "@vane/knowledge-factory": "workspace:*",
+    "zod": "^4.6.7"
+  }
+}
