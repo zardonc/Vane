@@ -1,0 +1,839 @@
+{
+  "source": "real-installed-cli",
+  "driver": "agy",
+  "handshakeOnly": false,
+  "ok": true,
+  "configUnchanged": true,
+  "messages": [
+    {
+      "direction": "sent",
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "initialize",
+      "params": {
+        "protocolVersion": 1,
+        "clientInfo": {
+          "name": "[redacted]",
+          "version": "[redacted]"
+        },
+        "clientCapabilities": {
+          "fs": {
+            "readTextFile": false,
+            "writeTextFile": false
+          },
+          "terminal": false
+        }
+      }
+    },
+    {
+      "direction": "received",
+      "jsonrpc": "2.0",
+      "result": {
+        "protocolVersion": 1,
+        "agentCapabilities": {
+          "loadSession": true,
+          "load_session": true,
+          "promptCapabilities": {
+            "image": true,
+            "audio": true,
+            "embeddedContext": true
+          },
+          "sessionCapabilities": {
+            "resume": {},
+            "close": {},
+            "load": {},
+            "list": {},
+            "additionalDirectories": {},
+            "fork": {}
+          },
+          "session_capabilities": {
+            "resume": {},
+            "close": {},
+            "load": {},
+            "list": {},
+            "additionalDirectories": {},
+            "fork": {}
+          },
+          "mcpCapabilities": {
+            "http": true
+          },
+          "mcp_capabilities": {
+            "http": true
+          },
+          "auth": {
+            "logout": {}
+          },
+          "_meta": {
+            "antigravity": {
+              "tier": true,
+              "systemPrompt": {
+                "append": true
+              },
+              "autoReview": true,
+              "turnUsage": true
+            }
+          }
+        },
+        "agentInfo": {
+          "name": "[redacted]",
+          "version": "[redacted]"
+        },
+        "authMethods": [
+          {
+            "id": "id-1",
+            "name": "[redacted]",
+            "description": "[redacted]"
+          },
+          {
+            "id": "id-2",
+            "name": "[redacted]",
+            "description": "[redacted]"
+          },
+          {
+            "id": "id-3",
+            "name": "[redacted]",
+            "description": "[redacted]"
+          }
+        ]
+      },
+      "id": 1
+    },
+    {
+      "direction": "sent",
+      "jsonrpc": "2.0",
+      "id": 2,
+      "method": "session/new",
+      "params": {
+        "cwd": "[redacted]",
+        "mcpServers": []
+      }
+    },
+    {
+      "direction": "received",
+      "jsonrpc": "2.0",
+      "result": {
+        "sessionId": "id-4",
+        "models": {
+          "availableModels": [
+            {
+              "modelId": "[redacted]",
+              "name": "[redacted]"
+            },
+            {
+              "modelId": "[redacted]",
+              "name": "[redacted]"
+            },
+            {
+              "modelId": "[redacted]",
+              "name": "[redacted]"
+            },
+            {
+              "modelId": "[redacted]",
+              "name": "[redacted]"
+            },
+            {
+              "modelId": "[redacted]",
+              "name": "[redacted]"
+            },
+            {
+              "modelId": "[redacted]",
+              "name": "[redacted]"
+            },
+            {
+              "modelId": "[redacted]",
+              "name": "[redacted]"
+            },
+            {
+              "modelId": "[redacted]",
+              "name": "[redacted]"
+            },
+            {
+              "modelId": "[redacted]",
+              "name": "[redacted]"
+            },
+            {
+              "modelId": "[redacted]",
+              "name": "[redacted]"
+            },
+            {
+              "modelId": "[redacted]",
+              "name": "[redacted]"
+            },
+            {
+              "modelId": "[redacted]",
+              "name": "[redacted]"
+            },
+            {
+              "modelId": "[redacted]",
+              "name": "[redacted]"
+            },
+            {
+              "modelId": "[redacted]",
+              "name": "[redacted]"
+            },
+            {
+              "modelId": "[redacted]",
+              "name": "[redacted]"
+            },
+            {
+              "modelId": "[redacted]",
+              "name": "[redacted]"
+            },
+            {
+              "modelId": "[redacted]",
+              "name": "[redacted]"
+            },
+            {
+              "modelId": "[redacted]",
+              "name": "[redacted]"
+            },
+            {
+              "modelId": "[redacted]",
+              "name": "[redacted]"
+            },
+            {
+              "modelId": "[redacted]",
+              "name": "[redacted]"
+            },
+            {
+              "modelId": "[redacted]",
+              "name": "[redacted]"
+            },
+            {
+              "modelId": "[redacted]",
+              "name": "[redacted]"
+            },
+            {
+              "modelId": "[redacted]",
+              "name": "[redacted]"
+            }
+          ],
+          "currentModelId": "[redacted]"
+        },
+        "modes": {
+          "currentModeId": "[redacted]",
+          "availableModes": [
+            {
+              "id": "id-5",
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "id": "id-6",
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "id": "id-7",
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "id": "id-8",
+              "name": "[redacted]",
+              "description": "[redacted]"
+            }
+          ]
+        },
+        "configOptions": [
+          {
+            "id": "id-9",
+            "name": "[redacted]",
+            "category": "[redacted]",
+            "type": "select",
+            "currentValue": "[redacted]",
+            "options": [
+              {
+                "value": "[redacted]",
+                "name": "[redacted]"
+              },
+              {
+                "value": "[redacted]",
+                "name": "[redacted]"
+              },
+              {
+                "value": "[redacted]",
+                "name": "[redacted]"
+              },
+              {
+                "value": "[redacted]",
+                "name": "[redacted]"
+              },
+              {
+                "value": "[redacted]",
+                "name": "[redacted]"
+              },
+              {
+                "value": "[redacted]",
+                "name": "[redacted]"
+              },
+              {
+                "value": "[redacted]",
+                "name": "[redacted]"
+              },
+              {
+                "value": "[redacted]",
+                "name": "[redacted]"
+              }
+            ]
+          },
+          {
+            "id": "id-10",
+            "name": "[redacted]",
+            "category": "[redacted]",
+            "type": "select",
+            "currentValue": "[redacted]",
+            "options": [
+              {
+                "value": "[redacted]",
+                "name": "[redacted]"
+              },
+              {
+                "value": "[redacted]",
+                "name": "[redacted]"
+              },
+              {
+                "value": "[redacted]",
+                "name": "[redacted]"
+              },
+              {
+                "value": "[redacted]",
+                "name": "[redacted]"
+              }
+            ]
+          },
+          {
+            "id": "id-11",
+            "name": "[redacted]",
+            "category": "[redacted]",
+            "type": "select",
+            "currentValue": "[redacted]",
+            "options": [
+              {
+                "value": "[redacted]",
+                "name": "[redacted]",
+                "description": "[redacted]"
+              },
+              {
+                "value": "[redacted]",
+                "name": "[redacted]",
+                "description": "[redacted]"
+              },
+              {
+                "value": "[redacted]",
+                "name": "[redacted]",
+                "description": "[redacted]"
+              },
+              {
+                "value": "[redacted]",
+                "name": "[redacted]",
+                "description": "[redacted]"
+              }
+            ]
+          }
+        ],
+        "_meta": {
+          "antigravity": {
+            "tier": {
+              "name": "[redacted]",
+              "id": "id-12",
+              "upgradeUri": "[redacted]"
+            }
+          }
+        }
+      },
+      "id": 2
+    },
+    {
+      "direction": "sent",
+      "jsonrpc": "2.0",
+      "id": 3,
+      "method": "session/prompt",
+      "params": {
+        "sessionId": "id-4",
+        "prompt": [
+          {
+            "type": "text",
+            "text": "[redacted]"
+          }
+        ]
+      }
+    },
+    {
+      "direction": "received",
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "id-4",
+        "update": {
+          "sessionUpdate": "available_commands_update",
+          "availableCommands": [
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            },
+            {
+              "name": "[redacted]",
+              "description": "[redacted]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "direction": "received",
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "id-4",
+        "update": {
+          "sessionUpdate": "usage_update",
+          "used": 0,
+          "size": 1048576
+        }
+      }
+    },
+    {
+      "direction": "received",
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "id-4",
+        "update": {
+          "sessionUpdate": "agent_message_chunk",
+          "content": {
+            "type": "text",
+            "text": "[redacted]"
+          },
+          "messageId": "[redacted]"
+        }
+      }
+    },
+    {
+      "direction": "received",
+      "jsonrpc": "2.0",
+      "method": "session/update",
+      "params": {
+        "sessionId": "id-4",
+        "update": {
+          "sessionUpdate": "usage_update",
+          "used": 17939,
+          "size": 1048576,
+          "_meta": {
+            "antigravity": {
+              "turnUsage": {
+                "inputTokens": 17897,
+                "outputTokens": 42,
+                "cachedReadTokens": 0,
+                "cachedWriteTokens": 0,
+                "thoughtTokens": 40,
+                "totalTokens": 17939
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "direction": "received",
+      "jsonrpc": "2.0",
+      "result": {
+        "stopReason": "end_turn",
+        "usage": {
+          "inputTokens": 17897,
+          "outputTokens": 42,
+          "cachedReadTokens": 0,
+          "cachedWriteTokens": 0,
+          "thoughtTokens": 40,
+          "totalTokens": 17939
+        }
+      },
+      "id": 3
+    }
+  ],
+  "observedVersion": "1.6.4"
+}

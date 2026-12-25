@@ -1,125 +1,200 @@
-# ADR-0002: Driver protocol probe findings (P1-01)
+# ADR-0002: OKF identity and installed driver protocol findings (P1-01)
 
-- Status: Blocked pending user validation; not an accepted protocol decision.
-- Date: 2026-12-25.
-- Issue: zardonc/Vane #2, part of #1.
-- Verified base: `de39d87bca4d85c73d501230745d0a84f40c3d99967eebebeae5e093c0452253`.
-- Scope completed: read-only source and CLI availability checks.
-- M0 acceptance: incomplete. No live protocol sessions, probe implementation,
-  event recordings, or downstream implementation have been performed.
+- Status: M0 evidence ready for user validation; downstream implementation remains gated.
+- Date: 2026-12-25. Issue: zardonc/Vane #2, part of #1.
+- Verified integration base: `de39d87bca4d85c73d501230745d0a84f40c3d99967eebebeae5e093c0452253`.
+- Prior research preserved from `9ad2bedf4fd06e70f92f5108ab1b88c10df97328fb725a528c9cdf65c439b753` (cherry-picked as `2079b5b`).
+- Original approval blockers resolved. No #3/#6 implementation, parent merge, PR, issue closure or subagents.
 
-## Primary OKF source and verified fields
+## Accepted OKF interpretation
 
-The upstream `open-knowledge-format/open-knowledge-format` repository's
-`SPEC.md` identifies itself as version 0.3. The snapshot read through `gh api`
-is pinned to commit `dfef2d1572aba0f9a1b7d305f6cf02836b62cce1` and Git blob
-`0dc3f7aa0fc710e588ba918eb115935d41eb2943`.
+The user approved strict OKF v0.3 case-sensitive protocol identity. Resolve document-relative
+and bundle-root-relative paths **before** normalization; Windows filesystem lookup and case
+collisions are separate host concerns. The P1-02 local plan and GitHub issue #3 now state this.
 
-Source: https://github.com/open-knowledge-format/open-knowledge-format/blob/dfef2d1572aba0f9a1b7d305f6cf02836b62cce1/SPEC.md
+Primary source: [OKF SPEC.md](https://github.com/open-knowledge-format/open-knowledge-format/blob/dfef2d1572aba0f9a1b7d305f6cf02836b62cce1/SPEC.md),
+version 0.3, commit `dfef2d1572aba0f9a1b7d305f6cf02836b62cce1`,
+Git blob `0dc3f7aa0fc710e588ba918eb115935d41eb2943`.
 
-| Field | Verified source rule | Section |
+| Field | Verified rule | Section |
 | --- | --- | --- |
-| `type` | Nonempty type identifies a concept; it is the only always-required key. Unknown types are accepted. | 3.2, 4.1 |
-| Concept ID | Bundle-relative file path with `.md` removed. | 2 |
-| `status` | Missing status defaults to `stable`; unknown status is not treated as stable. | 5.4 |
-| `superseded_by` | Optional top-level replacement path, meaningful for deprecated concepts; resolves using path-field rules. | 5.4, 6.2 |
-| `stale_after` | RFC 3339 date-time with offset or date-only (UTC day start); invalid values must not be treated as fresh. | 5, 5.5 |
-| Paths | Case-sensitive URI references; leading `/` is bundle-root-relative, other paths are relative to the containing file. | 6 |
+| `type` | Nonempty type identifies a concept; only always-required key; unknown types accepted. | 3.2, 4.1 |
+| Concept ID | Bundle-relative file path without `.md`; case-sensitive. | 2, 6 |
+| `status` | Missing defaults to `stable`; unknown values must not imply stable. | 5.4 |
+| `superseded_by` | Optional top-level replacement path, meaningful for deprecated concepts; path-field resolution applies. | 5.4, 6.2 |
+| `stale_after` | RFC 3339 with offset or date-only at UTC day start; invalid values must not imply fresh. | 5, 5.5 |
+| Paths | Case-sensitive URI references; leading `/` is bundle-root-relative, others use the containing file. | 6 |
 
-## Blocking implementation direction
+From `metrics/old.md`, `replacement.md` resolves to `metrics/replacement`, while
+`/replacement.md` resolves to `replacement`. `Metrics/Revenue` and `metrics/revenue`
+remain different identities. Dropping the leading slash before resolution discards its meaning.
+URI-reference interpretation and Windows filesystem lookup must remain distinct.
 
-The P1-02 plan prescribes Windows case-insensitive normalization. The pinned
-OKF v0.3 source instead specifies case-sensitive paths. The plan also does not
-state how relative path resolution precedes normalization of `superseded_by`.
-Removing a leading slash before resolution would discard information needed
-to distinguish bundle-root paths from file-relative paths.
+The original source snapshot is retained at
+`C:/Users/inthe/AppData/Local/Temp/vane-p1-01-research-20261225/okf-SPEC.md`,
+SHA-256 `a1fcc51be23fce5c1e4e198f0a71af6046a5286503959caa4009311f74fac3f1`.
+The pinned GitHub source reproduces it without relying on temporary files.
 
-For example, from `metrics/old.md`, `superseded_by: replacement.md` resolves
-to `metrics/replacement`, whereas `/replacement.md` resolves to `replacement`.
-`Metrics/Revenue.md` and `metrics/revenue.md` have different protocol identities,
-even if the host filesystem cannot store both.
+## Approved probe boundaries
 
-Dependent work stopped on discovery of this conflict. No choice between the
-following alternatives has been made:
+The user approved bounded CLI testing against controlled stdio peers, sanitized recording
+output, and opt-in real installed CLI probes. Implementation lives only under
+`packages/agent-gateway/src/probe/`; these are investigation tools, not production drivers.
 
-1. Preserve OKF case-sensitive identity and both resolution forms; keep Windows
-   filesystem lookup/collision handling separate. Update the plan accordingly.
-2. Explicitly adopt a Vane-specific case-insensitive profile, document its
-   interoperability limitations, and define relative-path handling.
+- NDJSON handles fragmented/coalesced lines, CRLF, out-of-order numeric IDs, and distinct
+  client/server request namespaces. Codex responses omit `jsonrpc`; ACP includes it.
+- Deadlines: 5 seconds for controlled peers, 45 seconds for installed CLIs. Inbound line limit:
+  256 KiB; cumulative recording: 4 MiB / 4,096 messages. Stderr is drained and discarded.
+- Invalid message shapes/JSON, oversized input, floods, RPC errors, startup failures, exit
+  and timeout fail the probe. Windows children launch hidden; cleanup uses `taskkill /t /f`.
+  Tests exercise descendant cleanup after success, timeout and unexpected parent exit.
+- Free text, local paths, model/provider values and credentials are removed; sensitive
+  environment/header containers are removed entirely. String IDs become stable aliases.
+  Numeric usage and protocol structure remain. Raw stderr/configuration is never archived.
+- SHA-256 is compared before/after for effective `CODEX_HOME/config.toml` (default
+  `~/.codex/config.toml`) and `~/.gemini/settings.json`, including absence. All real
+  recordings report equality; wrapper recordings retain hash pairs. No credentials, global
+  MCP registrations or global configuration were modified.
+- Real CLIs may write their own runtime logs/session/cache data. Codex uses an ephemeral
+  read-only thread with `approvalPolicy: never`. ACP advertises no client filesystem or
+  terminal support. The prompt forbids tools/files/commands; no permission request is approved.
+  Existing CLI customizations can still initialize their own MCP servers/hooks.
 
-Question for the parent to ask the user: **Should Vane preserve strict OKF v0.3
-case-sensitive identities and resolve both path forms before normalization,
-updating P1-02, or adopt an explicitly documented Windows-specific profile?**
+## Installed versions and primary references
 
-## Local CLI observations (help only)
-
-| CLI | Observed version / capability | Evidence command |
+| Component | Verified version / pin | Evidence |
 | --- | --- | --- |
-| Codex | `codex-cli 0.177.4`; app-server help advertises stdio and protocol binding/schema generation. | `codex --version`; `codex app-server --help` |
-| agy | `1.6.4`; `acp` subcommand advertises an ACP stdio JSON-RPC server. | `agy --version`; `agy --help`; `agy acp --help` |
+| Codex | `codex-cli 0.177.4` | Real initialize, one thread/turn and MCP-isolation recordings. |
+| agy | `1.6.4` | Installed executable, real ACP initialize and one session/prompt. |
+| Node / pnpm | `v26.13.1` / `12.30.1` | `manifest.json`. |
+| Codex primary docs | `f8cc658d4616a071489aa0d2d67a04b57cb20412` | [app-server README](https://github.com/openai/codex/blob/f8cc658d4616a071489aa0d2d67a04b57cb20412/codex-rs/app-server/README.md). |
+| ACP primary docs | `4c9d154b65e8b47947892e825d7b4e1c8ffaad1b` | [protocol repository](https://github.com/agentclientprotocol/agent-client-protocol/tree/4c9d154b65e8b47947892e825d7b4e1c8ffaad1b). |
 
-The resolved agy executable is `C:\Users\inthe\.gemini\bin\agy.exe`.
-Codex resolves through launchers under
-`C:\Program Files\nodejs\pnpm-global\bin`. Version/help output establishes
-availability, not successful authentication, handshake, or event support.
+Context7 supplied official Codex, ACP and MCP references before new protocol code.
+Web lookups returned no usable content; pinned GitHub sources and generated installed
+schemas supplied the verified contract instead. The docs revisions are **not** claimed
+as the installed binary source commit: `--version` does not expose that SHA.
+`manifest.json` records SHA-256 identifiers for schemas generated by the installed
+`codex app-server generate-json-schema --experimental`.
 
-| Required finding | Verification state |
-| --- | --- |
-| Codex JSON-RPC initialize/initialized handshake | Not attempted; blocked before live probes. |
-| Codex thread/turn lifecycle and token/context fields | Not measured; no mapping claimed. |
-| Codex session-level MCP injection | Not measured; neither support nor a fallback has been selected. |
-| agy ACP initialize/session lifecycle/event fields | Not attempted; help advertises support, handshake unverified. |
+## Real Codex lifecycle and event mapping
 
-No agent was substituted. No model call, global configuration edit, credential
-inspection, or global MCP registration was performed.
+`codex-handshake.json` and `codex-lifecycle.json` are real installed-CLI recordings.
+The lifecycle probe made exactly one model turn requesting `OK` without tools.
 
-## Required probe seam validation
-
-The required TDD skill at `C:/Users/inthe/.agents/skills/tdd/SKILL.md` states:
-"No test is written at an unconfirmed seam."
-Before tests or implementation, the parent must obtain user confirmation of
-the public interfaces to test. Proposed seams (not yet accepted):
-
-| Proposed public seam | Catches | Does not establish |
+| Wire method / result | Actual fields | Later driver interpretation |
 | --- | --- | --- |
-| Bounded probe CLI against controlled JSON-RPC stdio peers | Framing, request correlation, timeouts, malformed/oversized messages, child exit cleanup. | Real installed agent behavior. |
-| Sanitized recording output | Preservation of protocol structure with removal of sensitive values. | Provider support or authentication success. |
-| Opt-in live probe against the exact installed CLI | Real handshake and requested lifecycle/MCP observations. | Cross-version compatibility or full production driver behavior. |
+| `initialize` | `result.userAgent`, `codexHome`, `platformFamily`, `platformOs` | Handshake success; send `initialized` next. |
+| `thread/start`; `thread/started` | `result.thread.id`; `params.thread.id` | External Session ID; ephemeral thread, initial `idle`. |
+| `turn/start`; `turn/started` | `result.turn.id`; `params.turn.id`, `threadId` | External Turn ID; `inProgress`. |
+| `thread/status/changed` | `params.threadId`, `params.status.type` | `active` / `idle` Session transitions. |
+| `item/agentMessage/delta` | `params.threadId`, `turnId`, `itemId`, `delta` | Assistant text stream (text redacted). |
+| `item/completed` | `params.item`, `contentTokenCount` | Completed output item and optional token count. |
+| `thread/tokenUsage/updated` | `params.tokenUsage.total`, `last`, `modelContextWindow` | Native cumulative and latest-call usage. |
+| `turn/completed` | `params.turn.id`, `status`, `error`, `durationMs` | Terminal Turn; measured `completed`, null error. |
 
-Question for the parent to ask the user: **Are these probe/test seams approved
-for P1-01 after the OKF direction is resolved?**
+Measured `total` and `last`: `totalTokens=24559`, `inputTokens=24554`,
+`cachedInputTokens=3840`, `cacheWriteInputTokens=0`, `outputTokens=5`,
+`reasoningOutputTokens=0`; `modelContextWindow=258400`.
+These are this customized session's measurements, not model defaults.
+No `contextTokens` field or compaction signal was observed. Lifetime total is not
+context occupancy. Later guards can use reported input conservatively and ADR-0001's
+deterministic estimator/turn cap when exact occupancy is unavailable.
 
-## Reproduction and retained evidence
+## Codex session-scoped MCP: supported
 
-The external research directory is
-`C:\Users\inthe\AppData\Local\Temp\vane-p1-01-research-20261225`.
-Its `okf-SPEC.md` is the UTF-8 decoded GitHub contents response; SHA-256:
-`a1fcc51be23fce5c1e4e198f0a71af6046a5286503959caa4009311f74fac3f1`.
-This temporary evidence may be removed by normal temp cleanup; the pinned
-repository commit/blob remain the reproducible source.
+`codex-mcp.json` is a real Codex transport recording against a **controlled local,
+discovery-only MCP peer**, not an installed agent or third-party MCP service.
+No model or tool invocation occurred.
 
-Read-only reproduction commands:
+1. `thread/start.config.mcp_servers.vane_probe` supplies the controlled Node stdio
+   server command to an ephemeral/read-only thread.
+2. `mcpServerStatus/list` with that `threadId` and `serverName: vane_probe`
+   discovers `vane_probe_ping` and server tool capabilities.
+3. A second ephemeral thread in the same process, with no override, returns `data: []`
+   for the same server. The registration did not leak.
+4. Global configuration hashes match. `mcpEvidence` reports discovery, isolation and
+   `modelCalls: 0`. The PowerShell reproduction wrapper independently passed this check.
+
+P1-06 can use this per-thread config route; no global registration/config fallback is
+necessary. This establishes discovery/isolation, not invocation, resume/restart persistence
+or support across CLI versions.
+
+## Real agy ACP lifecycle and event mapping
+
+Launch: `agy.exe acp --stdio --disable-telemetry`. ACP v1 initialize succeeds.
+The handshake advertises session load/resume/close/list/fork, HTTP MCP and
+`_meta.antigravity.turnUsage`. Advertised operations beyond the recorded flow were not tested.
+
+| Wire method / result | Actual fields | Later driver interpretation |
+| --- | --- | --- |
+| `initialize` | `result.protocolVersion=1`, `agentCapabilities`, `agentInfo` | ACP handshake; no Codex `initialized` acknowledgement. |
+| `session/new` | `result.sessionId`, `models`, `modes`, `configOptions` | External Session ID and runtime options. |
+| `session/update` | `params.sessionId`, `update.sessionUpdate` | Session stream discriminator. |
+| `available_commands_update` | `update.availableCommands` | Command catalog, not assistant output. |
+| `agent_message_chunk` | `update.content.type/text`, `messageId` | Assistant text stream. |
+| `usage_update` | `update.used`, `size`, optional `_meta.antigravity.turnUsage` | Native context occupancy/capacity plus per-turn usage extension. |
+| `session/prompt` response | `result.stopReason`, `result.usage` | Terminal Turn and usage; measured `end_turn`. |
+
+Measured final context: `used=17939`, `size=1048576`; an earlier update reported `used=0`.
+Both the extension and prompt response reported `inputTokens=17897`, `outputTokens=42`,
+`cachedReadTokens=0`, `cachedWriteTokens=0`, `thoughtTokens=40`, `totalTokens=17939`.
+No compaction signal was observed. If another installation omits native occupancy,
+ADR-0001's estimator and turn cap apply; missing usage must not become invented numbers or zero.
+
+## Reproduction and manual M0 validation
+
+Run from the repo root on Windows with installed/authenticated CLIs:
 
 ```powershell
-gh issue view 2 --repo zardonc/Vane --json number,title,body,labels,comments
+pnpm install --frozen-lockfile
+pnpm test
+pnpm run typecheck
+pnpm run lint
+pnpm run build
+
+# Zero model calls; results contain matching global-config hash pairs.
+pwsh -NoProfile -File scripts/probe-protocols.ps1 -Live -HandshakeOnly
+
+# Exactly one short model turn per invocation.
+pwsh -NoProfile -File scripts/probe-protocols.ps1 -Driver codex -Live
+pwsh -NoProfile -File scripts/probe-protocols.ps1 -Driver agy -Live
+
+# Zero model calls; real Codex discovers controlled MCP only in the injected thread.
+pwsh -NoProfile -File scripts/probe-protocols.ps1 -Driver codex -Live -McpOnly
+
+codex app-server generate-json-schema --experimental --out target/codex-schema
 gh api 'repos/open-knowledge-format/open-knowledge-format/contents/SPEC.md?ref=dfef2d1572aba0f9a1b7d305f6cf02836b62cce1'
-codex --version
-codex app-server --help
-agy --version
-agy --help
-agy acp --help
 ```
 
-The source API returns base64 content. Decode it as UTF-8 before checking
-sections 2, 3.2, 4.1, 5.4, 5.5, 6, and 6.2.
-No global config or authentication file is needed for these checks.
+The wrapper requires `-Live`; direct CLI requires `--opt-in`. It resolves the actual
+Codex PowerShell launcher / agy executable, launches hidden windows, archives sanitized
+JSON under `target/protocol-probes/`, and fails on unsuccessful probes.
+Existing authentication is required; the script never changes credentials to make a probe pass.
 
-Before handoff, `git merge --ff-only feat/phase-1-foundation` reported
-`Already up to date.` The local integration tip remains the verified base;
-`git ls-remote origin refs/heads/feat/phase-1-foundation` returned no remote
-branch. No parent branch was changed.
+Review the five recordings and manifest: `ok=true`, `configUnchanged=true`,
+matching thread/turn IDs, native usage, agy `end_turn`, and injected MCP catalog versus
+empty clean-thread catalog. Default tests spawn controlled peers only.
+Observed red/green slices include initial CLI framing, invalid shapes, sanitization,
+opt-in gating, controlled MCP discovery, client/server ID isolation, recording flood limits
+and timeout cleanup evidence. Existing bounds also passed malformed JSON, oversize,
+RPC errors, startup/exit/timeout and descendant-cleanup regressions.
 
-No tests were written or run because the TDD test seams require validation.
-The fixture directory contains no fabricated protocol samples. Completion of
-M0 requires the user decision, confirmed seams, actual bounded probes and
-recordings, and another stage validation pause before #3 or #6 work.
+## M0 handoff and limits
+
+Final verification on 2026-12-25: `pnpm run typecheck`, `pnpm run lint`, `pnpm run build`
+and `pnpm test` all exited 0. The controlled CLI suite passed **16/16** tests (19.23 seconds).
+`git diff --check` passed. Both PowerShell handshake reproductions and the zero-model
+MCP-isolation reproduction passed; all five archived real recordings have `ok=true`
+and `configUnchanged=true`. Latest local integration tip remained the verified base above.
+
+M0 technical evidence is complete and reviewable; **user M0 validation remains pending**.
+No new unresolved protocol decision remains. No #3/#6 implementation should begin before validation.
+
+This evidence covers the installed Windows versions, with two real model turns total.
+Some pre-existing global MCP servers/hooks reported startup/run failures while both requested
+turns completed; private diagnostics were discarded and those integrations were not altered.
+Hash coverage is the two named configuration files, not every CLI runtime file.
+Windows descendant cleanup was exercised for success, timeout and unexpected parent exit;
+non-Windows descendant cleanup is not claimed. MCP invocation, session resume, cancellation,
+permissions and compaction behavior require later driver validation.

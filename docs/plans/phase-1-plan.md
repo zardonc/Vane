@@ -72,7 +72,7 @@ M0 协议勘测:     [P1-01]
 
 - **前置依赖**：`P1-01`
 - **目标范围**：`packages/knowledge-factory/src/okf/`、`packages/knowledge-factory/src/discovery/`
-  - 实现无损 Frontmatter 解析（保留未知字段）、`(pack_id, rel_path_without_ext)` 内部主键、缺省 `status = 'stable'`、`superseded_by` 顶层路径规范化（去前导 `/` 与 `.md`、统一 `/`、Windows 大小写不敏感）及非 `deprecated` 警告。
+  - 实现无损 Frontmatter 解析（保留未知字段）、`(pack_id, rel_path_without_ext)` 内部主键、缺省 `status = 'stable'`、`superseded_by` 按严格 OKF v0.3 大小写敏感协议标识解析（先区分文档相对路径与 Bundle 根相对路径并完成解析，再规范化并去掉 `.md`；Windows 文件系统查找与大小写碰撞处理单独实现，不改变协议标识）及非 `deprecated` 警告。
   - 解析 `x_console.entry_node`（校验 `≤ 4 KB` 预算）、`x_console.layer`、`x_console.relations`（`depends_on`/`derived_from`）与 `x_console.anchors`。
   - 实现阶段 A 零侵入只读探测（Sidecar Read-Only）：识别 Git 仓、已有 `README`/`docs/`/`AGENTS.md`/`CLAUDE.md`/`okf-pack.yaml`，输出结构化 `ProjectPreflightCard`。
 - **验证标准**：
