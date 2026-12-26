@@ -1,0 +1,62 @@
+{
+  "source": "real-installed-cli",
+  "driver": "codex",
+  "handshakeOnly": true,
+  "mcpOnly": false,
+  "ok": true,
+  "configUnchanged": true,
+  "configHashes": {
+    "before": [
+      "ac48e6a0c60d16ba7c5e821d6694fa2277a9dec59f55a45a23f183da8d4fe6c6",
+      "38935ac9bd01a9a91be32d16fc131d8b9d46fbcede88855e85c01f31c7347615"
+    ],
+    "after": [
+      "ac48e6a0c60d16ba7c5e821d6694fa2277a9dec59f55a45a23f183da8d4fe6c6",
+      "38935ac9bd01a9a91be32d16fc131d8b9d46fbcede88855e85c01f31c7347615"
+    ]
+  },
+  "messages": [
+    {
+      "direction": "sent",
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "initialize",
+      "params": {
+        "clientInfo": {
+          "name": "[redacted]",
+          "version": "[redacted]"
+        },
+        "capabilities": {
+          "experimentalApi": true
+        }
+      }
+    },
+    {
+      "direction": "received",
+      "id": 1,
+      "result": {
+        "userAgent": "[redacted]",
+        "codexHome": "[redacted]",
+        "platformFamily": "[redacted]",
+        "platformOs": "[redacted]"
+      }
+    },
+    {
+      "direction": "sent",
+      "method": "initialized",
+      "params": {}
+    },
+    {
+      "direction": "received",
+      "method": "remoteControl/status/changed",
+      "params": {
+        "status": "disabled",
+        "serverName": "[redacted]",
+        "installationId": "id-1",
+        "environmentId": null
+      },
+      "emittedAtMs": 1798230160782
+    }
+  ],
+  "observedVersion": "codex-cli 0.177.4"
+}

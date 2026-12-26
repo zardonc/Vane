@@ -1,0 +1,134 @@
+import { execFile, fork, spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import type { AnyMessage, Stream } from '@agentclientprotocol/sdk/unstable';
+
+export interface StdioOptions {
+  readonly command: string;
+  readonly args?: readonly string[];
+  readonly env?: Readonly<NodeJS.ProcessEnv>;
+  readonly timeoutMs?: number;
+  /** Owned supervisor PID, for process-tree acceptance checks; no command/config data. */
+  readonly onProcessStarted?: (pid: number) => void;
+}
+export type WireMessage = Record<string, unknown>;
+export function snapshotOptions<T extends StdioOptions>(options: T): T {
+  if (options.timeoutMs !== undefined && (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 1 || options.timeoutMs > 60_000)) throw new Error('invalid_timeout');
+  return Object.freeze({ ...options, ...(options.args ? { args: Object.freeze([...options.args]) } : {}), ...(options.env ? { env: Object.freeze({ ...options.env }) } : {}) });
+}
+
+/** Bounded NDJSON transport. Raw messages exist only in transit, never in logs/history. */
+export class StdioTransport {
+  readonly stream: Stream;
+  readonly processId: number | undefined;
+  readonly failure: Promise<Error>;
+  private readonly child;
+  private readonly completion: Promise<void>;
+  private failResolve!: (error: Error) => void;
+  private failureValue?: Error;
+  private controller!: ReadableStreamDefaultController<AnyMessage>;
+  private buffer = '';
+  private received = 0;
+  private count = 0;
+  private closing?: Promise<void>;
+
+  constructor(options: StdioOptions, cwd: string) {
+    this.failure = new Promise((resolve) => { this.failResolve = resolve; });
+    const source = import.meta.url.endsWith('.ts');
+    this.child = fork(fileURLToPath(new URL(`./supervisor.${source ? 'ts' : 'js'}`, import.meta.url)), [], {
+      silent: true, windowsHide: true, detached: process.platform !== 'win32',
+      execArgv: source ? ['--import', 'tsx'] : [],
+    });
+    this.processId = this.child.pid;
+    this.completion = new Promise((resolve) => this.child.once('close', () => resolve()));
+    this.stream = {
+      readable: new ReadableStream<AnyMessage>({ start: (controller) => { this.controller = controller; },
+        cancel: () => this.close() }),
+      writable: new WritableStream<AnyMessage>({ write: (message) => this.send(message),
+        close: () => this.close(), abort: () => this.close() }),
+    };
+    this.child.stdout!.setEncoding('utf8').on('data', (chunk: string) => this.consume(chunk));
+    this.child.stderr!.on('data', () => {});
+    this.child.stdin!.on('error', () => this.fail('child_stdin_failed'));
+    this.child.on('error', () => this.fail('child_start_failed'));
+    this.child.on('close', () => this.fail('child_exited'));
+    this.child.on('message', () => this.fail('provider_exited'));
+    this.child.send({ command: options.command, args: [...(options.args ?? [])], cwd,
+      ...(options.env ? { env: { ...process.env, ...options.env } } : {}) }, (error) => { if (error) this.fail('child_start_failed'); });
+    if (this.processId) { try { options.onProcessStarted?.(this.processId); } catch { this.fail('process_observer_failed'); } }
+  }
+  private consume(chunk: string): void {
+    if (this.failureValue || this.closing) return;
+    this.received += Buffer.byteLength(chunk);
+    if (this.received > 4_194_304) return this.fail('transport_limit');
+    this.buffer += chunk;
+    let boundary: number;
+    while ((boundary = this.buffer.indexOf('\n')) >= 0) {
+      const line = this.buffer.slice(0, boundary);
+      this.buffer = this.buffer.slice(boundary + 1);
+      if (Buffer.byteLength(line) > 262_144) return this.fail('message_too_large');
+      if (++this.count > 4096) return this.fail('transport_limit');
+      try {
+        const value: unknown = JSON.parse(line);
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return this.fail('invalid_message');
+        const message = value as WireMessage;
+        const response = ('result' in message) !== ('error' in message);
+        if (typeof message.method !== 'string' && !(response && 'id' in message)) return this.fail('invalid_message');
+        this.controller.enqueue(message as AnyMessage);
+        if ((this.controller.desiredSize ?? 0) < -4096) return this.fail('transport_limit');
+      } catch { return this.fail('invalid_message'); }
+    }
+    if (Buffer.byteLength(this.buffer) > 262_144) this.fail('message_too_large');
+  }
+  send(message: unknown): Promise<void> {
+    if (this.failureValue || this.closing) return Promise.reject(new Error('transport_closed'));
+    const line = JSON.stringify(message) + '\n';
+    if (Buffer.byteLength(line) > 262_144) return Promise.reject(new Error('message_too_large'));
+    return new Promise((resolve, reject) => this.child.stdin!.write(line, (error) => error ? reject(new Error('child_stdin_failed')) : resolve()));
+  }
+  private fail(reason: string): void {
+    if (this.failureValue || this.closing) return;
+    this.failureValue = new Error(reason);
+    this.failResolve(this.failureValue);
+    this.controller.error(this.failureValue);
+    void this.close().catch(() => {});
+  }
+  close(): Promise<void> {
+    return this.closing ??= this.stop();
+  }
+  private async stop(): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('cleanup_timeout')), 5000); });
+    try {
+      if (this.processId && this.child.exitCode === null && this.child.signalCode === null) {
+        if (process.platform === 'win32') {
+          let inspected = true;
+          const owned = await this.windowsTree(this.processId).catch(() => { inspected = false; return [this.processId!]; });
+          const killer = spawn('taskkill.exe', ['/pid', String(this.processId), '/t', '/f'], { windowsHide: true, stdio: 'ignore' });
+          await Promise.race([new Promise<void>((resolve, reject) => { killer.once('error', () => reject(new Error('cleanup_failed'))); killer.once('close', () => resolve()); }), deadline]);
+          // taskkill may report failure for descendants that exited concurrently.
+          // Accept cleanup only when every captured owned process is actually gone.
+          if (owned.some((pid) => { try { process.kill(pid, 0); return true; } catch { return false; } })) throw new Error('cleanup_failed');
+          if (!inspected) throw new Error('cleanup_inspection_failed');
+        } else {
+          try { process.kill(-this.processId, 'SIGKILL'); } catch { this.child.kill('SIGKILL'); }
+        }
+        await Promise.race([this.completion, deadline]);
+      }
+      if (!this.failureValue) { this.failureValue = new Error('transport_closed'); this.failResolve(this.failureValue); this.controller.error(this.failureValue); }
+    } finally { clearTimeout(timer); }
+  }
+  private async windowsTree(root: number): Promise<number[]> {
+    try {
+      const { stdout } = await promisify(execFile)('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        'ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId)'], { windowsHide: true, timeout: 2500, maxBuffer: 1_048_576 });
+      const rows = JSON.parse(stdout) as { ProcessId: number; ParentProcessId: number }[];
+      const owned = new Set([root]);
+      for (let changed = true; changed;) {
+        changed = false;
+        for (const row of rows) if (owned.has(row.ParentProcessId) && !owned.has(row.ProcessId)) { owned.add(row.ProcessId); changed = true; }
+      }
+      return [...owned];
+    } catch { throw new Error('cleanup_inspection_failed'); }
+  }
+}

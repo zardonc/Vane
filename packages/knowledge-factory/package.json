@@ -10,13 +10,18 @@
   },
   "scripts": {
     "build": "tsc -b",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --root ../.. packages/knowledge-factory/tests",
+    "demo:okf": "tsx src/okf/demo.ts",
+    "demo:search": "tsx src/search/demo.ts",
+    "demo:freshness": "tsx src/freshness/demo.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
     "better-sqlite3": "^13.2.0",
     "chokidar": "^6.0.1",
     "gray-matter": "^4.0.3",
+    "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {

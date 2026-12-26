@@ -1,0 +1,114 @@
+{
+  "source": "real-installed-cli",
+  "driver": "agy",
+  "handshakeOnly": true,
+  "mcpOnly": false,
+  "ok": true,
+  "configUnchanged": true,
+  "configHashes": {
+    "before": [
+      "ac48e6a0c60d16ba7c5e821d6694fa2277a9dec59f55a45a23f183da8d4fe6c6",
+      "38935ac9bd01a9a91be32d16fc131d8b9d46fbcede88855e85c01f31c7347615"
+    ],
+    "after": [
+      "ac48e6a0c60d16ba7c5e821d6694fa2277a9dec59f55a45a23f183da8d4fe6c6",
+      "38935ac9bd01a9a91be32d16fc131d8b9d46fbcede88855e85c01f31c7347615"
+    ]
+  },
+  "messages": [
+    {
+      "direction": "sent",
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "initialize",
+      "params": {
+        "protocolVersion": 1,
+        "clientInfo": {
+          "name": "[redacted]",
+          "version": "[redacted]"
+        },
+        "clientCapabilities": {
+          "fs": {
+            "readTextFile": false,
+            "writeTextFile": false
+          },
+          "terminal": false
+        }
+      }
+    },
+    {
+      "direction": "received",
+      "jsonrpc": "2.0",
+      "result": {
+        "protocolVersion": 1,
+        "agentCapabilities": {
+          "loadSession": true,
+          "load_session": true,
+          "promptCapabilities": {
+            "image": true,
+            "audio": true,
+            "embeddedContext": true
+          },
+          "sessionCapabilities": {
+            "resume": {},
+            "close": {},
+            "load": {},
+            "list": {},
+            "additionalDirectories": {},
+            "fork": {}
+          },
+          "session_capabilities": {
+            "resume": {},
+            "close": {},
+            "load": {},
+            "list": {},
+            "additionalDirectories": {},
+            "fork": {}
+          },
+          "mcpCapabilities": {
+            "http": true
+          },
+          "mcp_capabilities": {
+            "http": true
+          },
+          "auth": {
+            "logout": {}
+          },
+          "_meta": {
+            "antigravity": {
+              "tier": true,
+              "systemPrompt": {
+                "append": true
+              },
+              "autoReview": true,
+              "turnUsage": true
+            }
+          }
+        },
+        "agentInfo": {
+          "name": "[redacted]",
+          "version": "[redacted]"
+        },
+        "authMethods": [
+          {
+            "id": "id-1",
+            "name": "[redacted]",
+            "description": "[redacted]"
+          },
+          {
+            "id": "id-2",
+            "name": "[redacted]",
+            "description": "[redacted]"
+          },
+          {
+            "id": "id-3",
+            "name": "[redacted]",
+            "description": "[redacted]"
+          }
+        ]
+      },
+      "id": 1
+    }
+  ],
+  "observedVersion": "1.6.4"
+}

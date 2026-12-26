@@ -1,0 +1,31 @@
+{
+  "agyVersion": "1.6.4",
+  "pnpmVersion": "12.30.1",
+  "controlledMcp": "local discovery-only peer; not a real installed MCP service",
+  "date": "2026-12-25",
+  "schemas": [
+    {
+      "file": "v2/ThreadStartParams.json",
+      "sha256": "e32a9ebe79425619b1cc541768cf0ac199294f4106a86e9cc08e74e1e5139b30"
+    },
+    {
+      "file": "v2/TurnStartParams.json",
+      "sha256": "6624fbfa2a279ff5979bc82c4ed01c6f266e2600467437772d55a6845df6e7b6"
+    },
+    {
+      "file": "v2/ThreadTokenUsageUpdatedNotification.json",
+      "sha256": "aba4f6c7e4a19b2b842c08ee793b57000c07dafd57b922ad0d8e7c76609108c2"
+    },
+    {
+      "file": "v2/ListMcpServerStatusParams.json",
+      "sha256": "ef461eab47af8fe78a35619f3a76c1c1ebd2fd72a40949664c5c5a4d4edf1da9"
+    }
+  ],
+  "installedCodexSourceCommit": "not exposed by --version; installed schema hashes identify the wire contract",
+  "codexVersion": "codex-cli 0.177.4",
+  "realModelTurns": 2,
+  "acpDocumentationCommit": "4c9d154b65e8b47947892e825d7b4e1c8ffaad1b",
+  "nodeVersion": "v26.13.1",
+  "codexDocumentationCommit": "f8cc658d4616a071489aa0d2d67a04b57cb20412",
+  "okfSourceCommit": "dfef2d1572aba0f9a1b7d305f6cf02836b62cce1"
+}
