@@ -11,3 +11,7 @@ Uses the five default canonical triage labels (`needs-triage`, `needs-info`, `re
 ### Domain docs
 
 Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `docs/agents/domain.md`.
+
+### Design alignment
+
+开发、设计及拆分任务前，参考 [LOCAL-DEV-ENV.md](LOCAL-DEV-ENV.md) 中的设计文档指引，使方案与任务验收标准与现行设计对齐；遇到冲突或未明确事项时，提示并确认后再推进。

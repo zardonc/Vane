@@ -3,6 +3,8 @@ import { decodeSource, parseFrontmatter } from './frontmatter.js';
 import { normalizeDocumentPath, isConceptPath, resolveOkfReference, type OkfReference } from './paths.js';
 import { parseConsole, type OkfConsole } from './console.js';
 import { freezeValue, isAbsent } from './values.js';
+import { parseTrust, type OkfTrust } from './trust.js';
+export type { OkfTrust, OkfVerification } from './trust.js';
 
 export interface OkfDocumentInput {
   readonly packId: string;
@@ -24,6 +26,7 @@ export interface OkfDocument {
   readonly key: readonly [string, string] | null;
   readonly type: string | null;
   readonly status: string;
+  readonly trust: OkfTrust;
   readonly warnings: readonly OkfWarning[];
   readonly supersededBy: OkfReference | null;
   readonly console: OkfConsole;
@@ -40,9 +43,10 @@ export function parseOkfDocument(input: OkfDocumentInput): OkfDocument {
   const supersededBy = typeof frontmatter.superseded_by === 'string' && frontmatter.superseded_by
     ? resolveOkfReference(relPath, frontmatter.superseded_by) : null;
   if (supersededBy && status !== 'deprecated') warnings.push({ code: 'superseded-non-deprecated', message: 'superseded_by on a non-deprecated concept' });
-  const console = parseConsole({ value: frontmatter.x_console, documentPath: relPath, body, current: conceptId !== null && (status === 'stable' || status === 'draft'), warnings });
+  const console = parseConsole({ value: frontmatter.x_vane, legacyValue: frontmatter.x_console, documentPath: relPath, body, current: conceptId !== null && (status === 'stable' || status === 'draft'), warnings });
+  const trust = parseTrust(frontmatter, warnings);
   return freezeValue({ source, rawFrontmatter, frontmatter: Object.freeze(frontmatter),
     body, sha256: createHash('sha256').update(source).digest('hex'),
-    relPath, conceptId, key: conceptId ? Object.freeze([input.packId, conceptId] as const) : null,
-    type, status, supersededBy, console, warnings });
+    relPath, conceptId, key: conceptId ? Object.freeze([input.packId, conceptId.normalize('NFC')] as const) : null,
+    type, status, trust, supersededBy, console, warnings });
 }

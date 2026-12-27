@@ -1,5 +1,7 @@
 # ADR-0002: OKF identity and installed driver protocol findings (P1-01)
 
+> 2026-12-27: Historical protocol evidence is retained with its original versions and measurements. The new Phase 1 realignment and [ADR-0003](./0003-workspace-isolation-and-trust-model.md) replace the old M0/downstream implementation gates and estimator guidance; these recordings do not establish current platform acceptance. Accepted OKF identity and observed wire contracts remain reusable.
+
 - Status: M0 evidence ready for user validation; downstream implementation remains gated.
 - Date: 2026-12-25. Issue: zardonc/Vane #2, part of #1.
 - Verified integration base: `de39d87bca4d85c73d501230745d0a84f40c3d99967eebebeae5e093c0452253`.

@@ -1,6 +1,6 @@
 # ADR-0001: Task、Runner、Run 与 Session 执行模型及会话轮换策略
 
-- **状态**：已接受（Accepted）
+- **状态**：已接受，部分决策由 [ADR-0003](./0003-workspace-isolation-and-trust-model.md) 替代（2026-12-27）
 - **日期**：2026-12-25
 - **影响范围**：`packages/agent-gateway`、`packages/orchestrator`、`packages/workbench-ui`、`runtime/workspace.db`
 
@@ -19,6 +19,8 @@ Vane 坚持 ZeroLLM（BYO-Agent）架构，通过官方原生接口（如 `codex
 ---
 
 ## 2. 决策：六元正交模型与映射基数
+
+> 2026-12-27：实体职责、Session 强绑 Task/Runner 与映射基数继续有效；图中的原地 snapshotRef/writeScope 解释由 ADR-0003 的三模式 Workspace、完整冻结与交付契约替代。
 
 系统在原有 `Role` / `Task` / `Run` / `Runbook` / `Handoff` 骨架上，正式将 **`Runner`** 与 **`Session`** 提升为一等实体，形成如下关系：
 
@@ -76,6 +78,8 @@ CLI Turn (底层驱动内的单轮请求/响应)
 
 ### 3.3 强制新建干净 Session + 注入接续卡的五类触发条件
 
+> 2026-12-27：污染、换 Runner、手动重置和丢失会话的触发条件保留；容量判断与接续卡内容按 ADR-0003，接续区分已核验事实、Agent 回报和未决事项。
+
 只要命中以下任意一条，编排器必须结束/归档旧 `Session`，在目标 `Runner` 上新建干净 `Session`，并将上一次 `Run` 的确定性 **Handoff Card**（目标、已完成成果、已改动文件、未决问题、下一步）连同开场快卡一并注入新 `Session`：
 
 | 触发场景 | 旧 Session 状态迁移 | 新 Run 记录的 `rotationReason` | 说明 |
@@ -87,6 +91,8 @@ CLI Turn (底层驱动内的单轮请求/响应)
 | **5. 底层会话不可恢复 / 重启丢失** | `*` → `closed` | `session_lost` | 守护进程重启或外部 CLI 退出导致句柄失效 |
 
 ### 3.4 上下文长度守卫（Context Length Guard）细则
+
+> 已由 ADR-0003 替代：可靠瞬时上下文水位或 maxSessionTurns 兜底；累计/估算 usage 仅用于会计展示，compact 信号本身不强制轮换。以下保留为历史设计。
 
 为落实“避免上下文已经很长时继续复用同一 Session”的要求，每个 `Runner` 持有可配置的 `contextPolicy`：
 
@@ -109,6 +115,8 @@ export interface RunnerContextPolicy {
 
 ## 4. 并发调度与写域锁耦合规则
 
+> 已由 ADR-0003 替代：独立 Workspace 与四类资源协调；确认执行结束及实际写方停止后才释放执行许可，未决副本保全，其他副本可继续。以下原地 writeScope 锁及立即释放规则为历史设计。
+
 一个 `queued` 状态的 `Task` 仅在同时满足以下两道闸门时才能启动新 `Run`：
 
 1. **Runner 并发闸门**：目标 `Runner` 当前占用槽位的活跃 `Run` 数 `< runner.maxConcurrency`；
@@ -122,6 +130,8 @@ export interface RunnerContextPolicy {
 ---
 
 ## 5. `runtime/workspace.db` 持久化表设计增量
+
+> 2026-12-27：Runner/Session/Run 的持久化关系和 WAL+FULL 保留；旧计量列不证明瞬时水位。当前增加单张 workspaces、五主态与 macOS fullfsync，按 ADR-0003 迁移，以下旧字段清单不构成当前完整 schema。
 
 在原 `runtime/workspace.db` 6 表基础上，正式纳入 `runners` 与 `sessions` 两张核心表（均遵循 `WAL` + `synchronous = FULL` + `foreign_keys = ON`）：
 
@@ -140,6 +150,8 @@ export interface RunnerContextPolicy {
 - **并发与隔离解耦**：`Runner.maxConcurrency` 管外部工具资源上限，`Task.writeScope` 管磁盘写安全，两者互不干扰。
 
 ### 必须覆盖的自动化验证项
+
+> 2026-12-27：以下第 1/2/4 项隔离与复用要求继续有效；第 3 项累计/compaction 判定和第 5 项原地锁释放由 ADR-0003 与新 R03/R06/R12 验收替代。历史验证不代表新设计通过。
 
 1. 不同 `Task` 绝不复用同一 `Session`（包括并行 Runbook 步骤）。
 2. 同 `Task` 同 `Runner` 正常返修复用 `idle` 会话；`tainted`（人工停止）绝不复用。

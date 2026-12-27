@@ -1,4 +1,4 @@
-# OKF parsing and read-only project discovery (P1-02)
+# OKF parsing and read-only project discovery
 
 The public package entry exports `parseOkfDocument`, `parseOkfBundle`,
 `resolveOkfReference`, and `discoverProject`, plus their readonly input/output types.
@@ -11,7 +11,9 @@ documented in `../store/README.md` (P1-03).
 - `type` is the only required concept field; arbitrary nonempty type names are accepted.
   Missing/null/empty `status` becomes `stable`. Unknown status is preserved, warned,
   and excluded from current knowledge and default inline injection.
-- Concept keys are `[packId, bundleRelativePathWithoutMd]` and strictly case-sensitive.
+- Concept keys are `[packId, bundleRelativePathWithoutMd.normalize('NFC')]` and strictly case-sensitive.
+  Original protocol `conceptId` and filesystem `relPath` remain unchanged. The external
+  index uses the logical key; canonically equivalent documents in one pack are rejected.
   Reserved `index.md`/`log.md`, dot paths, assets, and documents without `type` have
   `conceptId: null`. Duplicate normalized identities within one pack are errors;
   equal paths in different packs have distinct keys.
@@ -21,19 +23,38 @@ documented in `../store/README.md` (P1-03).
   decoded; fragments/query components do not change the target file. URI schemes,
   network references, and paths outside the bundle are external and are never read.
   Protocol identifiers are independent of Windows filesystem lookup and case collisions.
-- `x_console.relations` is a list of `{type, target}`, with `type` equal to
+- `x_vane` is the current extension; `x_console` remains readable. The public
+  `document.console` property retains its existing name. Non-overlapping fields are
+  combined and equal shared fields are accepted. Conflicting shared fields are omitted
+  from normalized metadata, warned, marked `conflicted`, and disable inline eligibility;
+  indexed freshness remains `unknown` even when a source anchor matches. Both original
+  mappings remain intact. Invalid extension mappings also prevent eligibility.
+- `x_vane.relations` is a list of `{type, target}`, with `type` equal to
   `depends_on` or `derived_from`. The original target and fields remain in frontmatter;
   normalized targets are discriminated `concept`, `asset`, `external`, or `invalid` values.
-- `x_console.anchors` is a list of `{path, lines, sha256}`. `lines` is `[start, end]`,
+- `x_vane.anchors` accepts `{path, lines, exactLfSha256, trimmedSha256?, headLine?, tailLine?}`.
+  Legacy `{path, lines, sha256}` remains readable. The normalized `sha256` compatibility
+  property carries the exact LF baseline; original hash/hint fields remain available.
+  Conflicting exact/legacy baselines are rejected and prevent inline eligibility.
+  `lines` is `[start, end]`,
   positive safe integers, 1-based inclusive, with `end >= start`. SHA-256 is 64 hex
   characters. Paths remain source references; parsing neither reads nor verifies anchors.
-- `x_console.entry_node` is boolean. Its exact Markdown body must be at most
+- `x_vane.applies_to` accepts a nonempty string or list of nonempty strings and is
+  exposed as `console.appliesTo`; `overrides` is retained as an explicit nonempty
+  shared-concept reference. Parsing does not activate a shared mount or write permission.
+- `x_vane.entry_node` is boolean. Its exact Markdown body must be at most
   **4096 UTF-8 bytes** for default inline injection. Oversized bodies remain intact
   and parseable, emit `entry-node-budget-exceeded`, and have
   `console.defaultInlineEligible: false`. There is no truncation or budget override.
   Nonconcepts, deprecated concepts, and unknown statuses are also ineligible.
-- `x_console.layer` retains the producer value (for example `L2`); this parser adds
+- `x_vane.layer` retains the producer value (for example `L2`); this parser adds
   no required layer field or new vocabulary. No `synced_hash` field is required.
+- `document.trust` reports producer-declared OKF trust independently of lifecycle.
+  Only valid verification events at or after `generated.at` contribute to current
+  trust; absent generation permits valid events, and an invalid/unknown generation
+  timestamp cannot carry old review forward. A bare verification mapping is supported.
+  Historical events remain in original frontmatter. This advisory trust does not prove
+  that a Vane command ran or provide write authority.
 
 ## API behavior
 
@@ -65,6 +86,11 @@ Directory inspection errors reject rather than silently presenting an empty proj
 `ProjectDiscoveryPort` permits read-only dependency injection; it exposes no write API.
 
 ## Validation and manual demo
+
+P1R-01 implements compatible import, NFC logical identity, explicit link/alias rejection,
+read-only dirty/non-Git intake, and declared project facts with source/dependency hashes.
+New explicit documents with extension metadata use x_vane; legacy imports remain unchanged.
+Windows validation and remaining macOS evidence are recorded in `../../tests/P1R-01-evidence.md`.
 
 Run from the repository root:
 

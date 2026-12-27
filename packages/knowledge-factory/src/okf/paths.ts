@@ -29,7 +29,7 @@ export function resolveOkfReference(documentPath: string, reference: string): Ok
 }
 
 export function normalizeDocumentPath(path: string): string {
-  if (!path || path.startsWith('/') || /^[a-z]:/i.test(path) || path.includes('\\')) {
+  if (!path || path.startsWith('/') || /^[a-z]:/i.test(path) || path.includes('\\') || path.includes('\0')) {
     throw new Error('Document path must be bundle-relative with POSIX separators');
   }
   const normalized = posix.normalize(path);

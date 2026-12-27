@@ -41,13 +41,13 @@ function decode(row: StoredDocument | undefined): OkfDocument | null {
 function insertDocument(db: Database.Database, packId: string, document: OkfDocument): void {
   if (document.conceptId === null) return;
   const result = db.prepare(`INSERT INTO nodes(pack_id, concept_id, rel_path, source, sha256)
-    VALUES (?, ?, ?, ?, ?)`).run(packId, document.conceptId, document.relPath, document.source, document.sha256);
+    VALUES (?, ?, ?, ?, ?)`).run(packId, document.key![1], document.relPath, document.source, document.sha256);
   registerFreshness(db, result.lastInsertRowid, document);
   db.prepare('INSERT INTO nodes_fts(rowid, text) VALUES (?, ?)')
     .run(result.lastInsertRowid, tokenize(`${document.conceptId}\n${document.source}`).join(' '));
   const edge = db.prepare('INSERT OR IGNORE INTO edges(source_id, type, target_id) VALUES (?, ?, ?)');
   for (const relation of document.console.relations) {
-    if (relation.target.kind === 'concept') edge.run(result.lastInsertRowid, relation.type, relation.target.conceptId);
+    if (relation.target.kind === 'concept') edge.run(result.lastInsertRowid, relation.type, relation.target.conceptId.normalize('NFC'));
   }
 }
 function removeDocument(db: Database.Database, packId: string, relPath: string): void {
@@ -64,7 +64,7 @@ function updateSnapshot(db: Database.Database, inputs: readonly OkfDocumentInput
   });
   const keys = new Set<string>();
   for (const { packId, relPath } of documents) {
-    const key = JSON.stringify([packId, relPath]);
+    const key = JSON.stringify([packId, relPath.normalize('NFC')]);
     if (keys.has(key)) throw new Error(`Duplicate source identity: ${key}`);
     keys.add(key);
   }
@@ -86,7 +86,7 @@ function updateSnapshot(db: Database.Database, inputs: readonly OkfDocumentInput
       updated++;
     }
     for (const row of existing) {
-      if (keys.has(JSON.stringify([row.pack_id, row.rel_path]))) continue;
+      if (keys.has(JSON.stringify([row.pack_id, row.rel_path.normalize('NFC')]))) continue;
       removeDocument(db, row.pack_id, row.rel_path);
       deleted++;
     }
@@ -98,12 +98,12 @@ function reconcile(db: Database.Database, inputs: readonly OkfDocumentInput[]): 
     .map(row => [row.key, row.value]));
   const icu = process.versions.icu;
   if (!icu) throw new Error('An ICU-enabled Node runtime is required');
-  const rebuildReason = !meta.schema_version ? 'new' : meta.schema_version !== '2' ? 'schema'
+  const rebuildReason = !meta.schema_version ? 'new' : meta.schema_version !== '3' ? 'schema'
     : meta.icu_version !== icu ? 'icu' : meta.tokenizer_version !== KNOWLEDGE_TOKENIZER_VERSION ? 'tokenizer' : null;
   return db.transaction(() => {
     const update = updateSnapshot(db, inputs, rebuildReason !== null);
     const insert = db.prepare('INSERT OR REPLACE INTO schema_meta VALUES (?, ?)');
-    insert.run('schema_version', '2');
+    insert.run('schema_version', '3');
     insert.run('icu_version', icu);
     insert.run('tokenizer_version', KNOWLEDGE_TOKENIZER_VERSION);
     return Object.freeze({ ...update, rebuildReason });
@@ -139,9 +139,9 @@ export function openKnowledgeIndex(options: {
       refresh: () => { const inputs = options.sources.read(); return db.transaction(() => {
         const result = updateSnapshot(db, inputs); refreshFreshness(db, options.anchorSources); return result;
       })(); },
-      getFreshness: (key: readonly [string, string]) => readFreshness(db, key),
+      getFreshness: (key: readonly [string, string]) => readFreshness(db, [key[0], key[1].normalize('NFC')]),
       getConcept: (key: readonly [string, string]) => decode(db.prepare('SELECT * FROM nodes WHERE pack_id = ? AND concept_id = ?')
-        .get(...key) as StoredDocument | undefined),
+        .get(key[0], key[1].normalize('NFC')) as StoredDocument | undefined),
       search: (query: string, budget?: SearchBudget) => searchKnowledge(db, query, budget),
       close: () => { db.close(); },
     });

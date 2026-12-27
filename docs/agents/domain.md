@@ -2,6 +2,10 @@
 
 How the engineering skills should consume this repo's domain documentation when exploring the codebase.
 
+## Reference the project design
+
+开发、设计及拆分任务前，参考 [LOCAL-DEV-ENV.md](../../LOCAL-DEV-ENV.md) 中的设计文档指引，使方案与任务验收标准与现行设计对齐；遇到冲突或未明确事项时，提示并确认后再推进。
+
 ## Before exploring, read these
 
 - **`GLOSSARY.md`** at the repo root, or

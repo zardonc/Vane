@@ -1,7 +1,10 @@
 import { execFile } from 'node:child_process';
-import { readdir, stat } from 'node:fs/promises';
+import { lstat, readFile, readdir, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { freezeValue } from '../okf/values.js';
+import { readDeclaredFacts, type ProjectDeclaredFact } from './facts.js';
+export type { ProjectDeclaredFact, ProjectFactSource } from './facts.js';
 
 export interface DiscoveryEntry {
   readonly name: string;
@@ -20,12 +23,14 @@ export interface ProjectPreflightCard {
   readonly agentInstructionPaths: readonly string[];
   readonly packManifestPaths: readonly string[];
   readonly git: ProjectGitSummary;
+  readonly facts: readonly ProjectDeclaredFact[];
   readonly warnings: readonly string[];
 }
 /** Read-only system boundary. Implementations must never initialize or write projects. */
 export interface ProjectDiscoveryPort {
   readonly list: (root: string) => Promise<readonly DiscoveryEntry[]>;
   readonly git: (root: string) => Promise<ProjectGitSummary>;
+  readonly read?: (root: string, path: string) => Promise<Uint8Array | null>;
 }
 const run = promisify(execFile);
 async function readGit(root: string): Promise<ProjectGitSummary> {
@@ -51,6 +56,13 @@ export const nodeProjectDiscoveryPort: ProjectDiscoveryPort = Object.freeze({
       kind: entry.isFile() ? 'file' as const : entry.isDirectory() ? 'directory' as const : 'other' as const }));
   },
   git: readGit,
+  async read(root: string, path: string) {
+    if (!path || path === '.' || path === '..' || /[/\\\0]/.test(path)) throw new Error('Discovery declaration path must be a top-level filename');
+    const file = resolve(root, path);
+    const current = await lstat(file);
+    if (!current.isFile() || current.isSymbolicLink() || current.nlink > 1) throw new Error('Discovery refuses unknown file links or aliases');
+    return readFile(file);
+  },
 });
 export async function discoverProject(
   projectPath: string, port: ProjectDiscoveryPort = nodeProjectDiscoveryPort,
@@ -64,9 +76,10 @@ export async function discoverProject(
     warnings.push('Git inspection unavailable; repository status is unknown');
     return Object.freeze({ isRepository: null });
   });
-  return Object.freeze({ mode: 'sidecar-read-only', projectPath: root,
+  const facts = await readDeclaredFacts(root, entries, port.read, warnings);
+  return freezeValue({ mode: 'sidecar-read-only', projectPath: root,
     readmePaths: select('file', /^readme(?:\.[^/]+)?$/i), docsPaths: select('directory', /^docs$/i),
     agentInstructionPaths: select('file', /^(?:AGENTS|CLAUDE)\.md$/i),
     packManifestPaths: select('file', /^okf-pack\.yaml$/i),
-    git: Object.freeze({ ...git }), warnings: Object.freeze(warnings) });
+    git: Object.freeze({ ...git }), facts, warnings: Object.freeze(warnings) });
 }

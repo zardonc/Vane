@@ -93,7 +93,11 @@ export function writeBatchApi(db: Database.Database, cacheDirectory: string, wri
         paths.add(document.path); port.pathKey(batch.packId, document.path);
         if (document.base_sha256 !== null && !/^[a-f0-9]{64}$/i.test(document.base_sha256)) throw new Error('Invalid base_sha256');
         const input = { packId: batch.packId, relPath: document.path, source: document.content };
-        if (!parseOkfDocument(input).conceptId) throw new Error('Commit requires a valid OKF concept document');
+        const parsed = parseOkfDocument(input);
+        if (!parsed.conceptId) throw new Error('Commit requires a valid OKF concept document');
+        if (document.base_sha256 === null && Object.hasOwn(parsed.frontmatter, 'x_console')) {
+          throw new Error('New knowledge extension writes must use x_vane');
+        }
         return input;
       });
       const originals = documents.map(d => port.read(batch.packId, d.path));

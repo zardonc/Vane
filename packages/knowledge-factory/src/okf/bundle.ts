@@ -38,9 +38,12 @@ function replacement(start: OkfDocument, byId: ReadonlyMap<string, OkfDocument>)
 export function parseOkfBundle(input: OkfBundleInput): OkfBundle {
   const documents = input.documents.map(document => parseOkfDocument({ ...document, packId: input.packId }));
   const byId = new Map<string, OkfDocument>();
+  const logicalIds = new Set<string>();
   for (const document of documents) {
     if (document.conceptId === null) continue;
-    if (byId.has(document.conceptId)) throw new Error(`Duplicate concept identity: ${document.conceptId}`);
+    const logicalId = document.key![1];
+    if (logicalIds.has(logicalId)) throw new Error(`Duplicate concept identity: ${logicalId}`);
+    logicalIds.add(logicalId);
     byId.set(document.conceptId, document);
   }
   const replacements: Record<string, OkfReplacement> = Object.create(null);
