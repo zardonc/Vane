@@ -16,7 +16,7 @@ Implementation is ready for Standards/Spec review. Cross-platform acceptance rem
   generation do not contribute current trust; this advisory metadata is not Vane
   execution verification or write authorization.
 - Use NFC logical concept keys with original case-sensitive protocol IDs and paths.
-  Reject ambiguous snapshots without replacing the previous index. Cache schema 3
+  Reject ambiguous snapshots without replacing the previous index. Cache schema 4
   rebuilds derived metadata and retains existing write-batch/scope records.
 - Reject duplicate pack identities, unknown directory/file links and hard-linked
   Markdown aliases. Keep the index cache physically outside project/source roots.
@@ -73,3 +73,17 @@ spec #17 delivery, or approval of a later production write path is claimed.
 
 The complete staged diff has three pre-existing extra EOF blank lines in preserved
 research documents; those bytes are retained at user request (staged diff check exit 2).
+
+## Review correction checkpoint
+
+See `P1R-01-review.md` for separate Standards and Spec reports. Five distinct confirmed
+findings have public regressions and fixes: observed-source review invalidation,
+NFC-equivalent rename refresh, replacement resolution, equivalent anchor aliases,
+and consistent graph keys. Post-correction package validation passes 66 tests.
+Typecheck/lint/build pass. The default repository rerun passed 166 tests with one
+existing live skip (T07 946.768 ms); the initial failure above remains retained.
+Schema 4 preserves derived producer-review observations during metadata rebuilds;
+these are not durable execution or approval records.
+
+Final review-fix code validation also passed 166 tests / one live skip (exit 0),
+with T07 975.522 ms. Static/build checks passed. Logs: `43-final-repository.log`,`44-final-types.log`, `45-final-lint.log`, `46-final-build.log`.

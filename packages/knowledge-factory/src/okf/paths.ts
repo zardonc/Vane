@@ -40,3 +40,6 @@ export function isConceptPath(path: string): boolean {
   return path.endsWith('.md') && !['index.md', 'log.md'].includes(posix.basename(path))
     && !path.split('/').some(segment => segment.startsWith('.'));
 }
+
+/** Logical lookup only; never rewrite protocol IDs or filesystem paths. */
+export function normalizeConceptId(id: string): string { return id.normalize('NFC'); }

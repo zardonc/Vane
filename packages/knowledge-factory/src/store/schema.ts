@@ -22,6 +22,11 @@ export function initializeSchema(db: Database.Database): void {
       pack_id TEXT NOT NULL COLLATE BINARY, rel_path TEXT NOT NULL COLLATE BINARY,
       sha256 TEXT NOT NULL, PRIMARY KEY(pack_id, rel_path)
     );
+    CREATE TABLE IF NOT EXISTS declared_trust (
+      pack_id TEXT NOT NULL COLLATE BINARY, concept_id TEXT NOT NULL COLLATE BINARY,
+      source_sha256 TEXT NOT NULL, events_json TEXT NOT NULL, blocked_events_json TEXT NOT NULL,
+      PRIMARY KEY(pack_id, concept_id)
+    );
     CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS node_freshness (
       node_id INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,

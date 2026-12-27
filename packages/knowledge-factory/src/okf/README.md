@@ -54,7 +54,12 @@ documented in `../store/README.md` (P1-03).
   trust; absent generation permits valid events, and an invalid/unknown generation
   timestamp cannot carry old review forward. A bare verification mapping is supported.
   Historical events remain in original frontmatter. This advisory trust does not prove
-  that a Vane command ran or provide write authority.
+  that a Vane command ran or provide write authority. The index additionally binds
+  observed producer reviews to the exact source hash: source changes retire old
+  events, while new review events may contribute advisory trust. This observation
+  survives refresh/reopen and derived metadata rebuilds, and never rewrites source.
+  Deleting the cache discards this observation; pure parsing still reports only
+  producer declarations, not confirmed execution or a historical change audit.
 
 ## API behavior
 

@@ -1,4 +1,5 @@
 import { parseOkfDocument, type OkfDocument, type OkfDocumentInput, type OkfWarning } from './index.js';
+import { normalizeConceptId } from './paths.js';
 import { freezeValue } from './values.js';
 
 export interface OkfBundleInput {
@@ -28,7 +29,7 @@ function replacement(start: OkfDocument, byId: ReadonlyMap<string, OkfDocument>)
     const next = current.supersededBy;
     if (!next) return { state: 'resolved', chain, target: current.key };
     if (next.kind !== 'concept') return { state: next.kind, chain, target: null };
-    const found = byId.get(next.conceptId);
+    const found = byId.get(normalizeConceptId(next.conceptId));
     if (!found) return { state: 'missing', chain: [...chain, next.conceptId], target: null };
     current = found;
   }
@@ -44,11 +45,12 @@ export function parseOkfBundle(input: OkfBundleInput): OkfBundle {
     const logicalId = document.key![1];
     if (logicalIds.has(logicalId)) throw new Error(`Duplicate concept identity: ${logicalId}`);
     logicalIds.add(logicalId);
-    byId.set(document.conceptId, document);
+    byId.set(logicalId, document);
   }
   const replacements: Record<string, OkfReplacement> = Object.create(null);
   const warnings = documents.flatMap(document => document.warnings);
-  for (const [id, document] of byId) {
+  for (const document of byId.values()) {
+    const id = document.conceptId!;
     replacements[id] = replacement(document, byId);
     if (replacements[id].state !== 'resolved') warnings.push({ code: `replacement-${replacements[id].state}`, message: `Replacement for ${id} is ${replacements[id].state}` });
   }

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { directoryAnchorSource, openKnowledgeIndex, parseOkfBundle, parseOkfDocument } from '../src/index.js';
+import { directoryAnchorSource, openGraphQueryPort, openKnowledgeIndex, parseOkfBundle, parseOkfDocument } from '../src/index.js';
 
 test('current Vane metadata is imported without rewriting the original document', () => {
   const source = '---\r\ntype: pitfall\r\nx_vane:\r\n  entry_node: true\r\n  layer: L2\r\n  relations: [{type: depends_on, target: ../Rules.md}]\r\n  x-future: retained\r\n---\r\nKeep the original body.\r\n';
@@ -128,4 +128,67 @@ test('conflicting exact and legacy anchor baselines do not enable inline injecti
 test('a NUL document path is rejected before it can become a knowledge identity', () => {
   expect(() => parseOkfDocument({ packId: 'project', relPath: 'rules/\0rule.md', source: '---\ntype: Rule\n---\nRule.' }))
     .toThrow(/path/i);
+});
+
+test('an NFC-equivalent physical rename refreshes one logical concept without a collision', () => {
+  const root = mkdtempSync(join(tmpdir(), 'vane-intake-rename-'));
+  const source = '---\ntype: Rule\n---\nOriginal rule.';
+  const documents = [{ packId: 'project', relPath: 'Cafe\u0301.md', source }];
+  const index = openKnowledgeIndex({ cacheDirectory: root, sources: { read: () => documents } });
+  try {
+    documents[0] = { ...documents[0]!, relPath: 'Café.md' };
+    expect(index.refresh()).toMatchObject({ updated: 1 });
+    expect(index.getConcept(['project', 'Café'])).toMatchObject({ relPath: 'Café.md', source });
+    expect(index.refresh()).toMatchObject({ updated: 0, unchanged: 1 });
+  } finally { index.close(); rmSync(root, { recursive: true, force: true }); }
+});
+test('replacement references resolve NFC logical identity while retaining original protocol spelling', () => {
+  const bundle = parseOkfBundle({ packId: 'project', documents: [
+    { relPath: 'old.md', source: '---\ntype: Rule\nstatus: deprecated\nsuperseded_by: Caf%C3%A9.md\n---\nOld rule.' },
+    { relPath: 'Cafe\u0301.md', source: '---\ntype: Rule\n---\nCurrent rule.' },
+  ] });
+  expect(bundle.replacements.old).toMatchObject({ state: 'resolved', target: ['project', 'Café'], chain: ['old', 'Cafe\u0301'] });
+  expect(bundle.documents[1]?.relPath).toBe('Cafe\u0301.md');
+  expect(bundle.replacements['Cafe\u0301']?.state).toBe('resolved');
+});
+test('observed content changes invalidate old declared reviews across index refresh and reopen', () => {
+  const root = mkdtempSync(join(tmpdir(), 'vane-intake-review-'));
+  const metadata = '---\ntype: Rule\nverified: {by: "human:reviewer", at: "2026-12-27T12:00:00Z"}\n---\n';
+  const documents = [{ packId: 'project', relPath: 'rule.md', source: metadata + 'Original rule.' }];
+  const options = { cacheDirectory: root, sources: { read: () => documents } };
+  let index = openKnowledgeIndex(options);
+  try {
+    expect(index.getConcept(['project', 'rule'])?.trust.tier).toBe('human-reviewed');
+    documents[0] = { ...documents[0]!, source: metadata + 'Changed rule.' };
+    index.refresh();
+    expect(index.getConcept(['project', 'rule'])?.trust).toEqual({ tier: 'unverified', currentVerifications: [] });
+    expect(index.search('Changed rule').hits[0]?.document.trust.tier).toBe('unverified');
+    expect(index.getConcept(['project', 'rule'])?.frontmatter.verified).toHaveProperty('by', 'human:reviewer');
+    index.close(); index = openKnowledgeIndex(options);
+    expect(index.getConcept(['project', 'rule'])?.trust.tier).toBe('unverified');
+    documents[0] = { ...documents[0]!, source: documents[0]!.source.replace('12:00:00', '13:00:00') };
+    index.refresh();
+    expect(index.getConcept(['project', 'rule'])?.trust.tier).toBe('human-reviewed');
+  } finally { index.close(); rmSync(root, { recursive: true, force: true }); }
+});
+test.each(['legacy-name', 'hex-case'])('equivalent anchor extensions combine without conflict: %s', variant => {
+  const hash = 'a'.repeat(64);
+  const current = `[{path: code.txt, lines: [1, 1], exactLfSha256: ${hash}}]`;
+  const legacy = `[{path: code.txt, lines: [1, 1], ${variant === 'legacy-name' ? 'sha256' : 'exactLfSha256'}: ${hash.toUpperCase()}}]`;
+  const source = `---\ntype: Rule\nx_vane:\n  entry_node: true\n  anchors: ${current}\nx_console:\n  anchors: ${legacy}\n---\nRule.`;
+  const document = parseOkfDocument({ packId: 'project', relPath: 'rule.md', source });
+  expect(document.console).toMatchObject({ conflicted: false, defaultInlineEligible: true, anchors: [{ sha256: hash }] });
+  expect(document.warnings).toEqual([]);
+  expect(document.source).toBe(source);
+});
+test('graph lookup and traversal use the same NFC logical identity as the index', () => {
+  const root = mkdtempSync(join(tmpdir(), 'vane-intake-graph-'));
+  const documents = [{ packId: 'project', relPath: 'Cafe\u0301.md', source: '---\ntype: Rule\n---\nRule.' }];
+  const index = openKnowledgeIndex({ cacheDirectory: root, sources: { read: () => documents } });
+  const graph = openGraphQueryPort({ cacheDirectory: root });
+  try {
+    expect(index.getConcept(['project', 'Cafe\u0301'])?.key).toEqual(['project', 'Café']);
+    expect(graph.getNode(['project', 'Cafe\u0301'])?.key).toEqual(['project', 'Café']);
+    expect(graph.traverse(['project', 'Cafe\u0301']).nodes.map(node => node.key)).toEqual([['project', 'Café']]);
+  } finally { graph.close(); index.close(); rmSync(root, { recursive: true, force: true }); }
 });

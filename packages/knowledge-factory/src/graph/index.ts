@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import { join } from 'node:path';
 import type { FreshnessReport } from '../freshness/index.js';
+import { normalizeConceptId } from '../okf/paths.js';
 import { freezeValue } from '../okf/values.js';
 
 export interface GraphNode {
@@ -52,8 +53,8 @@ export function openGraphQueryPort(options: { readonly cacheDirectory: string })
   const db = new Database(join(options.cacheDirectory, 'knowledge-index.db'), { readonly: true, fileMustExist: true });
   const getNode = (key: readonly [string, string]): GraphNode | null => {
     const row = db.prepare(`SELECT n.concept_id, f.report_json FROM nodes n JOIN node_freshness f ON f.node_id=n.id
-      WHERE n.pack_id=? AND n.concept_id=?`).get(...key) as NodeRow | undefined;
-    return row ? freezeValue({ key: [...key] as [string, string], freshness: JSON.parse(row.report_json) as FreshnessReport }) : null;
+      WHERE n.pack_id=? AND n.concept_id=?`).get(key[0], normalizeConceptId(key[1])) as NodeRow | undefined;
+    return row ? freezeValue({ key: [key[0], normalizeConceptId(key[1])] as [string, string], freshness: JSON.parse(row.report_json) as FreshnessReport }) : null;
   };
   return Object.freeze({ getNode, traverse: (key: readonly [string, string], options: { direction?: 'dependencies' | 'dependents'; max_hops?: number } = {}) => {
     const max = options.max_hops ?? 5;
@@ -61,7 +62,7 @@ export function openGraphQueryPort(options: { readonly cacheDirectory: string })
     if (options.direction && !['dependencies', 'dependents'].includes(options.direction)) throw new Error('Invalid graph direction');
     return db.transaction(() => {
       if (!getNode(key)) return freezeValue({ nodes: [], truncated: false, notices: ['Concept is not indexed'] });
-      const walk = walkGraph(key[1], graphEdges(db, key[0], options.direction === 'dependents'), max);
+      const walk = walkGraph(normalizeConceptId(key[1]), graphEdges(db, key[0], options.direction === 'dependents'), max);
       const nodes: GraphNode[] = []; const notices: string[] = [];
       for (const id of walk.ids) {
         const node = getNode([key[0], id]);

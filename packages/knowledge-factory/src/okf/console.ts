@@ -82,6 +82,19 @@ function appliesTo(value: unknown, warnings: OkfWarning[]): readonly string[] {
     return [];
   });
 }
+function comparableField(key: string, value: unknown): unknown {
+  if (key !== 'anchors' || !Array.isArray(value)) return value;
+  return value.map(entry => {
+    const fields = record(entry);
+    const hash = fields.exactLfSha256 ?? fields.sha256;
+    if (!isHash(hash) || (fields.sha256 != null && (!isHash(fields.sha256)
+      || fields.sha256.toLowerCase() !== hash.toLowerCase()))) return entry;
+    const result: Record<string, unknown> = { ...fields, sha256: hash.toLowerCase() };
+    delete result.exactLfSha256;
+    if (isHash(result.trimmedSha256)) result.trimmedSha256 = result.trimmedSha256.toLowerCase();
+    return result;
+  });
+}
 export function parseConsole(input: {
   value: unknown; legacyValue?: unknown; documentPath: string; body: string; current: boolean; warnings: OkfWarning[];
 }): OkfConsole {
@@ -93,7 +106,7 @@ export function parseConsole(input: {
   if (invalidCurrent) warnings.push({ code: 'invalid-vane', message: 'x_vane must be a mapping' });
   if (invalidLegacy) warnings.push({ code: 'invalid-console', message: 'x_console must be a mapping' });
   const fields = { ...legacy, ...current };
-  const conflicts = Object.keys(current).filter(key => Object.hasOwn(legacy, key) && !isDeepStrictEqual(current[key], legacy[key]));
+  const conflicts = Object.keys(current).filter(key => Object.hasOwn(legacy, key) && !isDeepStrictEqual(comparableField(key, current[key]), comparableField(key, legacy[key])));
   for (const key of conflicts) delete fields[key];
   if (conflicts.length) warnings.push({ code: 'extension-conflict', message: `x_vane and x_console disagree on: ${conflicts.join(', ')}` });
   const conflicted = invalidCurrent || invalidLegacy || conflicts.length > 0;

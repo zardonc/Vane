@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import { withIndexedTrust } from '../store/trust.js';
 import { parseOkfDocument, type OkfDocument } from '../okf/index.js';
 import { readFreshness, type FreshnessReport } from '../freshness/index.js';
 
@@ -70,6 +71,7 @@ export function searchKnowledge(db: Database.Database, text: string, budget: Sea
   const scanned = db.prepare('SELECT * FROM nodes ORDER BY pack_id COLLATE BINARY, concept_id COLLATE BINARY LIMIT ?')
     .all(scanLimit + 1) as SearchRow[];
   const hits = mergeHits(fts, scanned.slice(0, scanLimit), { query, limit }).map(hit => Object.freeze({ ...hit,
+    document: withIndexedTrust(db, hit.document),
     freshness: readFreshness(db, hit.document.key!)! }));
   return Object.freeze({ hits: Object.freeze(hits),
     literalScanTruncated: scanned.length > scanLimit });

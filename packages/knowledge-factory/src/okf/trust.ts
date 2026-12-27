@@ -32,6 +32,9 @@ export function parseTrust(frontmatter: Readonly<Record<string, unknown>>, warni
     }
     if (validGeneration && (changedAt === null || time.expires >= changedAt)) currentVerifications.push({ by: fields.by, at: fields.at });
   }
+  return trustFromVerifications(currentVerifications);
+}
+export function trustFromVerifications(currentVerifications: readonly OkfVerification[]): OkfTrust {
   const tier = currentVerifications.some(event => event.by.startsWith('human:') && event.by.length > 6)
     ? 'human-reviewed' : currentVerifications.length ? 'machine-confirmed' : 'unverified';
   return { tier, currentVerifications };
