@@ -1,6 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { startDaemon } from './server.js';
+import { parseDaemonOrigin } from './origin.js';
+import { loginPath } from './doctor.js';
 const dataDir = process.env.VANE_DATA_DIR;
 const nativeBinary = process.env.VANE_NATIVE_BINARY;
 if (!dataDir || !nativeBinary) throw new Error('DAEMON_CONFIGURATION_REQUIRED');
@@ -9,6 +11,7 @@ function failure(error:unknown):void {
   process.exitCode=1;
 }
 try {
+  if(process.platform==='darwin')process.env.PATH=await loginPath();
   const daemon = await startDaemon({ dataDir, nativeBinary, automatic: process.argv.includes('--automatic'),
     ...(process.env.VANE_IDLE_MS ? {idleMs:Number(process.env.VANE_IDLE_MS)} : {}),
     ...(process.env.VANE_UI_DIST ? { staticDirectory: resolve(process.env.VANE_UI_DIST) } : {}) });
@@ -21,13 +24,11 @@ try {
   if (error instanceof Error && error.message === 'DAEMON_BUSY' && existsSync(path)) {
     try {
     const record = JSON.parse(readFileSync(path, 'utf8')) as { origin: string; managementToken: string };
-    const address = new URL(record.origin);
-    if (address.hostname !== '127.0.0.1' || address.protocol !== 'http:' || address.username || address.password
-      || address.pathname !== '/' || address.search || address.hash || typeof record.managementToken!=='string'
-      || !/^[A-Za-z0-9_-]{43}$/.test(record.managementToken)) throw new Error('DAEMON_UNAVAILABLE', {cause:error});
-    const response = await fetch(`${record.origin}/api/status`, { headers: { Authorization: `Bearer ${record.managementToken}` }, signal: AbortSignal.timeout(3000) });
+    const origin=parseDaemonOrigin(record.origin);
+    if(typeof record.managementToken!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(record.managementToken)) throw new Error('DAEMON_UNAVAILABLE', {cause:error});
+    const response = await fetch(`${origin}/api/status`, { headers: { Authorization: `Bearer ${record.managementToken}` }, signal: AbortSignal.timeout(3000) });
     if (!response.ok) throw new Error('DAEMON_UNAVAILABLE', { cause: error });
-    process.stdout.write(JSON.stringify({ type: 'attached', origin: record.origin }) + '\n');
+    process.stdout.write(JSON.stringify({ type: 'attached', origin }) + '\n');
     } catch { failure(new Error('DAEMON_UNAVAILABLE')); }
   } else failure(error);
 }

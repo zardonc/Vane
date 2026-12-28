@@ -1,9 +1,10 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { request as httpRequest } from 'node:http';
+import { pathToFileURL } from 'node:url';
 import { expect, test } from 'vitest';
 import { WebSocket } from 'ws';
 import { RuntimeStore, RunnerRegistry } from '@vane/orchestrator';
@@ -31,10 +32,10 @@ function fixture(runStatus:'completed'|'running'='completed') {
   return {root,dataDir,cwd,pack,rule,cleanup:()=>rmSync(root,{recursive:true,force:true})};
 }
 interface Started {readonly child:ChildProcessWithoutNullStreams;readonly origin:string;readonly token:string;readonly exited:Promise<number|null>;readonly logs:()=>string}
-async function launch(dataDir:string,idleMs=30000,ui=false):Promise<Started> {
+async function launch(dataDir:string,idleMs=30000,ui=false,environment:NodeJS.ProcessEnv={}):Promise<Started> {
   const child=spawn(process.execPath,['--import','tsx',join(repo,'apps/daemon/src/main.ts')],
     {cwd:repo,windowsHide:true,stdio:'pipe',env:{...process.env,VANE_DATA_DIR:dataDir,VANE_NATIVE_BINARY:binary,VANE_IDLE_MS:String(idleMs),
-      ...(ui?{VANE_UI_DIST:join(repo,'packages/workbench-ui/build')}:{})}});
+      ...(ui?{VANE_UI_DIST:join(repo,'packages/workbench-ui/build')}:{ }),...environment}});
   let logs='';child.stderr.on('data',chunk=>{logs+=String(chunk);});child.stdout.on('data',chunk=>{logs+=String(chunk);});
   const exited=new Promise<number|null>(resolve=>child.once('close',code=>resolve(code)));
   const lines=createInterface({input:child.stdout});
@@ -161,6 +162,54 @@ test('active Runs keep the daemon alive and explicit shutdown prevents automatic
   }finally{if(daemon)await stop(daemon);f.cleanup();}
 });
 
+test('the shared UI client normalizes a trailing slash and keeps the real daemon alive',async()=>{
+  const f=fixture();let daemon:Started|undefined,unsubscribe:(()=>void)|undefined;
+  try {
+    daemon=await launch(f.dataDir,800);
+    const {createWorkbenchClient}=await import(pathToFileURL(join(repo,'packages/workbench-ui/dist/client.js')).href);
+    const client=createWorkbenchClient(`${daemon.origin}/`,daemon.token),events:string[]=[];
+    await client.request('/api/status');unsubscribe=client.subscribe((state:string)=>events.push(state));
+    await delay(1900);
+    expect(events).toContain('connected');expect(daemon.child.exitCode).toBe(null);
+    await client.request('/api/status');unsubscribe!();unsubscribe=undefined;
+    expect(await daemon.exited).toBe(0);
+  }finally{unsubscribe?.();if(daemon)await stop(daemon);f.cleanup();}
+});
+
+test.skipIf(process.platform!=='win32')('Doctor launches a Windows command wrapper through the real daemon',async()=>{
+  const f=fixture();let daemon:Started|undefined;
+  try {
+    const cli=join(f.root,'CLI space & %VANE_DOCTOR_TEST_EXPAND%');mkdirSync(cli);
+    writeFileSync(join(cli,'codex.cmd'),'@echo off\r\nif "%~1"=="--version" (echo codex-cli 1.2.3 & exit /b 0)\r\nif not "%~1"=="app-server" exit /b 2\r\n"%VANE_DOCTOR_TEST_NODE%" --import "%VANE_DOCTOR_TEST_LOADER%" "%VANE_DOCTOR_TEST_PEER%" codex\r\n');
+    const pwsh=(process.env.PATH??'').split(';').find(directory=>existsSync(join(directory,'pwsh.exe')));expect(pwsh).toBeDefined();
+    const loader=join(repo,'node_modules/tsx/dist/loader.mjs');expect(existsSync(loader)).toBe(true);
+    daemon=await launch(f.dataDir,30000,false,{PATH:`${cli};${dirname(process.execPath)};${join(process.env.SystemRoot??'C:/Windows','System32')};${pwsh}`,PATHEXT:'.EXE;.CMD;.BAT',
+      VANE_DOCTOR_TEST_NODE:process.execPath,VANE_DOCTOR_TEST_PEER:join(repo,'packages/agent-gateway/tests/native-peer.ts'),
+      VANE_DOCTOR_TEST_LOADER:pathToFileURL(loader).href,VANE_DOCTOR_TEST_EXPAND:'unexpected'});
+    const id=await openProject(daemon,f),response=await request(daemon,`/api/projects/${id}/doctor`);expect(response.status).toBe(200);
+    const reports=await response.json() as {entries:{version?:string;support:string;handshake:{status:string}}[]}[];
+    expect(reports[0]?.entries).toHaveLength(1);
+    expect(reports[0]?.entries[0]).toMatchObject({version:'1.2.3',support:'supported',handshake:{status:'ok'}});
+  }finally{if(daemon)await stop(daemon);f.cleanup();}
+});
+
+test.skipIf(process.platform!=='darwin')('daemon bootstrap and Doctor retain the recovered macOS login PATH',async()=>{
+  const f=fixture();let daemon:Started|undefined;
+  try {
+    const cli=join(f.root,'login bin'),shell=join(f.root,'login-shell');mkdirSync(cli);
+    writeFileSync(shell,'#!/bin/sh\nprintf "%s" "$VANE_DOCTOR_TEST_LOGIN_PATH"\n',{mode:0o755});
+    writeFileSync(join(cli,'codex'),'#!/bin/sh\nif [ "$1" = "--version" ]; then printf "codex-cli 1.2.3\\n"; exit 0; fi\n[ "$1" = "app-server" ] || exit 2\nexec node --import "$VANE_DOCTOR_TEST_LOADER" "$VANE_DOCTOR_TEST_PEER" codex\n',{mode:0o755});
+    const loader=join(repo,'node_modules/tsx/dist/loader.mjs');expect(existsSync(loader)).toBe(true);
+    daemon=await launch(f.dataDir,30000,false,{PATH:'/usr/bin:/bin',SHELL:shell,
+      VANE_DOCTOR_TEST_LOGIN_PATH:`${cli}:${dirname(process.execPath)}:/usr/bin:/bin`,
+      VANE_DOCTOR_TEST_LOADER:pathToFileURL(loader).href,VANE_DOCTOR_TEST_PEER:join(repo,'packages/agent-gateway/tests/native-peer.ts')});
+    const id=await openProject(daemon,f),response=await request(daemon,`/api/projects/${id}/doctor`);expect(response.status).toBe(200);
+    const reports=await response.json() as {entries:{version?:string;support:string;handshake:{status:string}}[]}[];
+    expect(reports[0]?.entries).toHaveLength(1);
+    expect(reports[0]?.entries[0]).toMatchObject({version:'1.2.3',support:'supported',handshake:{status:'ok'}});
+  }finally{if(daemon)await stop(daemon);f.cleanup();}
+});
+
 test('standard MCP HTTP and stdio clients use current schemas and deny cross-project tools',async()=>{
   const f=fixture();let daemon:Started|undefined;const clients:Client[]=[];
   try {
@@ -207,6 +256,28 @@ test('context previews stabilize Tier 0–1, budget Tier 2, and recheck pinned k
     writeFileSync(join(f.cwd,'package.json'),'{"scripts":{"test":"vitest changed-target"}}');const facts=await preview({});
     expect(facts.facts.find(fact=>fact.id==='package.json#scripts.test')?.value).toBe('vitest changed-target');expect(facts.visibility.cacheReadTokens).toBe(null);
     expect(facts.runEvidenceContract.executionGrading).toBe('pending R06');
+  }finally{if(daemon)await stop(daemon);f.cleanup();}
+});
+
+test('queried facts beyond the bounded inventory remain visible, budgeted and rechecked',async()=>{
+  const f=fixture();let daemon:Started|undefined;
+  try {
+    const scripts=Object.fromEntries(Array.from({length:100},(_,i)=>[`a${String(i).padStart(3,'0')}`,'echo ordinary']));
+    scripts['z-target']='echo unique-last-declaration';
+    writeFileSync(join(f.cwd,'package.json'),JSON.stringify({scripts}));
+    daemon=await launch(f.dataDir);const id=await openProject(daemon,f);
+    const preview=async(input:unknown)=>{const response=await request(daemon!,`/api/projects/${id}/context`,input);expect(response.status).toBe(200);return response.json() as Promise<ContextPreview>;};
+    const baseline=await preview({}),matching=await preview({query:'z-target'});
+    expect(matching.stableSha256).toBe(baseline.stableSha256);
+    expect(matching.facts.filter(fact=>fact.id==='package.json#scripts.z-target')).toHaveLength(1);
+    expect(matching.entries.find(entry=>entry.id==='fact:package.json#scripts.z-target')).toMatchObject({selected:true,tier:2,level:'declared'});
+    expect(matching.tiers[2]!.text).toContain('echo unique-last-declaration');
+    const bounded=await preview({query:'z-target',tier2Bytes:128});
+    expect(bounded.entries.find(entry=>entry.id==='fact:package.json#scripts.z-target')).toMatchObject({selected:false,reasons:['budget:excluded']});
+    scripts['z-target']='echo changed-declaration';writeFileSync(join(f.cwd,'package.json'),JSON.stringify({scripts}));
+    const changed=await preview({query:'z-target'});
+    expect(changed.facts.find(fact=>fact.id==='package.json#scripts.z-target')?.value).toBe('echo changed-declaration');
+    expect(changed.tiers[2]!.text).not.toContain('echo unique-last-declaration');
   }finally{if(daemon)await stop(daemon);f.cleanup();}
 });
 

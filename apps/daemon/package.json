@@ -11,6 +11,10 @@
     "./protocol": {
       "types": "./dist/protocol.d.ts",
       "import": "./dist/protocol.js"
+    },
+    "./origin": {
+      "types": "./dist/origin.d.ts",
+      "import": "./dist/origin.js"
     }
   },
   "scripts": {

@@ -7,6 +7,8 @@ export interface StdioOptions {
   readonly command: string;
   readonly args?: readonly string[];
   readonly env?: Readonly<NodeJS.ProcessEnv>;
+  /** Only explicit command-interpreter adapters supply a prequoted command line. */
+  readonly windowsVerbatimArguments?: boolean;
   readonly timeoutMs?: number;
   /** Owned supervisor PID, for process-tree acceptance checks; no command/config data. */
   readonly onProcessStarted?: (pid: number) => void;
@@ -54,7 +56,8 @@ export class StdioTransport {
     this.child.on('close', () => this.fail('child_exited'));
     this.child.on('message', () => this.fail('provider_exited'));
     this.child.send({ command: options.command, args: [...(options.args ?? [])], cwd,
-      ...(options.env ? { env: { ...process.env, ...options.env } } : {}) }, (error) => { if (error) this.fail('child_start_failed'); });
+      ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
+      ...(options.windowsVerbatimArguments!==undefined?{windowsVerbatimArguments:options.windowsVerbatimArguments}:{}) }, (error) => { if (error) this.fail('child_start_failed'); });
     if (this.processId) { try { options.onProcessStarted?.(this.processId); } catch { this.fail('process_observer_failed'); } }
   }
   private consume(chunk: string): void {

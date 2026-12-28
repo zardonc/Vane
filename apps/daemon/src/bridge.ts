@@ -1,18 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { parseDaemonOrigin } from './origin.js';
 // No credentials on argv or stdout. The host supplies its own scoped token.
 const dataDir = process.env.VANE_DATA_DIR, token = process.env.VANE_SESSION_TOKEN;
 if (!dataDir || !token) throw new Error('DAEMON_CONFIGURATION_REQUIRED');
 const record = JSON.parse(readFileSync(join(dataDir, 'daemon.json'), 'utf8')) as { origin: string };
-const origin = new URL(record.origin);
-if (origin.protocol !== 'http:' || origin.hostname !== '127.0.0.1' || origin.pathname !== '/'
-  || origin.username || origin.password || origin.search || origin.hash) throw new Error('DAEMON_UNAVAILABLE');
+const origin=parseDaemonOrigin(record.origin);
 async function forward(line: string): Promise<void> {
     let id: unknown = null;
     try {
       if (Buffer.byteLength(line) > 65536) throw new Error('MESSAGE_TOO_LARGE');
       const request = JSON.parse(line) as { id?: unknown }; id = request.id ?? null;
-      const response = await fetch(`${origin.origin}/mcp`, { method: 'POST', body: line,
+      const response = await fetch(`${origin}/mcp`, { method: 'POST', body: line,
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, signal: AbortSignal.timeout(15000) });
       if (!response.ok) throw new Error('DAEMON_UNAVAILABLE');
       if (response.status !== 202) {

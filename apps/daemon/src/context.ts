@@ -23,6 +23,15 @@ function factEntry(fact:ProjectFactHit):PreviewEntry {
   const content = `Declared fact ${fact.id}\n${lf(fact.value)}\nSources ${JSON.stringify(fact.sources)}\nDependency digest ${fact.dependencyDigest}`;
   return {id:`fact:${fact.id}`,tier:2,kind:'fact',selected:false,reasons:[...fact.exclusionReasons],bytes:Buffer.byteLength(content),tokens:null,content,level:'declared'};
 }
+function previewFacts(index:KnowledgeIndex,query:string) {
+  const inventory=index.lookup_facts('',{mode:'inspect',limit:100});
+  const matches=query?index.lookup_facts(query,{mode:'inspect',limit:100}):inventory;
+  const facts=[...new Map([...inventory.facts,...matches.facts].map(fact=>[fact.id,fact])).values()]
+    .sort((a,b)=>compare(a.id,b.id));
+  const warnings=[...new Set([...inventory.warnings,...matches.warnings])];
+  if(inventory.facts.length===100||matches.facts.length===100)warnings.push('Fact inventory and query results are each bounded to 100 entries.');
+  return {facts,warnings,matchedIds:matches.facts.map(fact=>fact.id)};
+}
 /** Recheck real source bytes at this call; Pin never overrides safety exclusions. */
 export async function previewContext(index:KnowledgeIndex,cwd:string,principal:Principal,value:unknown):Promise<ContextPreview> {
   const input=previewSchema.parse(value), revision=readBaseline(cwd);
@@ -39,8 +48,8 @@ export async function previewContext(index:KnowledgeIndex,cwd:string,principal:P
   const candidates=merge(inventory.hits,matches,pinned);
   const stableIds=new Set([...inventory.hits,...pinned].filter(stableCore).map(entryId));
   const matched=new Set(matches.map(entryId)),pin=new Set(input.pin.map(k=>JSON.stringify(k))),mute=new Set(input.mute.map(k=>JSON.stringify(k)));
-  const facts=index.lookup_facts('',{mode:'inspect',limit:100});
-  const matchedFacts=new Set((input.query?index.lookup_facts(input.query,{mode:'inspect',limit:100}):facts).facts.map(fact=>fact.id));
+  const facts=previewFacts(index,input.query);
+  const matchedFacts=new Set(facts.matchedIds);
   const warnings=[...facts.warnings];
   if(inventory.literalScanTruncated||inventory.hits.length===100)warnings.push('Knowledge inventory is bounded; narrow the mounted packs or query.');
   const known=new Set(candidates.map(entryId));
@@ -69,7 +78,7 @@ export async function previewContext(index:KnowledgeIndex,cwd:string,principal:P
   // A changing source cannot be admitted merely because it was fresh earlier in assembly.
   const checked=merge(index.inspectKnowledge('',budget).hits,input.query?index.search(input.query,budget).hits:[],
     input.pin.length?index.inspectKnowledge(input.query,{...budget,keys:input.pin}).hits:[]);
-  const checkedFacts=index.lookup_facts('',{mode:'inspect',limit:100});
+  const checkedFacts=previewFacts(index,input.query);
   const receipt=(hits:readonly KnowledgeSearchHit[])=>JSON.stringify(hits.map(h=>[h.document.key,h.document.sha256,h.freshness,h.exclusionReasons]));
   if(receipt(checked)!==receipt(candidates)||JSON.stringify(checkedFacts)!==JSON.stringify(facts)||readBaseline(cwd)!==revision)throw new Error('CONTEXT_CHANGED_RETRY');
   const workspaceId=principal.kind==='session'?principal.scope.workspaceId:null;

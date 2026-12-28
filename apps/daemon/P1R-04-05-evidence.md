@@ -113,3 +113,43 @@ Implementation and fixes are committed locally. No PR was opened or pushed,
 and issues #22/#23 remain open for the acceptance evidence above.
 Complete initial reports and re-check dispositions are retained locally in
 `target/spec-17-issues-22-23-review.md`.
+
+## Full review follow-up
+
+The fresh full review at `5fd4318` found two Standards breaches (trailing-slash
+UI keepalive and recovered login PATH propagation), one duplication judgement
+call (loopback parsing), and two Spec defects (queried facts beyond the
+inventory and Windows command launchers). Original findings remained fixed.
+The full reports are retained in `target/code-review-22-23-5fd4318.md`.
+
+Follow-up fixes merge query-hit facts with the bounded inventory, sort and
+deduplicate them, retain budgets and recheck both sets. One browser-safe
+parser supplies canonical loopback origins to the UI, CLI and bridge.
+macOS bootstrap applies login PATH recovery; Doctor passes the recovered
+environment to version and handshake probes. Windows command wrappers use
+the same explicit interpreter configuration for both probes, including
+quoted paths carried through the environment and fixed probe arguments.
+
+Three real daemon/client regressions reproduced missing queried facts,
+trailing-slash keepalive failure and Windows launcher failure, then passed.
+The Windows fixture uses spaces, ampersands and literal percent characters
+with the existing recorded-protocol peer. A macOS-only public daemon fixture
+is retained for login PATH recovery; it is explicitly skipped on Windows.
+The installed Codex `0.177.4` also passed the real daemon version/handshake
+probe; authentication remains independently unverified. That receipt and
+the corrected 101st fact are in `target/review-fix-live-doctor-result.json`.
+
+Typecheck, forced TypeScript build, lint and the shared UI bundle passed.
+The first follow-up full run passed 220 tests with two explicit skips and
+one failure: the existing early-notification Codex case hit `cleanup_timeout`.
+T07 passed at **986.062 ms** against its unchanged 1,000 ms limit. The exact
+failed Codex case then passed in isolation; this does not explain the full-run
+cleanup timeout or establish a green full suite. Both receipts are retained
+in `target/review-fix-final-full.log` and `target/review-fix-cleanup-target.log`.
+The full recheck passed **220 tests with two explicit skips**, with T07 alone
+failing at **1,103.266 ms**. Every correctness test passed, including all
+seventeen enabled daemon/UI cases; the new macOS fixture was skipped here.
+The Codex early-notification case also passed in this full recheck. Its first
+full-run cleanup timeout remains unexplained. The timing gate remains open,
+and no full-suite green claim is made. See `target/review-fix-full-recheck.log`.
+Fresh review receipts are recorded after the fix commit.

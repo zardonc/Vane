@@ -66,6 +66,19 @@ No final model-prefix guarantee
 is made. Facts remain declared; the Run evidence contract names the fields
 required by later R06 grading without treating isolated exit codes as proof.
 
+Query-hit facts beyond the bounded inventory join Tier 2 with the same
+freshness recheck and budget as other facts; the preview reports bounded
+inventory/query warnings. The UI, local CLI and stdio bridge share one
+loopback-origin parser, so a trailing slash preserves WebSocket keepalive.
+
+On macOS, daemon bootstrap applies the bounded login-shell PATH recovery;
+Doctor passes the recovered environment to both version and handshake probes.
+Windows `.cmd`/`.bat` launchers run through an explicit command interpreter
+with a quoted environment-bound path and fixed probe arguments. Version and
+handshake use the same launch configuration. This supports paths containing
+spaces, ampersands and literal percent characters without treating the path
+as command text.
+
 Run `pnpm build` before starting the daemon or its real-client fixtures so
 workspace package exports contain the current JavaScript. `pnpm test` builds
 the same shared bundle used by desktop and tests the actual daemon with the
