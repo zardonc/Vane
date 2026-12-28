@@ -152,4 +152,34 @@ seventeen enabled daemon/UI cases; the new macOS fixture was skipped here.
 The Codex early-notification case also passed in this full recheck. Its first
 full-run cleanup timeout remains unexplained. The timing gate remains open,
 and no full-suite green claim is made. See `target/review-fix-full-recheck.log`.
-Fresh review receipts are recorded after the fix commit.
+Fresh review receipts follow below.
+
+## Fresh full-range review of the follow-up fixes
+
+Fix commit: `86209c421570c061e630b5a0f934b91c8966e887c872fad7a87268218455da02`.
+Both fresh independent reviewers verified the full source range from
+`b6d860f17ebff9c969518d387992f40fcfb91c561bad48b481711b3dd49a959f`,
+including four commits and 42 files, with the working tree clean.
+
+### Standards
+
+All original four findings and latest three findings are resolved. The shared
+browser-safe parser, canonical UI/CLI/bridge origins, bootstrap and subprocess
+PATH handling, explicit Windows launcher configuration and supervisor flag
+forwarding introduced no confirmed new finding.
+Remaining documented breaches: **0**. Remaining judgement calls: **0**.
+
+### Spec
+
+All original two findings and latest two findings are resolved. The reviewers
+confirmed bounded fact/query union, deduplication, stable sorting, budget and
+final rechecks; the real installed-CLI version/handshake receipt supports the
+Windows launcher correction. No new missing requirement, incorrect fix or
+scope expansion was confirmed. Remaining Spec findings: **0**.
+
+Neither reviewer reran tests or modified tracked files. Full reports are
+retained in `target/code-review-22-23-86209c4.md`. Review blockers: **none**.
+T07 timing and real macOS native acceptance remain open; authentication is
+still independently unverified. A post-validation process check found zero
+Node processes matching the recorded-peer and stdio-supervisor paths, without
+establishing a cause for the earlier cleanup timeout.
