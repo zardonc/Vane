@@ -45,6 +45,10 @@ impl Peer {
         writeln!(self.input.as_mut().unwrap(), "{message}").unwrap();
         self.input.as_mut().unwrap().flush().unwrap();
     }
+    fn send_raw(&mut self, line: &str) {
+        writeln!(self.input.as_mut().unwrap(), "{line}").unwrap();
+        self.input.as_mut().unwrap().flush().unwrap();
+    }
     fn read(&mut self) -> Value {
         self.output
             .recv_timeout(Duration::from_secs(10))
@@ -253,6 +257,26 @@ fn symlink_aliases_and_independent_data_dirs_use_physical_identity() {
     assert_eq!(third.read()["type"], "waiting");
     release(&mut first, "a");
     assert_eq!(third.read()["type"], "acquired");
+}
+
+#[test]
+fn oversized_record_cannot_execute_a_valid_release_in_its_tail() {
+    let dir = fixture();
+    let mut owner = Peer::new();
+    let request = acquire(&dir, "owner");
+    owner.send(request.clone());
+    assert_eq!(owner.read()["type"], "acquired");
+    let release_request =
+        json!({"type":"release", "operationId":"owner", "ownerIncarnation":"owner-a"});
+    owner.send_raw(&format!("{}{release_request}", " ".repeat(16_385)));
+    assert_eq!(owner.read()["code"], "invalid_request");
+    owner.send(request);
+    assert_eq!(owner.read()["type"], "acquired");
+    let mut waiter = Peer::new();
+    waiter.send(acquire(&dir, "waiter"));
+    assert_eq!(waiter.read()["type"], "waiting");
+    release(&mut owner, "owner");
+    assert_eq!(waiter.read()["type"], "acquired");
 }
 fn acquire(dir: &std::path::Path, id: &str) -> Value {
     json!({"type":"acquire", "operationId":id, "ownerIncarnation":"owner-a", "deadline":now()+5000,

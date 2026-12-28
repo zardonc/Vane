@@ -48,7 +48,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     if (mode === 'early') { finish(); return reply(id, { turn: { id: 'native-turn-1', status: 'completed' } }); }
     reply(id, { turn: { id: 'native-turn-1', status: 'inProgress' } });
     if (mode === 'disconnect' || mode === 'orphan') return process.exit(1);
-    if (mode === 'permission') return send({ id: 'permission-1', method: 'item/commandExecution/requestApproval', params: { threadId: 'thread-1', turnId: 'native-turn-1', itemId: 'item-1', startedAtMs: 1, command: 'secret-command', cwd: 'secret-path' } });
+    if (mode === 'permission' || mode === 'stale-permission') return send({ id: 'permission-1', method: 'item/commandExecution/requestApproval', params: { threadId: 'thread-1', turnId: mode === 'stale-permission' ? 'old-turn' : 'native-turn-1', itemId: 'item-1', startedAtMs: 1, command: 'secret-command', cwd: 'secret-path' } });
     if (mode === 'hang') return;
     if (mode === 'future') { notify('future/event', { newField: true }); notify('item/agentMessage/delta', { threadId: 'thread-1', turnId: 'old-turn', delta: 'Old feedback' }); }
     if (mode === 'usage') {
@@ -61,7 +61,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   if (method === 'session/prompt') {
     promptId = id;
     if (mode === 'disconnect' || mode === 'orphan') return process.exit(1);
-    if (mode === 'permission') return send({ jsonrpc: '2.0', id: 'permission-1', method: 'session/request_permission', params: { sessionId: params.sessionId, toolCall: { toolCallId: 'item-1', title: 'secret-command' }, options: [ { optionId: 'allow-once', name: 'Once', kind: 'allow_once' }, { optionId: 'deny-once', name: 'Deny', kind: 'reject_once' } ] } });
+    if (mode === 'permission' || mode === 'stale-permission') return send({ jsonrpc: '2.0', id: 'permission-1', method: 'session/request_permission', params: { sessionId: mode === 'stale-permission' ? 'old-session' : params.sessionId, toolCall: { toolCallId: 'item-1', title: 'secret-command' }, options: [ { optionId: 'allow-once', name: 'Once', kind: 'allow_once' }, { optionId: 'deny-once', name: 'Deny', kind: 'reject_once' } ] } });
     if (mode === 'hang') return;
     if (mode === 'usage') {
       notify('session/update', { sessionId: params.sessionId, update: { sessionUpdate: 'usage_update', used: 0, size: 1048576 } });

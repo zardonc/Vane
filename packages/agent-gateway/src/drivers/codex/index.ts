@@ -53,7 +53,10 @@ export class CodexAppServerDriver extends ManagedDriver {
           if (!response) {
             const turn = current;
             response = (async () => {
-              if (!turn?.active || params.threadId !== externalId || params.turnId !== turn.nativeId) return { decision: 'decline' };
+              if (!turn?.active || params.threadId !== externalId || params.turnId !== turn.nativeId) {
+                turn?.emit({ type: 'provider_audit', reason: 'stale_event', method: 'approval_request' });
+                return { decision: 'decline' };
+              }
               const allowAvailable = !Array.isArray(params.availableDecisions) || params.availableDecisions.includes('accept');
               const decision = await turn.permission({ requestId: `permission-${++nextPermission}`, description: command ? 'Agent requests permission to execute a command.' : 'Agent requests permission to change files.' });
               const allowed = decision === 'allow' && turn.active && current === turn && allowAvailable;

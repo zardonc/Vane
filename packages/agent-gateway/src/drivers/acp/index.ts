@@ -48,7 +48,10 @@ export class AcpDriver extends ManagedDriver {
       } catch { current?.end('failed', 'invalid_provider_event'); void transport.close().catch(() => {}); }
     }).onRequest('session/request_permission', async ({ params }) => {
       const turn = current;
-      if (!turn?.active || params.sessionId !== externalId) return { outcome: { outcome: 'cancelled' } };
+      if (!turn?.active || params.sessionId !== externalId) {
+        turn?.emit({ type: 'provider_audit', reason: 'stale_event', method: 'session/request_permission' });
+        return { outcome: { outcome: 'cancelled' } };
+      }
       const allow = params.options.find((option) => option.kind === 'allow_once');
       const reject = params.options.find((option) => option.kind === 'reject_once');
       const decision = await turn.permission({ requestId: `permission-${++nextPermission}`, description: 'Agent requests permission to execute a command.' });

@@ -75,6 +75,17 @@ fn run() -> io::Result<()> {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {
                     let message = if bytes.len() > 16_384 {
+                        // Reject the entire record: its remaining bytes cannot become a command.
+                        if bytes.last() != Some(&b'\n') {
+                            loop {
+                                let mut tail = Vec::new();
+                                match (&mut input).take(16_385).read_until(b'\n', &mut tail) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(_) if tail.last() == Some(&b'\n') => break,
+                                    Ok(_) => {}
+                                }
+                            }
+                        }
                         Err(())
                     } else {
                         serde_json::from_slice::<Message>(&bytes).map_err(|_| ())
@@ -177,8 +188,13 @@ fn run() -> io::Result<()> {
                         }
                     }
                     Ok(Attempt::Held(lock)) => {
-                        acquired(&lock)?;
-                        held = Some(*lock);
+                        if request.deadline <= now() {
+                            error(&request.operation_id, "deadline", None)?;
+                            // Dropping both OS handles releases a result completed after deadline.
+                        } else {
+                            acquired(&lock)?;
+                            held = Some(*lock);
+                        }
                         pending = None;
                     }
                     Err(failure) => {

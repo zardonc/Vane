@@ -41,6 +41,19 @@ test('Codex future notifications and old native turns remain audit-only during c
     expect(events.at(-1)).toMatchObject({ type: 'turn_completed', status: 'completed' });
   } finally { await driver.closeSession(session); }
 });
+
+test.each(['codex', 'acp'])('%s denies and sanitizes stale native permission requests into audit', async protocol => {
+  const driver = protocol === 'codex' ? new CodexAppServerDriver(command(protocol, 'stale-permission')) : new AcpDriver(command(protocol, 'stale-permission'));
+  const session = await driver.startSession(options);
+  try {
+    const turn = await driver.startTurn(session, { identity, prompt: 'Work', onPermission: async () => { throw new Error('must not ask for stale permission'); } });
+    const events = [];
+    for await (const event of turn.events) events.push(event);
+    expect(events).toContainEqual(expect.objectContaining({ type: 'provider_audit', reason: 'stale_event' }));
+    expect(events.some(event => event.type === 'permission_requested')).toBe(false);
+    expect(JSON.stringify(events)).not.toMatch(/secret-command|secret-path/);
+  } finally { await driver.closeSession(session); }
+});
 test.each(drivers)('%s dispatch streams text bound to an immutable caller execution identity', async (_, factory) => {
   const driver = factory();
   const session = await driver.startSession(options);

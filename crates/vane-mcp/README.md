@@ -66,9 +66,20 @@ flock. No second binary or native addon is introduced. Acquisition returns
 surviving Agents/services and prior sidecar state before admitting a new writer.
 Kernel owner death proves lock release, never physical writer stoppage.
 
-Evidence: real Windows processes verify DataDir exclusion, hard-link shared
+Evidence: nine real Windows multiprocess fixtures verify DataDir exclusion, hard-link shared
 readers/writer exclusion, controlled release, cancellation, deadlines, NFC
-collisions, permission errors, stale owners and owner death. The same fixtures
+collisions, permission errors, stale owners, owner death, EOF and rejection of
+an oversized request without executing its tail. The same fixtures
 are portable to macOS but were not run there in this environment. No linked
 macOS machine is available. Issue #21 stays pending dual-platform acceptance;
 this evidence does not satisfy the later Job/process-group/code-write gate.
+
+Review follow-up: oversized records are drained as a whole; acquisition completed
+after its deadline is dropped rather than admitted. Stale native permission
+requests are denied and emitted as sanitized audit records by the TS drivers.
+Native build/format/Clippy and the nine fixtures pass on Windows. Final TS
+full-suite runs after #20 fixes had 198 passes, one opt-in skip and two failures:
+the existing T07 1000 ms freshness threshold and stdio cleanup timeout. A serial
+recheck retained both failures (T07 1126.340 ms); their cause is unresolved. The
+earlier #20 full run passed 198 with one skip before its two review regressions
+were added. Focused #20 review checks (65) and stale-permission checks (2) pass.
