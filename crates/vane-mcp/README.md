@@ -1,0 +1,74 @@
+# vane-mcp: minimal native locks (P1R-07)
+
+The single `vane-mcp` executable supplies system primitives. TS retains runtime
+state, queues and scheduling. This ticket adds `vane-mcp lock`; bridge/cold wake,
+portable distribution, Job/process-group ownership and code-write permission
+remain later phases. It does not launch an Agent or read credentials.
+
+Build/test from the repository root with the pinned Rust toolchain:
+
+```text
+cargo build --locked -p vane-mcp
+cargo test --locked -p vane-mcp
+cargo clippy --locked -p vane-mcp --all-targets -- -D warnings
+cargo fmt --all -- --check
+```
+
+The command line contains only `lock`. Requests and responses use bounded
+newline-delimited JSON on stdin/stdout (16 KiB per request). Example:
+
+```json
+{"type":"acquire","operationId":"op-1","ownerIncarnation":"daemon-birth-1","deadline":1800000000000,"kind":"data_dir","path":"C:\\VaneData","mode":"exclusive"}
+{"type":"release","operationId":"op-1","ownerIncarnation":"daemon-birth-1"}
+```
+
+`deadline` is an absolute Unix timestamp in milliseconds for acquisition, at
+most five minutes ahead. The owner keeps stdin open while holding the lock.
+Only one held/pending operation is allowed per helper instance. Repeated exact
+acquire returns the same result; a different operation is rejected. `cancel`
+uses the same identity and cancels a pending acquire; held locks require release.
+EOF/helper death closes OS handles. A stale owner cannot cancel or release.
+There are no raw requests, arguments, credentials or OS error strings in logs.
+
+Responses: `waiting` (once), `acquired`, `released`, `canceled`, or `error` with
+`operationId`, stable `code` and nullable `osCode`. Errors include deadline,
+stale_owner, operation_active, permission_denied, not_found, unsupported,
+alias_collision, path_replaced, lock_replaced, invalid_binding and io_error.
+Only kernel contention is waiting; permissions/I/O never become busy or a
+process-local/wx fallback. Shared mode is supported for Target readers; DataDir
+requires exclusive mode, and readers/writers never upgrade locks in place.
+
+Existing absolute paths are canonicalized first. NFC and conservative Windows
+case folding form logical keys without changing the returned native spelling.
+An existing logical key binds one physical identity; a different physical file
+under the same key is rejected. A second key derived from volume/file ID on
+Windows or device/inode on macOS excludes hard-link aliases and overlapping
+DataDir/Target acquisitions on the same physical object. Target locks are
+per exact target object, not recursive subtree locks. Callers must choose one
+stable package/directory target for cooperating operations. Paths that do not
+exist yet are rejected; reservation locks belong to the later Workspace work.
+
+Persistent locks live in the same user's `%LOCALAPPDATA%/Vane/locks-v1` or
+`~/Library/Application Support/Vane/locks-v1`, shared across DataDirs and desktop
+sessions. These environment roots must be absolute and consistent for all
+cooperating clients. Logical metadata is verified under a short kernel lock;
+the physical lock spans the owner lifetime. Files are never deleted by age.
+Windows handles deny delete-sharing and explicitly clear inheritance; Unix
+descriptors use close-on-exec and private file permissions. Both lock paths and
+target identity are revalidated on release/repeated acquire. Cooperative macOS
+clients must preserve persistent lock paths; replacing a held file is an error,
+not an authorized takeover. No guarantee against unrelated/noncooperative writers
+or hostile filesystem/remote-share lock behavior is made.
+
+Rust's pinned `File::try_lock`/`try_lock_shared` use Windows LockFileEx and macOS
+flock. No second binary or native addon is introduced. Acquisition returns
+`writerStopped: false` and `takeoverAllowed: false`: the host must reconcile
+surviving Agents/services and prior sidecar state before admitting a new writer.
+Kernel owner death proves lock release, never physical writer stoppage.
+
+Evidence: real Windows processes verify DataDir exclusion, hard-link shared
+readers/writer exclusion, controlled release, cancellation, deadlines, NFC
+collisions, permission errors, stale owners and owner death. The same fixtures
+are portable to macOS but were not run there in this environment. No linked
+macOS machine is available. Issue #21 stays pending dual-platform acceptance;
+this evidence does not satisfy the later Job/process-group/code-write gate.
