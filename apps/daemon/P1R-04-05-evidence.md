@@ -82,5 +82,34 @@ also failed before its fix.
 The five focused review regressions and the shared L3 binding fixture passed.
 Final correctness is retained in `target/p22-p23-review-correctness.log`;
 typecheck, build, lint and bundle logs use the same `p22-p23-review-` prefix.
-Independent re-check receipts are recorded after the fix commit; the
-performance/platform gates above are preserved.
+The performance/platform gates above are preserved.
+
+## Independent re-check disposition
+
+Fresh Standards and Spec reviewers independently reviewed the fix commit
+`7403d3786ad9ce5ccfdbf7b34b883d4269b1226878fb8a15386cb7972ba4c214`
+against implementation commit `f73fc9719c4eb25a1aa5310c63f185a3fd512f26e12692b1d5175e27ba9500fd`.
+Both confirmed the source baseline, commit range and clean working tree;
+their re-checks were read-only and did not rerun tests.
+
+### Standards
+
+Both documented breaches (permission vocabulary and handoff provenance) and
+both judgement calls (duplicate Git resolution and preview contracts) are
+resolved. No new concrete finding was established in the fix hunks.
+Remaining documented breaches: **0**. Remaining judgement calls: **0**.
+
+### Spec
+
+Both original defects (external anchors overriding actual Task sources and
+query-dependent Tier 1) are resolved. Shared L3 admission and L3-to-L2
+invalidation, safe exact Pins and raw ID ordering were also rechecked.
+No confirmed missing requirement, scope creep or incorrect fix was found
+within the focused re-check. Remaining Spec findings: **0**.
+
+Review blockers: **none**. T07 full-suite timing and real macOS multiprocess
+acceptance remain open stage gates; they are not included in finding counts.
+Implementation and fixes are committed locally. No PR was opened or pushed,
+and issues #22/#23 remain open for the acceptance evidence above.
+Complete initial reports and re-check dispositions are retained locally in
+`target/spec-17-issues-22-23-review.md`.
