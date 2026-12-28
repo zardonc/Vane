@@ -1,4 +1,5 @@
 import type { AgentDriver, AgentEventPayload, ExecutionIdentity, NormalizedAgentEvent, SessionHandle, SessionRequest, SteerResult, TokenUsage, TurnHandle, TurnRequest } from './contracts.js';
+import { sameExecutionIdentity as sameIdentity } from './contracts.js';
 
 export type ReplayStep = Extract<AgentEventPayload, { type: 'text_delta' | 'permission_requested' | 'write_receipt' | 'usage' | 'provider_compaction' }>
   | { readonly type: 'disconnected'; readonly writeReceipt: 'lost' | 'none' };
@@ -29,10 +30,6 @@ interface ReplayExecution {
   readonly request: TurnRequest;
   readonly canceled: Promise<undefined>;
   readonly emit: (payload: AgentEventPayload) => NormalizedAgentEvent;
-}
-function sameIdentity(a: ExecutionIdentity, b: ExecutionIdentity): boolean {
-  return a.runId === b.runId && a.runEpoch === b.runEpoch
-    && a.expectedTurnId === b.expectedTurnId && a.requirementRevision === b.requirementRevision;
 }
 function recordUsage(session: ReplaySession, usage: TokenUsage): void {
   for (const key of Object.keys(usage) as (keyof TokenUsage)[]) {

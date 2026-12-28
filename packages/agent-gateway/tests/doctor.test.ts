@@ -9,10 +9,10 @@ const operations: DoctorOperations = {
 };
 const codex = { command: 'codex', identity: 'codex', capabilities: ['native'], versionPolicy: { minInclusive: '0.177.4', maxExclusive: '0.177.5', evidence: 'M0 measured 0.177.4 only' } } as const;
 
-test('Doctor discovers executable and rejects out-of-policy versions with yellow state', async () => {
-  const doctor = new AgentDoctor({ ...operations, version: async () => 'codex-cli 0.178.0', authenticate: async () => { throw new Error('Must not probe unsupported version'); } });
+test('Doctor admits a newer installed version using authentication and a real handshake', async () => {
+  const doctor = new AgentDoctor({ ...operations, version: async () => 'codex-cli 99.0.0', authenticate: async () => ({ status: 'ok', guidance: 'Existing login works' }) });
   const [report] = await doctor.diagnose([codex]);
-  expect(report).toMatchObject({ identity: 'codex', state: 'yellow', ready: false, entries: [{ path: 'C:/tools/codex.exe', version: '0.178.0', support: 'unsupported', authentication: { status: 'not_run' }, handshake: { status: 'not_run' } }] });
+  expect(report).toMatchObject({ identity: 'codex', state: 'green', ready: true, entries: [{ path: 'C:/tools/codex.exe', version: '99.0.0', support: 'supported', authentication: { status: 'ok' }, handshake: { status: 'ok' } }] });
 });
 
 test('Doctor folds codex-acp with native codex while preserving per-entry diagnostics', async () => {
@@ -47,7 +47,7 @@ test('missing executables and unknown support/authentication never imply readine
     { identity: 'agy', ready: false, state: 'red', entries: [] },
   ]);
   const unconfigured = await doctor.diagnose([{ command: 'codex', identity: 'codex', capabilities: [] }]);
-  expect(unconfigured[0]).toMatchObject({ ready: false, entries: [{ support: 'unknown', authentication: { status: 'not_run' } }] });
+  expect(unconfigured[0]).toMatchObject({ ready: false, entries: [{ support: 'supported', authentication: { status: 'unknown' }, handshake: { status: 'ok' } }] });
 });
 
 test('executable discovery respects Windows PATH/PATHEXT order and skips relative search directories', async () => {
@@ -71,7 +71,7 @@ test('discovery/version failures remain diagnostic results and later tools are s
   const reports = await doctor.diagnose([{ command: 'broken', identity: 'broken', capabilities: [] }, codex]);
   expect(reports).toMatchObject([
     { identity: 'broken', state: 'red', ready: false, guidance: expect.stringContaining('discovery') },
-    { identity: 'codex', state: 'yellow', ready: false, entries: [{ support: 'unknown', guidance: expect.stringContaining('version') }] },
+    { identity: 'codex', state: 'yellow', ready: false, entries: [{ support: 'supported', guidance: expect.stringContaining('version') }] },
   ]);
   expect(JSON.stringify(reports)).not.toMatch(/private home|private config/);
 });

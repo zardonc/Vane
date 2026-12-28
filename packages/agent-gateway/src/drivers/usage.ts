@@ -12,7 +12,8 @@ export function tokenUsage(value: unknown, acp = false): TokenUsage | undefined 
   if (totalTokens === undefined || inputTokens === undefined || outputTokens === undefined) return;
   const cachedInputTokens = count(acp ? raw.cachedReadTokens : raw.cachedInputTokens);
   const reasoningOutputTokens = count(acp ? raw.thoughtTokens : raw.reasoningOutputTokens);
-  return { totalTokens, inputTokens, outputTokens, ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}), ...(reasoningOutputTokens !== undefined ? { reasoningOutputTokens } : {}) };
+  const cacheWriteTokens = count(acp ? raw.cachedWriteTokens : raw.cacheWriteTokens);
+  return { totalTokens, inputTokens, outputTokens, ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}), ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}), ...(reasoningOutputTokens !== undefined ? { reasoningOutputTokens } : {}) };
 }
 export function addUsage(base: TokenUsage | undefined, last: TokenUsage): TokenUsage {
   return Object.fromEntries(Object.entries(last).map(([key, value]) => [key, value + (base?.[key as keyof TokenUsage] ?? 0)])) as unknown as TokenUsage;

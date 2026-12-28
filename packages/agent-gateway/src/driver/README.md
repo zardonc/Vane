@@ -67,10 +67,10 @@ are accessed by the Doctor core. The host must supply read-only, bounded probes;
 P1-06 owns actual native/ACP protocol adapters. Unknown authentication must not be
 inferred from a successful handshake.
 
-Version policy is explicit: numeric `minInclusive`, `maxExclusive` and a nonempty
-evidence explanation. No default production range is asserted. Unsupported,
-unparseable, prerelease or unconfigured versions block execution with yellow;
-missing executables/discovery failure are red. A group is green/ready only if at
+Version is evidence only. Historical `versionPolicy` metadata never blocks a
+newer, unparseable or unconfigured version. Required-command/real-handshake
+probes determine support; missing executables/discovery failure are red.
+A group is green/ready only if at
 least one entry is supported and both its probes explicitly return `ok`. Each
 entry retains diagnostics so an unhealthy wrapper is never presented as ready.
 `codex` and `codex-acp` are always one canonical identity, not two concurrency

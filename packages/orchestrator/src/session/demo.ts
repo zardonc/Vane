@@ -16,10 +16,10 @@ const driver = new ReplayDriver(request => request.identity.runId === 'ratio-sou
   ? [{ type: 'usage', contextTokens: 700, contextWindowTokens: 1000 }]
   : [{ type: 'text_delta', text: request.handoff ? `Received: ${request.handoff}` : 'Controlled work complete' }]);
 const manager = new SessionManager(store, registry, () => driver);
-const identity = (id: string): ExecutionIdentity => ({ runId: id, runEpoch: 1, expectedTurnId: `turn-${id}`, requirementRevision: 1 });
+const identity = (id: string): ExecutionIdentity => ({ workspaceId: 'workspace-1', ownerIncarnation: 'owner-1', runId: id, runEpoch: 1, expectedTurnId: `turn-${id}`, requirementRevision: 1 });
 async function execute(id: string, taskId: string, extra: Partial<StartRunRequest> = {}) {
   const result = await manager.startRun({ taskId, runnerId: 'replay', identity: identity(id), prompt: 'Continue', ...extra });
-  if (result.status !== 'started') throw new Error(result.blockedReason);
+  if (result.status !== 'started') throw new Error(result.status);
   const output: string[] = [];
   for await (const event of result.turn.events) if (event.type === 'text_delta') output.push(event.text);
   return { ...result, run: store.getRun(id)!, output };

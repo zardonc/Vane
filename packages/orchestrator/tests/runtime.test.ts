@@ -11,7 +11,7 @@ test('runtime ledger reopens projects and Task bindings with the required durabi
     const store = new RuntimeStore(path);
     store.putProject({ id: 'p', name: 'Example', cwd: dir });
     store.putTask({ id: 'a', projectId: 'p', kind: 'general', cwd: dir });
-    expect(store.diagnostics()).toEqual({ tables: ['attention_items', 'projects', 'runners', 'runs', 'schedules', 'sessions', 'task_edges', 'tasks'], journalMode: 'wal', synchronous: 2, busyTimeout: 5000, foreignKeys: 1 });
+    expect(store.diagnostics()).toEqual({ tables: ['attention_items', 'driver_audit', 'projects', 'runners', 'runs', 'schedules', 'sessions', 'task_edges', 'tasks'], journalMode: 'wal', synchronous: 2, busyTimeout: 5000, foreignKeys: 1 });
     store.close();
     const reopened = new RuntimeStore(path);
     try {

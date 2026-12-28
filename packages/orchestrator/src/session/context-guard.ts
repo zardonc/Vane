@@ -13,5 +13,5 @@ export function contextLimit(policy: RunnerContextPolicy, reportedWindow?: numbe
 }
 export function contextExceeded(session: SessionRecord, policy: RunnerContextPolicy): boolean {
   return session.turnCount >= policy.maxSessionTurns
-    || (session.reportedTokens ?? session.estimatedTokens) >= contextLimit(policy, session.reportedWindowTokens);
+    || (session.reportedTokens !== undefined && session.reportedTokens >= contextLimit(policy, session.reportedWindowTokens));
 }

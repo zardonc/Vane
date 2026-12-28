@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import { sameExecutionIdentity } from '@vane/agent-gateway';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { RunRecord, RunnerConfig, SessionRecord } from '../session/types.js';
@@ -43,10 +44,18 @@ export class RuntimeStore {
         CREATE TABLE IF NOT EXISTS attention_items (attention_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(task_id), data_json TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS sessions_binding ON sessions(task_id, runner_id);
         CREATE INDEX IF NOT EXISTS runs_slots ON runs(runner_id, holds_slot);
+        CREATE TABLE IF NOT EXISTS driver_audit (audit_id INTEGER PRIMARY KEY, run_id TEXT NOT NULL, event_json TEXT NOT NULL);
       `)).immediate();
     } catch (error) { this.db.close(); throw error; }
   }
   close(): void { if (this.db.open) this.db.close(); }
+  recordDriverAudit(runId: string, event: unknown): void {
+    this.db.prepare('INSERT INTO driver_audit(run_id, event_json) VALUES (?, ?)').run(runId, JSON.stringify(event));
+  }
+  listDriverAudit(runId: string): readonly unknown[] {
+    return (this.db.prepare('SELECT event_json FROM driver_audit WHERE run_id = ? ORDER BY audit_id').all(runId) as { event_json: string }[])
+      .map(row => JSON.parse(row.event_json) as unknown);
+  }
   diagnostics() {
     return {
       tables: (this.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[]).map(row => row.name),
@@ -103,8 +112,7 @@ export class RuntimeStore {
       const current = this.getRun(run.id);
       if (current && (current.taskId !== run.taskId || current.runnerId !== run.runnerId
         || (current.sessionId !== undefined && current.sessionId !== run.sessionId)
-        || current.identity.runId !== run.identity.runId || current.identity.runEpoch !== run.identity.runEpoch
-        || current.identity.expectedTurnId !== run.identity.expectedTurnId || current.identity.requirementRevision !== run.identity.requirementRevision)) throw new Error('run_binding_immutable');
+        || !sameExecutionIdentity(current.identity, run.identity))) throw new Error('run_binding_immutable');
       this.db.prepare(`INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(run_id) DO UPDATE SET
         session_id=excluded.session_id, rotation_reason=excluded.rotation_reason, status=excluded.status, holds_slot=excluded.holds_slot, data_json=excluded.data_json`)
         .run(run.id, run.taskId, run.runnerId, run.sessionId ?? null, run.rotationReason ?? null, run.status, Number(run.holdsSlot), JSON.stringify(run));
@@ -134,8 +142,7 @@ export class RuntimeStore {
   reserveRun(input: RunRecord): RunRecord {
     return this.db.transaction(() => {
       const previous = this.getRun(input.id);
-      if (previous && (previous.status !== 'queued' || previous.identity.runId !== input.identity.runId || previous.identity.runEpoch !== input.identity.runEpoch
-        || previous.identity.expectedTurnId !== input.identity.expectedTurnId || previous.identity.requirementRevision !== input.identity.requirementRevision
+      if (previous && (previous.status !== 'queued' || !sameExecutionIdentity(previous.identity, input.identity)
         || previous.taskId !== input.taskId || previous.runnerId !== input.runnerId)) throw new Error('run_already_exists');
       const runner = this.getRunner(input.runnerId);
       if (!runner) throw new Error('unknown_runner');

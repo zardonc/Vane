@@ -40,7 +40,7 @@ notifications that precede the `turn/start` response and filters other thread or
 turn IDs. ACP has Session-scoped notifications without a standard Turn ID; one
 prompt at a time and a tainted Session after cancellation prevent old prompt
 updates from entering a later Run. Unsupported steering returns structured
-`rejected/unsupported/requiresHandoff: true`; all four stale identity fields are
+`rejected/unsupported/requiresHandoff: true`; Workspace, owner incarnation and all execution revision fields are
 rejected first. Foreign or inactive handles cannot control an execution.
 
 Text streams as `text_delta`. Codex native `total` and `last` become lifetime and

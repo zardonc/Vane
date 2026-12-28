@@ -1,4 +1,4 @@
-import { ManagedDriver, object, type DriverConnection, type DriverTurn } from '../shared.js';
+import { ManagedDriver, object, type DriverConnection, type DriverTurn, type VaneMcpOptions } from '../shared.js';
 import type { SessionRequest } from '../../driver/contracts.js';
 import { snapshotOptions, type StdioOptions, type WireMessage } from '../stdio/transport.js';
 import { CodexRpc } from './rpc.js';
@@ -9,6 +9,7 @@ export interface CodexDriverOptions extends StdioOptions {
   readonly model?: string;
   readonly sandbox?: 'read-only' | 'workspace-write';
   readonly approvalPolicy?: 'never' | 'on-request';
+  readonly vaneMcp?: VaneMcpOptions;
   /** Per-thread override only. There is no global registration fallback. */
   readonly mcpServers?: Readonly<Record<string, { readonly command: string; readonly args?: readonly string[]; readonly env?: Readonly<Record<string, string>> }>>;
 }
@@ -16,15 +17,22 @@ export class CodexAppServerDriver extends ManagedDriver {
   private readonly options: CodexDriverOptions;
   constructor(options: CodexDriverOptions) {
     super();
-    this.options = snapshotOptions({ ...options, ...(options.mcpServers ? { mcpServers: Object.freeze(Object.fromEntries(Object.entries(options.mcpServers).map(([name, server]) => [name, snapshotOptions(server)]))) } : {}) });
+    this.options = snapshotOptions({ ...options, ...(options.vaneMcp ? { vaneMcp: structuredClone(options.vaneMcp) } : {}), ...(options.mcpServers ? { mcpServers: Object.freeze(Object.fromEntries(Object.entries(options.mcpServers).map(([name, server]) => [name, snapshotOptions(server)]))) } : {}) });
   }
   protected async connect(request: SessionRequest): Promise<DriverConnection> {
     const rpc = new CodexRpc(this.options, request.cwd);
     try {
-      await rpc.request('initialize', { clientInfo: { name: 'vane_agent_gateway', version: '0.1.0' }, capabilities: { experimentalApi: true } });
+      const initialized = object(await rpc.request('initialize', { clientInfo: { name: 'vane_agent_gateway', version: '0.1.0' }, capabilities: { experimentalApi: true } }));
       await rpc.transport.send({ method: 'initialized' });
+      const mcpServers: Record<string, unknown> = { ...this.options.mcpServers };
+      if (this.options.vaneMcp) {
+        const vane = this.options.vaneMcp;
+        const capabilities = initialized.mcpCapabilities;
+        mcpServers.vane = capabilities && typeof capabilities === 'object' && 'http' in capabilities && capabilities.http === true
+          ? { url: vane.url } : { command: vane.bridge.command, args: [...(vane.bridge.args ?? [])] };
+      }
       const settings = { cwd: request.cwd, sandbox: this.options.sandbox ?? 'read-only', approvalPolicy: this.options.approvalPolicy ?? 'never',
-        ...(this.options.model ? { model: this.options.model } : {}), ...(this.options.mcpServers ? { config: { mcp_servers: this.options.mcpServers } } : {}) };
+        ...(this.options.model ? { model: this.options.model } : {}), ...(Object.keys(mcpServers).length ? { config: { mcp_servers: mcpServers } } : {}) };
       const started = object(await rpc.request('thread/start', { ...settings, ...(this.options.ephemeral !== undefined ? { ephemeral: this.options.ephemeral } : {}) }));
       const externalId = object(started.thread).id;
       if (typeof externalId !== 'string' || !externalId) throw new Error('missing_session_id');
@@ -58,9 +66,13 @@ export class CodexAppServerDriver extends ManagedDriver {
           return;
         }
         if (!current?.active) return;
+        if (!['thread/tokenUsage/updated', 'thread/compacted', 'item/completed', 'item/agentMessage/delta', 'turn/completed'].includes(String(message.method))) {
+          current.emit({ type: 'provider_audit', reason: 'unknown_event', method: String(message.method) }); return;
+        }
         const params = object(message.params);
-        if (params.threadId !== externalId) return;
-        if (params.turnId !== undefined && params.turnId !== current.nativeId) return;
+        if (params.threadId !== externalId || (params.turnId !== undefined && params.turnId !== current.nativeId)) {
+          current.emit({ type: 'provider_audit', reason: 'stale_event', method: String(message.method) }); return;
+        }
         if (message.method === 'thread/tokenUsage/updated') {
           const raw = object(params.tokenUsage);
           const lifetime = tokenUsage(raw.total), lastCall = tokenUsage(raw.last), contextWindowTokens = count(raw.modelContextWindow);

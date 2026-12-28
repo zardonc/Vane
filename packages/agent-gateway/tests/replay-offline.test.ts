@@ -8,7 +8,7 @@ vi.mock('node:child_process', () => {
 });
 
 test('T05 dispatch, approval, interruption and handoff make zero external CLI calls', async () => {
-  const identity: ExecutionIdentity = { runId: 'offline-1', runEpoch: 1, expectedTurnId: 'turn-1', requirementRevision: 1 };
+  const identity: ExecutionIdentity = { workspaceId: 'workspace-1', ownerIncarnation: 'owner-1', runId: 'offline-1', runEpoch: 1, expectedTurnId: 'turn-1', requirementRevision: 1 };
   const driver = new ReplayDriver([
     { type: 'permission_requested', request: { requestId: 'approve-1', description: 'Write report' } },
     { type: 'text_delta', text: 'Report drafted' },

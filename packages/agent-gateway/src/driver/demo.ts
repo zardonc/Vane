@@ -1,7 +1,7 @@
 import { AgentDoctor, ReplayDriver, type ExecutionIdentity, type NormalizedAgentEvent } from '../index.js';
 
 async function replayDemo() {
-  const identity: ExecutionIdentity = { runId: 'demo-1', runEpoch: 1, expectedTurnId: 'turn-1', requirementRevision: 1 };
+  const identity: ExecutionIdentity = { workspaceId: 'workspace-1', ownerIncarnation: 'owner-1', runId: 'demo-1', runEpoch: 1, expectedTurnId: 'turn-1', requirementRevision: 1 };
   const driver = new ReplayDriver([
     { type: 'permission_requested', request: { requestId: 'approval-1', description: 'Draft report' } },
     { type: 'text_delta', text: 'Report drafted; review next' },

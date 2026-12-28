@@ -1,9 +1,17 @@
 /** All control commands and events refer to this exact execution revision. */
 export interface ExecutionIdentity {
+  readonly workspaceId: string;
+  readonly ownerIncarnation: string;
   readonly runId: string;
   readonly runEpoch: number;
-  readonly expectedTurnId: string;
+  readonly expectedTurnId?: string;
   readonly requirementRevision: number;
+}
+
+export function sameExecutionIdentity(a: ExecutionIdentity, b: ExecutionIdentity): boolean {
+  return a.workspaceId === b.workspaceId && a.ownerIncarnation === b.ownerIncarnation
+    && a.runId === b.runId && a.runEpoch === b.runEpoch
+    && a.expectedTurnId === b.expectedTurnId && a.requirementRevision === b.requirementRevision;
 }
 
 export interface SessionHandle {
@@ -32,14 +40,22 @@ export interface TokenUsage {
   readonly outputTokens: number;
   readonly cachedInputTokens?: number;
   readonly reasoningOutputTokens?: number;
+  readonly cacheWriteTokens?: number;
+}
+
+export interface CacheMetrics {
+  readonly readTokens: number | null;
+  readonly writeTokens: number | null;
+  readonly visibility: 'reported' | 'unknown';
 }
 
 export type AgentEventPayload =
   | { readonly type: 'turn_started' }
+  | { readonly type: 'provider_audit'; readonly reason: 'stale_event' | 'unknown_event'; readonly method: string }
   | { readonly type: 'text_delta'; readonly text: string }
   | { readonly type: 'permission_requested'; readonly request: PermissionRequest }
   | { readonly type: 'permission_resolved'; readonly requestId: string; readonly decision: PermissionDecision }
-  | { readonly type: 'usage'; readonly lifetime?: TokenUsage; readonly lastCall?: TokenUsage; readonly contextTokens?: number; readonly contextWindowTokens?: number }
+  | { readonly type: 'usage'; readonly lifetime?: TokenUsage; readonly lastCall?: TokenUsage; readonly cache?: CacheMetrics; readonly currentContextTokens?: number; /** Legacy reliable occupancy field, never cumulative usage. */ readonly contextTokens?: number; readonly contextWindowTokens?: number }
   | { readonly type: 'provider_compaction'; readonly reason: 'compaction' | 'truncation' }
   | { readonly type: 'write_receipt'; readonly operationId: string; readonly path: string }
   | { readonly type: 'disconnected'; readonly writeReceipt: 'lost' | 'none'; readonly retrySafe: false }

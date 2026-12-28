@@ -29,15 +29,16 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   }
   if (method === 'initialize') {
     if (mode === 'orphan') spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { windowsHide: true, stdio: 'ignore' });
-    return reply(id, protocol === 'codex' ? { userAgent: 'synthetic' }
-      : { protocolVersion: 1, agentCapabilities: mode === 'no-resume' ? {} : { loadSession: mode !== 'resume-error', sessionCapabilities: { ...(mode === 'load-only' ? {} : { resume: {} }), close: {} } } });
+    return reply(id, protocol === 'codex' ? { userAgent: 'synthetic', ...(mode === 'mcp-http' ? { mcpCapabilities: { http: true } } : {}) }
+      : { protocolVersion: 1, agentCapabilities: mode === 'no-resume' ? {} : { ...(mode === 'mcp-http' ? { mcpCapabilities: { http: true } } : {}), loadSession: mode !== 'resume-error', sessionCapabilities: { ...(mode === 'load-only' ? {} : { resume: {} }), close: {} } } });
   }
   if (method === 'thread/start' || method === 'thread/resume') {
     configured = params.config?.mcp_servers?.vane_test?.command === process.execPath;
+    if (mode.startsWith('mcp-')) configured = mode === 'mcp-http' ? params.config?.mcp_servers?.vane?.url === 'http://127.0.0.1:1420/mcp' : params.config?.mcp_servers?.vane?.command === process.execPath;
     if (method === 'thread/resume') resumed = true;
     return reply(id, { thread: { id: 'thread-1' } });
   }
-  if (method === 'session/new') { configured = params.mcpServers?.[0]?.name === 'vane_test' && params.mcpServers[0].command === process.execPath; return reply(id, { sessionId: 'session-1' }); }
+  if (method === 'session/new') { configured = mode.startsWith('mcp-') ? (mode === 'mcp-http' ? params.mcpServers?.[0]?.type === 'http' : params.mcpServers?.[0]?.command === process.execPath) : params.mcpServers?.[0]?.name === 'vane_test' && params.mcpServers[0].command === process.execPath; return reply(id, { sessionId: 'session-1' }); }
   if (method === 'session/resume' || method === 'session/load') {
     if (mode === 'resume-error') return send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'secret-diagnostic' } });
     resumed = true; return reply(id, {});
@@ -49,11 +50,12 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     if (mode === 'disconnect' || mode === 'orphan') return process.exit(1);
     if (mode === 'permission') return send({ id: 'permission-1', method: 'item/commandExecution/requestApproval', params: { threadId: 'thread-1', turnId: 'native-turn-1', itemId: 'item-1', startedAtMs: 1, command: 'secret-command', cwd: 'secret-path' } });
     if (mode === 'hang') return;
+    if (mode === 'future') { notify('future/event', { newField: true }); notify('item/agentMessage/delta', { threadId: 'thread-1', turnId: 'old-turn', delta: 'Old feedback' }); }
     if (mode === 'usage') {
       notify('thread/tokenUsage/updated', { threadId: 'thread-1', turnId: 'native-turn-1', tokenUsage: { total: nativeUsage, last: nativeUsage, modelContextWindow: 258400 } });
       notify('item/completed', { threadId: 'thread-1', turnId: 'native-turn-1', item: { id: 'compaction-1', type: 'contextCompaction' } });
     }
-    notify('item/agentMessage/delta', { threadId: 'thread-1', turnId: 'native-turn-1', itemId: 'item-1', delta: mode === 'mcp' ? configured ? 'MCP injected' : 'MCP absent' : mode === 'resume' && resumed ? 'Resumed' : 'Hello' });
+    notify('item/agentMessage/delta', { threadId: 'thread-1', turnId: 'native-turn-1', itemId: 'item-1', delta: mode.startsWith('mcp') ? configured ? 'MCP injected' : 'MCP absent' : mode === 'resume' && resumed ? 'Resumed' : 'Hello' });
     notify('turn/completed', { threadId: 'thread-1', turn: { id: 'native-turn-1', status: 'completed', error: null } });
   }
   if (method === 'session/prompt') {
@@ -66,7 +68,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       notify('session/update', { sessionId: params.sessionId, update: { sessionUpdate: 'usage_update', used: 17939, size: 1048576, _meta: { antigravity: { turnUsage: { totalTokens: 17939, inputTokens: 17897, outputTokens: 42, cachedReadTokens: 0, thoughtTokens: 40 } } } } });
       notify('session/update', { sessionId: params.sessionId, update: { sessionUpdate: 'compaction_update', compactionId: 'compaction-1', status: 'completed' } });
     }
-    notify('session/update', { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: mode === 'mcp' ? configured ? 'MCP injected' : 'MCP absent' : mode === 'resume' && resumed ? 'Resumed' : 'Hello' } } });
+    notify('session/update', { sessionId: params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: mode.startsWith('mcp') ? configured ? 'MCP injected' : 'MCP absent' : mode === 'resume' && resumed ? 'Resumed' : 'Hello' } } });
     reply(id, { stopReason: 'end_turn', ...(mode === 'usage' ? { usage: { totalTokens: 17939, inputTokens: 17897, outputTokens: 42, cachedReadTokens: 0, thoughtTokens: 40 } } : {}) });
   }
 });

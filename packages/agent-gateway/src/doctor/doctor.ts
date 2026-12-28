@@ -1,4 +1,4 @@
-/** Explicit policy, supplied by the caller; measured M0 versions are evidence, not a support range. */
+/** Historical recording metadata only; never an admission policy. */
 export interface SupportedVersionPolicy {
   readonly minInclusive: string;
   readonly maxExclusive: string;
@@ -40,23 +40,6 @@ export interface DoctorReport {
   readonly guidance: string;
 }
 
-function numericVersion(version: string): readonly number[] | undefined {
-  if (!/^\d+\.\d+\.\d+$/.test(version)) return undefined;
-  const parts = version.split('.').map(Number);
-  return parts.every(Number.isSafeInteger) ? parts : undefined;
-}
-function compare(a: readonly number[], b: readonly number[]): number {
-  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i]! - b[i]!;
-  return 0;
-}
-function support(version: string | undefined, policy: SupportedVersionPolicy | undefined): DoctorEntry['support'] {
-  const current = version && numericVersion(version);
-  const min = policy && numericVersion(policy.minInclusive);
-  const max = policy && numericVersion(policy.maxExclusive);
-  if (!current || !min || !max || !policy?.evidence.trim() || compare(min, max) >= 0) return 'unknown';
-  return compare(current, min) >= 0 && compare(current, max) < 0 ? 'supported' : 'unsupported';
-}
-const notRun: DiagnosticProbe = Object.freeze({ status: 'not_run', guidance: 'Resolve executable/version support before probing.' });
 
 export class AgentDoctor {
   constructor(private readonly operations: DoctorOperations) {}
@@ -83,13 +66,13 @@ export class AgentDoctor {
         try { output = await this.operations.version(path, candidate); }
         catch { versionFailed = true; }
         const version = output.trim().match(/^(?:[\w-]+\s+)?(\d+\.\d+\.\d+)$/)?.[1];
-        const supported = support(version, candidate.versionPolicy);
-        const authentication = supported === 'supported' ? await this.probe(() => this.operations.authenticate(path, candidate), 'Authentication') : notRun;
-        const handshake = supported === 'supported' ? await this.probe(() => this.operations.handshake(path, candidate), 'Handshake') : notRun;
+        const authentication = await this.probe(() => this.operations.authenticate(path, candidate), 'Authentication');
+        const handshake = await this.probe(() => this.operations.handshake(path, candidate), 'Handshake');
+        const supported = handshake.status === 'ok' ? 'supported' : handshake.status === 'failed' ? 'unsupported' : 'unknown';
         entries.push(Object.freeze({ command: candidate.command, path, ...(version ? { version } : {}), support: supported,
           authentication: Object.freeze({ ...authentication }), handshake: Object.freeze({ ...handshake }), capabilities: Object.freeze([...candidate.capabilities]),
           guidance: versionFailed ? 'Executable version probe failed; check the command and its version diagnostic.'
-            : supported === 'supported' ? 'Review authentication and handshake diagnostics.' : 'Configure a documented support policy or install a version within it.' }));
+            : 'Review authentication and required command/handshake diagnostics; version is evidence only.' }));
       }
     }
     const reports: DoctorReport[] = [...groups].map(([identity, entries]) => {

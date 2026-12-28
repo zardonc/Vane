@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import { ReplayDriver, type AgentDriver, type ExecutionIdentity } from '../src/index.js';
 
-const identity: ExecutionIdentity = { runId: 'run-1', runEpoch: 1, expectedTurnId: 'turn-1', requirementRevision: 1 };
+const identity: ExecutionIdentity = { workspaceId: 'workspace-1', ownerIncarnation: 'owner-1', runId: 'run-1', runEpoch: 1, expectedTurnId: 'turn-1', requirementRevision: 1 };
 
 test('replay dispatch streams deterministic output bound to an immutable execution identity', async () => {
   const driver: AgentDriver = new ReplayDriver([{ type: 'text_delta', text: 'Hello' }]);
@@ -59,11 +59,12 @@ test('interruption releases a pending permission and requires a clean handoff se
   expect(clean.sessionId).not.toBe(session.sessionId);
 });
 
-test('all four execution identity fields fence control commands', async () => {
+test('Workspace, owner and all execution revision fields fence control commands', async () => {
   const driver = new ReplayDriver([{ type: 'text_delta', text: 'original' }]);
   const session = await driver.startSession({ taskId: 'task', runnerId: 'runner', cwd: '.' });
   const turn = await driver.startTurn(session, { identity, prompt: 'Work' });
   for (const stale of [
+    { ...identity, workspaceId: 'other' }, { ...identity, ownerIncarnation: 'old-owner' },
     { ...identity, runId: 'old' }, { ...identity, runEpoch: 0 },
     { ...identity, expectedTurnId: 'old' }, { ...identity, requirementRevision: 0 },
   ]) {

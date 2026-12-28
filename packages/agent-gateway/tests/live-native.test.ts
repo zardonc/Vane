@@ -35,7 +35,7 @@ test.skipIf(process.env.VANE_LIVE_AGENT_TEST !== '1')('installed Codex performs 
   let session;
   try {
     session = await driver.startSession({ taskId: 'live-read-only', runnerId: 'live-codex', cwd: process.cwd() });
-    const turn = await driver.startTurn(session, { identity: { runId: 'live-run', runEpoch: 1, expectedTurnId: 'live-turn', requirementRevision: 1 },
+    const turn = await driver.startTurn(session, { identity: { workspaceId: 'workspace-1', ownerIncarnation: 'owner-1', runId: 'live-run', runEpoch: 1, expectedTurnId: 'live-turn', requirementRevision: 1 },
       prompt: 'Reply with OK only. Do not use tools, read files, write files, or execute commands.' });
     for await (const event of turn.events) events.push(event);
     owned = await ownedTree(root);

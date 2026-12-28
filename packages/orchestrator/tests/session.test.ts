@@ -15,7 +15,35 @@ function fixture(driver = new ReplayDriver([{ type: 'text_delta', text: 'done' }
   const manager = new SessionManager(store, registry, () => driver);
   return { dir, store, registry, manager, driver, async cleanup() { await manager.close(); store.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
-const identity = (id: string): ExecutionIdentity => ({ runId: id, runEpoch: 1, expectedTurnId: `turn-${id}`, requirementRevision: 1 });
+const identity = (id: string): ExecutionIdentity => ({ workspaceId: 'workspace-1', ownerIncarnation: 'owner-1', runId: id, runEpoch: 1, expectedTurnId: `turn-${id}`, requirementRevision: 1 });
+
+test('cumulative cache metrics are snapshots, absent cache remains unknown, and stale feedback only audits', async () => {
+  const usage = { totalTokens: 10000, inputTokens: 9900, outputTokens: 100, cachedInputTokens: 500, cacheWriteTokens: 25 };
+  class DelayedReplay extends ReplayDriver {
+    override async startTurn(session: SessionHandle, request: Parameters<ReplayDriver['startTurn']>[1]) {
+      const turn = await super.startTurn(session, request);
+      return { ...turn, events: (async function* () {
+        yield { type: 'usage' as const, lifetime: { totalTokens: 999999, inputTokens: 999998, outputTokens: 1 }, currentContextTokens: 9999,
+          sessionId: session.sessionId, sequence: 0, identity: { ...request.identity, ownerIncarnation: 'old' } };
+        yield* turn.events;
+      })() };
+    }
+  }
+  const f = fixture(new DelayedReplay([{ type: 'usage', lifetime: usage }, { type: 'usage', lifetime: usage }]));
+  try {
+    const first = await execute(f, 'first');
+    expect(f.store.getSession(first.session.id)).toMatchObject({ lifetimeUsage: usage, cacheMetrics: { readTokens: 500, writeTokens: 25, visibility: 'reported' } });
+    expect(f.store.getSession(first.session.id)?.reportedTokens).toBeUndefined();
+    expect(f.store.listDriverAudit('first')).toHaveLength(1);
+    const next = await execute(f, 'next');
+    expect(next.session.id).toBe(first.session.id);
+  } finally { await f.cleanup(); }
+  const unknown = fixture(new ReplayDriver([{ type: 'usage', lifetime: { totalTokens: 10, inputTokens: 9, outputTokens: 1 } }]));
+  try {
+    const first = await execute(unknown, 'first');
+    expect(unknown.store.getSession(first.session.id)?.cacheMetrics).toEqual({ readTokens: null, writeTokens: null, visibility: 'unknown' });
+  } finally { await unknown.cleanup(); }
+});
 class ObservedReplay extends ReplayDriver {
   readonly opened: SessionHandle[] = [];
   readonly closedHandles: SessionHandle[] = [];
@@ -26,7 +54,7 @@ class ObservedReplay extends ReplayDriver {
 }
 async function execute(f: ReturnType<typeof fixture>, id: string, taskId = 'a', extra = {}) {
   const result = await f.manager.startRun({ taskId, runnerId: 'r', identity: identity(id), prompt: 'Continue', ...extra });
-  if (result.status !== 'started') throw new Error(result.blockedReason);
+  if (result.status !== 'started') throw new Error(result.status);
   const events: NormalizedAgentEvent[] = [];
   for await (const event of result.turn.events) events.push(event);
   return { ...result, events, run: f.store.getRun(id)! };
@@ -221,11 +249,11 @@ test.each([
   } finally { await f.cleanup(); }
 });
 
-test('last-call input is used conservatively when exact occupancy is unavailable', async () => {
+test('last-call input remains accounting when exact occupancy is unavailable', async () => {
   const f = fixture(new ObservedReplay([{ type: 'usage', lastCall: { totalTokens: 705, inputTokens: 700, outputTokens: 5 } }]));
   try {
-    await execute(f, 'first');
-    expect((await execute(f, 'next')).run.rotationReason).toBe('context_limit');
+    const first = await execute(f, 'first');
+    expect((await execute(f, 'next')).session.id).toBe(first.session.id);
   } finally { await f.cleanup(); }
 });
 
@@ -389,7 +417,7 @@ test('default turn cap rotates on the twenty-first Run despite low exact occupan
   } finally { await f.cleanup(); }
 });
 
-test.each(['compaction', 'truncation'] as const)('%s forces provider_compaction even with zero reported occupancy', async reason => {
+test.each(['compaction', 'truncation'] as const)('%s is accounting evidence and preserves a Session at zero occupancy', async reason => {
   const driver = new ObservedReplay([
     { type: 'usage', lifetime: { totalTokens: 50000, inputTokens: 49900, outputTokens: 100 }, contextTokens: 0 },
     { type: 'provider_compaction', reason },
@@ -398,23 +426,24 @@ test.each(['compaction', 'truncation'] as const)('%s forces provider_compaction 
   try {
     const first = await execute(f, 'first', 'a', { handoffCard: 'Keep draft; review next' });
     const next = await execute(f, 'next');
-    expect(next.run.rotationReason).toBe('provider_compaction');
-    expect(f.store.getSession(first.session.id)).toMatchObject({ status: 'rotated', reportedTokens: 0, compactionDetected: true });
-    expect(driver.closedHandles).toHaveLength(1);
+    expect(next.run.rotationReason).toBeUndefined();
+    expect(next.session.id).toBe(first.session.id);
+    expect(f.store.getSession(first.session.id)).toMatchObject({ status: 'idle', reportedTokens: 0, compactionDetected: true });
+    expect(driver.closedHandles).toHaveLength(0);
   } finally { await f.cleanup(); }
 });
 
-test.each([['Chinese', '中'.repeat(46)], ['ASCII', 'x'.repeat(272)]])('%s estimator rotates without native occupancy', async (_label, text) => {
+test.each([['Chinese', '中'.repeat(46)], ['ASCII', 'x'.repeat(272)]])('%s estimates do not rotate without native occupancy', async (_label, text) => {
   const driver = new ObservedReplay([{ type: 'text_delta', text }]);
   const f = fixture(driver);
   try {
     f.registry.update('r', { contextPolicy: { contextWindowTokens: 100 } });
     const first = await execute(f, 'first', 'a', { handoffCard: 'Draft ready' });
     const next = await execute(f, 'next');
-    expect(next.run.rotationReason).toBe('context_limit');
-    expect(next.session.id).not.toBe(first.session.id);
+    expect(next.run.rotationReason).toBeUndefined();
+    expect(next.session.id).toBe(first.session.id);
     expect(f.store.getSession(first.session.id)?.reportedTokens).toBeUndefined();
-    expect(driver.closedHandles).toHaveLength(1);
+    expect(driver.closedHandles).toHaveLength(0);
   } finally { await f.cleanup(); }
 });
 
@@ -430,6 +459,9 @@ test('native context ratio rotates and closes the old handle, injecting the save
     expect(next.session.id).not.toBe(first.session.id);
     expect(f.store.getSession(first.session.id)?.status).toBe('rotated');
     expect(driver.closedHandles).toEqual([driver.opened[0]]);
+    const retry = await f.manager.startRun({ taskId: 'a', runnerId: 'r', identity: identity('next'), prompt: 'Retry same rotation' });
+    expect(retry).toMatchObject({ status: 'existing', run: { id: 'next', sessionId: next.session.id } });
+    expect(driver.opened).toHaveLength(2);
     expect(next.events).toContainEqual(expect.objectContaining({ type: 'text_delta', text: 'handoff=Goal: finish; Done: draft; Files: a.md; Open: review; Next: verify' }));
   } finally { await f.cleanup(); }
 });

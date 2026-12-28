@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
 import { alive, ownedTree } from './owned-processes.js';
 import { AcpDriver, CodexAppServerDriver, ReplayDriver, type AgentDriver, type ExecutionIdentity } from '../src/index.js';
-const identity: ExecutionIdentity = { runId: 'run-1', runEpoch: 1, expectedTurnId: 'turn-1', requirementRevision: 1 };
+const identity: ExecutionIdentity = { workspaceId: 'workspace-1', ownerIncarnation: 'owner-1', runId: 'run-1', runEpoch: 1, expectedTurnId: 'turn-1', requirementRevision: 1 };
 const options = { taskId: 'task-1', runnerId: 'runner-1', cwd: process.cwd() };
 export const command = (protocol: string, mode = 'text') => ({ command: process.execPath,
   args: ['--import', 'tsx', fileURLToPath(new URL('./native-peer.ts', import.meta.url)), protocol, mode], timeoutMs: 5000 });
@@ -11,6 +11,36 @@ const drivers: [string, () => AgentDriver][] = [
   ['Codex', () => new CodexAppServerDriver(command('codex'))],
   ['ACP', () => new AcpDriver(command('acp'))],
 ];
+
+test.each(['codex', 'acp'])('%s selects HTTP MCP only with advertised support and otherwise uses the thin bridge', async protocol => {
+  for (const mode of ['mcp-http', 'mcp-stdio']) {
+    const settings = { ...command(protocol, mode), vaneMcp: { url: 'http://127.0.0.1:1420/mcp', bridge: { command: process.execPath, args: [] } } };
+    const driver = protocol === 'codex' ? new CodexAppServerDriver(settings) : new AcpDriver(settings);
+    const session = await driver.startSession(options);
+    try {
+      const turn = await driver.startTurn(session, { identity, prompt: 'Work' });
+      const events = [];
+      for await (const event of turn.events) events.push(event);
+      expect(events).toContainEqual(expect.objectContaining({ type: 'text_delta', text: 'MCP injected' }));
+    } finally { await driver.closeSession(session); }
+  }
+});
+
+test('Codex future notifications and old native turns remain audit-only during core dispatch', async () => {
+  const driver = new CodexAppServerDriver(command('codex', 'future'));
+  const session = await driver.startSession(options);
+  try {
+    const { expectedTurnId: _turn, ...withoutTurn } = identity;
+    void _turn;
+    const turn = await driver.startTurn(session, { identity: withoutTurn, prompt: 'Work' });
+    const events = [];
+    for await (const event of turn.events) events.push(event);
+    expect(events).toContainEqual(expect.objectContaining({ type: 'provider_audit', reason: 'unknown_event' }));
+    expect(events).toContainEqual(expect.objectContaining({ type: 'provider_audit', reason: 'stale_event' }));
+    expect(events.filter(event => event.type === 'text_delta')).toMatchObject([{ text: 'Hello' }]);
+    expect(events.at(-1)).toMatchObject({ type: 'turn_completed', status: 'completed' });
+  } finally { await driver.closeSession(session); }
+});
 test.each(drivers)('%s dispatch streams text bound to an immutable caller execution identity', async (_, factory) => {
   const driver = factory();
   const session = await driver.startSession(options);
@@ -115,7 +145,7 @@ test.each(drivers)('%s rejects cross-Task/Runner resume and fences every identit
     for (const changed of [{ taskId: 'other' }, { runnerId: 'other' }]) await expect(driver.resumeSession(session, { ...options, ...changed })).rejects.toThrow('session_binding_mismatch');
     const turn = await driver.startTurn(session, { identity, prompt: 'Work' });
     await expect(driver.startTurn(session, { identity, prompt: 'Again' })).rejects.toThrow('session_not_reusable');
-    for (const stale of [{ ...identity, runId: 'old' }, { ...identity, runEpoch: 0 }, { ...identity, expectedTurnId: 'old' }, { ...identity, requirementRevision: 0 }]) {
+    for (const stale of [{ ...identity, workspaceId: 'other' }, { ...identity, ownerIncarnation: 'old' }, { ...identity, runId: 'old' }, { ...identity, runEpoch: 0 }, { ...identity, expectedTurnId: 'old' }, { ...identity, requirementRevision: 0 }]) {
       expect(await driver.steerTask(turn, stale, 'Change')).toMatchObject({ reason: 'stale_identity', requiresHandoff: false });
       await expect(driver.interruptTurn(turn, stale)).rejects.toThrow('stale_identity');
     }

@@ -1,4 +1,4 @@
-import type { ExecutionIdentity } from '@vane/agent-gateway';
+import type { CacheMetrics, ExecutionIdentity, TokenUsage } from '@vane/agent-gateway';
 
 export interface RunnerContextPolicy {
   readonly contextWindowTokens: number;
@@ -36,6 +36,8 @@ export interface SessionRecord {
   readonly contextLimitTokens: number;
   readonly reportedWindowTokens?: number;
   readonly compactionDetected: boolean;
+  readonly lifetimeUsage?: TokenUsage;
+  readonly cacheMetrics?: CacheMetrics;
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly closedAt?: string;

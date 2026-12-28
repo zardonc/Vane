@@ -33,7 +33,7 @@ configuration. No model defaults, credentials, daemon or Task engine are supplie
 
 | Boundary | Behavior |
 | --- | --- |
-| `RuntimeStore(path)` | Creates the directory and eight real tables, sets WAL/FULL/5000 ms/foreign keys on each connection. `diagnostics()` reports these settings. |
+| `RuntimeStore(path)` | Creates the directory and runtime/audit tables, sets WAL/FULL/5000 ms/foreign keys on each connection. `diagnostics()` reports these settings. |
 | Project and Task bindings | `putProject/getProject`, `putTask/getTask`; Task rows only hold Project, kind and cwd, with no Task state machine. |
 | Supporting tables | `addTaskEdge/listTaskEdges`, `putSchedule/getSchedule`, `putAttentionItem/getAttentionItem`; scheduling/attention metadata stays caller-owned JSON. |
 | `RunnerRegistry` | `create/get/list/update/remove/slots`; defaults: concurrency 1, enabled, waiting-human holds its slot, ratio .70, 20 Turns. Invalid policies reject; referenced Runners cannot be deleted. |
@@ -61,12 +61,12 @@ failed/missing handle resume create fresh Sessions with the ADR reasons.
 
 Context capacity is the smaller of configured and reported windows. The guard
 uses the smaller of `floor(capacity * ratio)` and an optional hard token budget,
-and also checks the Turn cap. It prefers exact `contextTokens`, then current
-`lastCall.inputTokens`, preserving a genuine zero. Lifetime usage is accounting
+and also checks the Turn cap. Only reliable `currentContextTokens` (or legacy
+`contextTokens`) is occupancy, preserving a genuine zero. Last-call/lifetime usage is accounting
 and never occupancy; occupancy-only updates are supported without inventing
 lifetime counters. Stale native occupancy is cleared when a new Turn starts.
 
-The deterministic fallback accumulates injected prompt/handoff text, accepted
+The deterministic accounting estimate accumulates injected prompt/handoff text, accepted
 steer text, received text and normalized permission/write-receipt payloads.
 ASCII contributes .25 token per character; non-ASCII contributes 1.5 per Unicode
 code point. Fractional accumulation preserves estimates across ASCII/Chinese delta chunking.
@@ -74,8 +74,9 @@ Estimates do not account for hidden provider instructions or unreported tool
 payloads. `reportedTokens`, `estimatedTokens`, capacity, Turn count and compaction
 state are available in persisted Session records for a later UI.
 
-Compaction/truncation always wins over the length guard and records
-`provider_compaction`. Length/Turn limits record `context_limit`. The old Session
+Compaction/truncation is evidence and never forces capacity rotation. Unknown
+occupancy uses `maxSessionTurns`; estimates and cumulative usage cannot trigger
+rotation. Reliable occupancy/Turn limits record `context_limit`. The old Session
 is rotated and its actual Driver handle closed before a fresh Run starts. Other
 reasons are `session_tainted`, `runner_switched`, `manual_reset`, `session_lost`
 and the local `librarian_fresh` explanation. The most recent stored caller-supplied

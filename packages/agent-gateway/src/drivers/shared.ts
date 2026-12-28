@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
+import { sameExecutionIdentity as sameIdentity } from '../driver/contracts.js';
 import type { AgentDriver, AgentEventPayload, ExecutionIdentity, NormalizedAgentEvent, PermissionDecision, PermissionRequest, SessionHandle, SessionRequest, SteerResult, TurnHandle, TurnRequest } from '../driver/contracts.js';
 
 export function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('unexpected_response');
   return value as Record<string, unknown>;
 }
-export function sameIdentity(a: ExecutionIdentity, b: ExecutionIdentity): boolean {
-  return a.runId === b.runId && a.runEpoch === b.runEpoch && a.expectedTurnId === b.expectedTurnId && a.requirementRevision === b.requirementRevision;
+export interface VaneMcpOptions {
+  readonly url: string;
+  readonly bridge: { readonly command: string; readonly args?: readonly string[] };
 }
 export function freeze<T>(value: T): T {
   if (value && typeof value === 'object') { Object.values(value).forEach(freeze); Object.freeze(value); }

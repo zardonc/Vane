@@ -1,6 +1,6 @@
 import { client, type McpServer } from '@agentclientprotocol/sdk/unstable';
 import type { SessionRequest } from '../../driver/contracts.js';
-import { ManagedDriver, freeze, object, type DriverConnection, type DriverTurn } from '../shared.js';
+import { ManagedDriver, freeze, object, type DriverConnection, type DriverTurn, type VaneMcpOptions } from '../shared.js';
 import { StdioTransport, snapshotOptions, type StdioOptions } from '../stdio/transport.js';
 import { addUsage, count, tokenUsage, UsageLedger } from '../usage.js';
 import type { TokenUsage } from '../../driver/contracts.js';
@@ -9,10 +9,13 @@ import type { TokenUsage } from '../../driver/contracts.js';
 type ReadonlyDeep<T> = T extends object ? { readonly [K in keyof T]: ReadonlyDeep<T[K]> } : T;
 export interface AcpDriverOptions extends StdioOptions {
   readonly mcpServers?: readonly ReadonlyDeep<McpServer>[];
+  readonly vaneMcp?: VaneMcpOptions;
 }
 export class AcpDriver extends ManagedDriver {
   private readonly options: AcpDriverOptions;
-  constructor(options: AcpDriverOptions) { super(); this.options = freeze(snapshotOptions({ ...options, ...(options.mcpServers ? { mcpServers: structuredClone(options.mcpServers) } : {}) })); }
+  constructor(options: AcpDriverOptions) { super(); this.options = freeze(snapshotOptions({ ...options,
+    ...(options.mcpServers ? { mcpServers: structuredClone(options.mcpServers) } : {}),
+    ...(options.vaneMcp ? { vaneMcp: structuredClone(options.vaneMcp) } : {}) })); }
   protected async connect(request: SessionRequest): Promise<DriverConnection> {
     const transport = new StdioTransport(this.options, request.cwd);
     let current: DriverTurn | undefined;
@@ -29,14 +32,15 @@ export class AcpDriver extends ManagedDriver {
     };
     const connection = client().onNotification('session/update', ({ params }) => {
       try {
-      if (!current?.active || params.sessionId !== externalId) return;
+      if (!current?.active) return;
+      if (params.sessionId !== externalId) { current.emit({ type: 'provider_audit', reason: 'stale_event', method: 'session/update' }); return; }
       const update = params.update;
       if (update.sessionUpdate === 'agent_message_chunk' && update.content.type === 'text') current.emit({ type: 'text_delta', text: update.content.text });
       if (update.sessionUpdate === 'usage_update') {
         const contextTokens = count(update.used), contextWindowTokens = count(update.size);
         const cumulative = tokenUsage(update.cumulativeUsage, true);
         if (cumulative) { ledger.record(cumulative); nativeCumulative = true; }
-        current.emit({ type: 'usage', ...(ledger.lifetime ? { lifetime: ledger.lifetime } : {}), ...(contextTokens !== undefined ? { contextTokens } : {}), ...(contextWindowTokens !== undefined ? { contextWindowTokens } : {}) });
+        current.emit({ type: 'usage', ...(ledger.lifetime ? { lifetime: ledger.lifetime } : {}), ...(contextTokens !== undefined ? { currentContextTokens: contextTokens, contextTokens } : {}), ...(contextWindowTokens !== undefined ? { contextWindowTokens } : {}) });
         const extension = update._meta?.antigravity;
         if (extension && typeof extension === 'object') usage(object(extension).turnUsage);
       }
@@ -64,6 +68,12 @@ export class AcpDriver extends ManagedDriver {
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } }));
       if (initialized.protocolVersion !== 1) throw new Error('unsupported_protocol_version');
       const mcpServers = structuredClone(this.options.mcpServers ?? []) as McpServer[];
+      if (this.options.vaneMcp) {
+        const vane = this.options.vaneMcp;
+        mcpServers.push(initialized.agentCapabilities?.mcpCapabilities?.http
+          ? { name: 'vane', type: 'http', url: vane.url, headers: [] }
+          : { name: 'vane', command: vane.bridge.command, args: [...(vane.bridge.args ?? [])], env: [] });
+      }
       for (const server of mcpServers) {
         if ('type' in server && server.type === 'http' && !initialized.agentCapabilities?.mcpCapabilities?.http) throw new Error('mcp_transport_unsupported');
         if ('type' in server && server.type === 'sse' && !initialized.agentCapabilities?.mcpCapabilities?.sse) throw new Error('mcp_transport_unsupported');

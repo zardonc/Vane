@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { sameExecutionIdentity as sameIdentity } from '@vane/agent-gateway';
 import type { AgentDriver, ExecutionIdentity, NormalizedAgentEvent, SessionHandle, SteerResult, TurnHandle, TurnRequest } from '@vane/agent-gateway';
 import type { RuntimeStore } from '../store/runtime-store.js';
 import type { RunnerRegistry } from './runner-registry.js';
@@ -14,13 +15,11 @@ export interface StartRunRequest extends Omit<TurnRequest, 'handoff'> {
   readonly resetSession?: boolean;
 }
 export type StartRunResult =
+  | { readonly status: 'existing'; readonly run: RunRecord }
   | { readonly status: 'queued'; readonly run: RunRecord; readonly blockedReason: NonNullable<RunRecord['blockedReason']> }
   | { readonly status: 'started'; readonly run: RunRecord; readonly session: SessionRecord; readonly turn: TurnHandle };
 interface LiveSession { readonly driver: AgentDriver; handle: SessionHandle; turn?: TurnHandle; events?: AsyncGenerator<NormalizedAgentEvent> }
 function fingerprint(runner: RunnerConfig): string { return JSON.stringify([runner.driverType, runner.command, runner.defaultModel ?? null]); }
-function sameIdentity(a: ExecutionIdentity, b: ExecutionIdentity): boolean {
-  return a.runId === b.runId && a.runEpoch === b.runEpoch && a.expectedTurnId === b.expectedTurnId && a.requirementRevision === b.requirementRevision;
-}
 
 /** Owns driver handles in this process; persistent IDs never fabricate a resumable handle. */
 export class SessionManager {
@@ -59,6 +58,9 @@ export class SessionManager {
   async startRun(input: StartRunRequest): Promise<StartRunResult> {
     const request = Object.freeze({ ...input, identity: Object.freeze({ ...input.identity }) });
     if (this.closed) throw new Error('session_manager_closed');
+    const existing = this.store.getRun(request.identity.runId);
+    if (existing && existing.status !== 'queued' && sameIdentity(existing.identity, request.identity)
+      && existing.taskId === request.taskId && existing.runnerId === request.runnerId) return { status: 'existing', run: existing };
     const reserved = this.store.reserveRun({ id: request.identity.runId, identity: { ...request.identity }, taskId: request.taskId,
       runnerId: request.runnerId, status: 'starting', holdsSlot: true,
       ...(request.handoffCard === undefined ? {} : { handoffCard: request.handoffCard }) });
@@ -82,8 +84,8 @@ export class SessionManager {
       } else if (previous && task.kind === 'kb_maintenance') {
         rotationReason = 'librarian_fresh';
         await this.retire(previous, 'closed');
-      } else if (previous && (previous.compactionDetected || contextExceeded(previous, runner.contextPolicy))) {
-        rotationReason = previous.compactionDetected ? 'provider_compaction' : 'context_limit';
+      } else if (previous && contextExceeded(previous, runner.contextPolicy)) {
+        rotationReason = 'context_limit';
         await this.retire(previous, 'rotated');
       } else if (previous && (previous.status !== 'idle' || !this.live.has(previous.id))) {
         rotationReason = 'session_lost';
@@ -146,7 +148,11 @@ export class SessionManager {
     let failed = false;
     try {
       for await (const event of turn.events) {
-        if (event.sessionId !== live.handle.sessionId || !sameIdentity(event.identity, run.identity)) throw new Error('driver_identity_mismatch');
+        if (event.sessionId !== live.handle.sessionId || !sameIdentity(event.identity, run.identity)) {
+          this.store.recordDriverAudit(run.id, event);
+          continue;
+        }
+        if (event.type === 'provider_audit') { this.store.recordDriverAudit(run.id, event); continue; }
         if (event.type === 'permission_requested') this.store.setWaitingHuman(run.id);
         if (event.type === 'permission_resolved' && event.decision === 'allow' && !this.store.reacquireSlot(run.id)) throw new Error('runner_full');
         const text = event.type === 'text_delta' ? event.text : event.type === 'permission_requested' ? JSON.stringify(event.request)
@@ -156,8 +162,11 @@ export class SessionManager {
           this.store.putSession(session);
         }
         if (event.type === 'usage') {
-          const reportedTokens = event.contextTokens ?? event.lastCall?.inputTokens;
+          const reportedTokens = event.currentContextTokens ?? event.contextTokens;
           session = { ...session, ...(reportedTokens === undefined ? {} : { reportedTokens }),
+            ...(event.lifetime === undefined ? {} : { lifetimeUsage: event.lifetime }),
+            cacheMetrics: event.cache ?? { readTokens: event.lifetime?.cachedInputTokens ?? null, writeTokens: event.lifetime?.cacheWriteTokens ?? null,
+              visibility: event.lifetime?.cachedInputTokens !== undefined || event.lifetime?.cacheWriteTokens !== undefined ? 'reported' : 'unknown' },
             ...(event.contextWindowTokens === undefined ? {} : { reportedWindowTokens: event.contextWindowTokens }),
             contextLimitTokens: contextLimit(this.registry.get(run.runnerId)!.contextPolicy, event.contextWindowTokens ?? session.reportedWindowTokens),
             updatedAt: new Date().toISOString() };
