@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { KnowledgeSourcePort } from './index.js';
 import { decodeSource } from '../okf/frontmatter.js';
@@ -14,12 +14,10 @@ function readDirectory(pack: KnowledgePackDirectory, directory: string, files: S
   for (const entry of readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
       if (entry.name.startsWith('.')) continue;
       const path = join(directory, entry.name);
-      const current = lstatSync(path);
-      if (current.isSymbolicLink()) throw new Error(`Knowledge importer refuses unknown links: ${path}`);
+      if (entry.isSymbolicLink()) throw new Error(`Knowledge importer refuses unknown links: ${path}`);
       const relPath = `${prefix}${entry.name}`.split('\\').join('/');
-      if (current.isDirectory()) { readDirectory(pack, path, files, `${relPath}/`); continue; }
-      if (!current.isFile() || !entry.name.endsWith('.md')) continue;
-      if (current.nlink > 1) throw new Error(`Knowledge importer refuses hard-linked aliases: ${path}`);
+      if (entry.isDirectory()) { readDirectory(pack, path, files, `${relPath}/`); continue; }
+      if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
       files.push({ packId: pack.packId, relPath, path });
   }
 }
@@ -36,14 +34,18 @@ export function directoryKnowledgeSource(packs: readonly KnowledgePackDirectory[
   return Object.freeze({ roots: Object.freeze(mounted.map(pack => pack.directory)),
     read: () => {
       const files: SourceFile[] = [];
-      // Complete metadata discovery before the byte-read pass. All entries are
-      // still inspected on every snapshot; no mtime or size cache is consulted.
+      // Inspect every directory entry on each snapshot; no mtime or size cache
+      // is consulted. Check Markdown metadata on the descriptor we actually read.
       for (const pack of mounted) readDirectory(pack, pack.directory, files);
       return files.map(({ packId, relPath, path }) => {
-        // A replacement character may be malformed UTF-8 or legitimate text.
-        const text = readFileSync(path, 'utf8');
-        const source = text.includes('\uFFFD') ? decodeSource(readFileSync(path)) : text;
-        return { packId, relPath, source };
+        const descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+        try {
+          const current = fstatSync(descriptor);
+          if (!current.isFile()) throw new Error(`Knowledge importer requires a regular file: ${path}`);
+          if (current.nlink > 1) throw new Error(`Knowledge importer refuses hard-linked aliases: ${path}`);
+          const source = decodeSource(readFileSync(descriptor));
+          return { packId, relPath, source };
+        } finally { closeSync(descriptor); }
       });
     } });
 }

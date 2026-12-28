@@ -36,7 +36,13 @@ source read. Caller-supplied ports may return actual source bytes or text direct
 in-memory-only port need no roots. A custom disk port must declare its roots.
 
 The directory adapter reads `.md` files recursively, rejects unknown links and hard-linked Markdown aliases, excludes dot
-directories, and throws on inspection/read errors. It declares the mounted pack
+directories, and throws on inspection/read errors. Each snapshot inspects current
+directory entries, then checks regular-file type and link count on each opened
+Markdown descriptor before reading and strictly decoding its complete UTF-8 bytes.
+The descriptor closes even if validation or reading fails. Where available,
+no-follow and nonblocking open flags also reject leaf links and avoid blocking on
+special-file replacements. No file metadata or source bytes are reused between
+snapshots. It declares the mounted pack
 roots automatically. If a pack lives inside a larger project, include that project
 root as in the example. Cache directory and database-file physical paths are
 checked against declared roots before writes; symlink aliases are checked too.
@@ -197,3 +203,4 @@ Primary API references consulted: better-sqlite3 official `docs/api.md` (Context
 (Context7 `/websites/sqlite_docs`), plus repository OKF parser docs and ADR-0002.
 Web fetch/search returned no usable content; Context7 supplied primary docs.
 Red-green receipt: `../../tests/P1-03-evidence.md`.
+T07 profiling and full-suite fix receipt: `../../tests/T07-performance-evidence.md`.
