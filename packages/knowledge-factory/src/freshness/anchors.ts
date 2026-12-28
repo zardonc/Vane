@@ -78,13 +78,30 @@ export function validateAnchor(anchor: OkfAnchor, source: string | null, cachedL
   const all = decodeSource(source).replaceAll('\r\n', '\n').split('\n');
   const width = anchor.lines[1] - anchor.lines[0] + 1;
   const matches: number[] = [];
+  let hintCandidates = 0;
+  const hasHints = anchor.headLine !== undefined || anchor.tailLine !== undefined;
   for (let offset = 0; offset + width <= all.length; offset++) {
+    if (hasHints && (anchor.headLine === undefined || all[offset] === anchor.headLine)
+      && (anchor.tailLine === undefined || all[offset + width - 1] === anchor.tailLine)) hintCandidates++;
     const hash = createHash('sha256').update(all.slice(offset, offset + width).join('\n'), 'utf8').digest('hex');
     if (hash === anchor.sha256.toLowerCase()) matches.push(offset + 1);
   }
-  if (!matches.length) return Object.freeze({ ...result, state: 'stale', notice: 'Anchored content changed or cannot be located' });
-  const start = matches.includes(cachedLines[0]) ? cachedLines[0] : matches[0]!;
+  if (hintCandidates > 1) return Object.freeze({ ...result, state: 'unknown', candidates: hintCandidates,
+    notice: 'Ambiguous head/tail anchor relocation; no source position selected' });
+  if (!matches.length) {
+    if (anchor.trimmedSha256) {
+      for (let offset = 0; offset + width <= all.length; offset++) {
+        const hash = createHash('sha256').update(all.slice(offset, offset + width).map(line => line.trim()).join('\n'), 'utf8').digest('hex');
+        if (hash === anchor.trimmedSha256.toLowerCase()) return Object.freeze({ ...result, state: 'stale',
+          notice: 'format_or_indent_changed: only trimmed content matches; recheck the exact baseline' });
+      }
+    }
+    return Object.freeze({ ...result, state: 'stale', notice: 'Anchored content changed or cannot be located' });
+  }
+  if (matches.length > 1) return Object.freeze({ ...result, state: 'unknown', candidates: matches.length,
+    notice: 'Ambiguous exact anchor relocation; no source position selected' });
+  const start = matches[0]!;
   return Object.freeze({ path: anchor.path, lines: Object.freeze([start, start + width - 1] as const), state: 'fresh',
     relocated: start !== anchor.lines[0], candidates: matches.length,
-    ...(matches.length > 1 ? { notice: 'Equal content candidates: prefer cached position, otherwise lowest line; semantic identity is not disambiguated' } : {}) });
+ });
 }

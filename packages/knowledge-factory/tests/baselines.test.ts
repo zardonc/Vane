@@ -1,0 +1,144 @@
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, test } from 'vitest';
+import { directoryAnchorSource, openKnowledgeIndex, type KnowledgeContentConfirmation, type KnowledgeMountConfirmation, type KnowledgeDependency } from '../src/index.js';
+
+const context = { workspaceId: 'workspace-A', sourceVersion: 'version-A', environmentDigest: 'environment-A' };
+
+test('an unanchored rule needs an external content confirmation and current declared dependencies', () => {
+  const root = mkdtempSync(join(tmpdir(), 'vane-content-baseline-'));
+  const sourceRoot = join(root, 'source'); mkdirSync(sourceRoot);
+  writeFileSync(join(sourceRoot, 'code.txt'), 'original source');
+  const source = '---\ntype: Rule\nx_vane: {layer: L2}\nverified: {by: "human:reviewer", at: "2026-12-27"}\n---\nBaseline rule.';
+  const receipts: KnowledgeContentConfirmation[] = [];
+  const index = openKnowledgeIndex({ cacheDirectory: join(root, 'cache'),
+    sources: { read: () => [{ packId: 'project', relPath: 'rule.md', source }] },
+    anchorSources: directoryAnchorSource([{ packId: 'project', directory: sourceRoot }]),
+    evidence: { context, read: () => ({ contents: receipts, mounts: [] }), environment: () => null } });
+  try {
+    expect(index.getFreshness(['project', 'rule'])?.state).toBe('unknown');
+    receipts.push({ approvalRef: 'approval:rule-v1', key: ['project', 'rule'], context,
+      sha256: index.getConcept(['project', 'rule'])!.sha256,
+      dependencies: [{ kind: 'source', packId: 'project', path: 'code.txt', sha256: createHash('sha256').update('original source').digest('hex') }] });
+    index.refresh();
+    expect(index.getFreshness(['project', 'rule'])?.state).toBe('fresh');
+    expect(index.search('Baseline rule').hits).toHaveLength(1);
+    expect(index.getConcept(['project', 'rule'])?.trust.tier).toBe('human-reviewed');
+    writeFileSync(join(sourceRoot, 'code.txt'), 'changed source'); index.refresh();
+    expect(index.getFreshness(['project', 'rule'])).toMatchObject({ state: 'stale',
+      notices: expect.arrayContaining([expect.stringMatching(/dependency.*changed/i)]) });
+    expect(index.search('Baseline rule').hits).toEqual([]);
+  } finally { index.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('pitfall baselines require applicable source and environment evidence and remain context-specific', () => {
+  const root = mkdtempSync(join(tmpdir(), 'vane-pitfall-baseline-'));
+  const sourceRoot = join(root, 'source'); mkdirSync(sourceRoot);
+  writeFileSync(join(sourceRoot, 'code.txt'), 'applicable source');
+  const activeContext = { ...context };
+  let environment = createHash('sha256').update('tool profile A').digest('hex');
+  const dependencies: KnowledgeDependency[] = [];
+  const source = '---\ntype: pitfall\nx_vane: {layer: L2, applies_to: [code.txt, tool]}\n---\nApplicable pitfall.';
+  const receipts: KnowledgeContentConfirmation[] = [];
+  const index = openKnowledgeIndex({ cacheDirectory: join(root, 'cache'),
+    sources: { read: () => [{ packId: 'project', relPath: 'trap.md', source }] },
+    anchorSources: directoryAnchorSource([{ packId: 'project', directory: sourceRoot }]),
+    evidence: { context: activeContext, read: () => ({ contents: receipts }), environment: () => environment } });
+  try {
+    receipts.push({ key: ['project', 'trap'], approvalRef: 'approval:pitfall', context: { ...context },
+      sha256: index.getConcept(['project', 'trap'])!.sha256, dependencies });
+    index.refresh();
+    expect(index.getFreshness(['project', 'trap'])?.state).toBe('unknown');
+    dependencies.push({ kind: 'source', packId: 'project', path: 'code.txt',
+      sha256: createHash('sha256').update('applicable source').digest('hex') }, { kind: 'environment', name: 'tool', sha256: environment });
+    index.refresh();
+    expect(index.getFreshness(['project', 'trap'])?.state).toBe('fresh');
+    expect(index.getConcept(['project', 'trap'])?.trust.tier).toBe('unverified');
+    environment = createHash('sha256').update('tool profile B').digest('hex'); index.refresh();
+    expect(index.getFreshness(['project', 'trap'])?.state).toBe('stale');
+    activeContext.sourceVersion = 'version-B'; index.refresh();
+    expect(index.getFreshness(['project', 'trap'])?.state).toBe('unknown');
+    expect(index.search('Applicable pitfall').hits).toEqual([]);
+  } finally { index.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('an eligible project override suppresses a shared default even when its text does not match the query', () => {
+  const root = mkdtempSync(join(tmpdir(), 'vane-shared-override-'));
+  const documents = [
+    { packId: 'shared', relPath: 'rule.md', source: '---\ntype: Rule\nx_vane: {layer: L3}\n---\nShared old guideline.' },
+    { packId: 'other', relPath: 'rule.md', source: '---\ntype: Rule\nx_vane: {layer: L3}\n---\nShared old guideline.' },
+    { packId: 'project', relPath: 'rule.md', source: '---\ntype: Rule\nx_vane: {layer: L2, overrides: "shared:rule"}\n---\nProject new policy.' },
+  ];
+  const contents: KnowledgeContentConfirmation[] = [];
+  const mounts: KnowledgeMountConfirmation[] = [];
+  const index = openKnowledgeIndex({ cacheDirectory: join(root, 'cache'), sources: { read: () => documents },
+    evidence: { context, read: () => ({ contents, mounts }) } });
+  try {
+    for (const packId of ['shared', 'other']) mounts.push({ approvalRef: `approval:${packId}`, context,
+      snapshot: index.previewMount(packId).snapshot, dependencies: [] });
+    contents.push({ key: ['project', 'rule'], approvalRef: 'approval:project', context,
+      sha256: index.getConcept(['project', 'rule'])!.sha256, dependencies: [] }); index.refresh();
+    expect(index.search('Shared old guideline').hits.map(hit => hit.document.key)).toEqual([['other', 'rule']]);
+    expect(index.search('Shared old guideline', { mode: 'inspect' }).hits.find(hit => hit.document.key![0] === 'shared'))
+      .toHaveProperty('exclusionReasons', ['overridden:project:rule']);
+    documents[2] = { ...documents[2]!, source: documents[2]!.source.replace('type: Rule', 'type: Rule\nstatus: draft') };
+    contents[0] = { ...contents[0]!, sha256: createHash('sha256').update(documents[2]!.source).digest('hex') }; index.refresh();
+    expect(index.search('Shared old guideline').hits.map(hit => hit.document.key)).toEqual([['other', 'rule'], ['shared', 'rule']]);
+  } finally { index.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('L3 changes are previewed and require a current external snapshot confirmation', () => {
+  const root = mkdtempSync(join(tmpdir(), 'vane-mount-baseline-'));
+  let source = '---\ntype: Rule\nx_vane: {layer: L3}\n---\nShared rule.';
+  const mounts: KnowledgeMountConfirmation[] = [];
+  const options = { cacheDirectory: join(root, 'cache'),
+    sources: { read: () => [{ packId: 'shared', relPath: 'rule.md', source }] },
+    evidence: { context, read: () => ({ contents: [], mounts }) } };
+  let index = openKnowledgeIndex(options);
+  try {
+    const first = index.previewMount('shared');
+    expect(first).toMatchObject({ requiresConfirmation: true, added: ['rule.md'], changed: [], removed: [] });
+    expect(index.search('Shared rule').hits).toEqual([]);
+    mounts.push({ approvalRef: 'approval:shared-v1', context, dependencies: [], snapshot: first.snapshot });
+    index.refresh();
+    expect(index.getFreshness(['shared', 'rule'])).toMatchObject({ state: 'fresh', mount: { state: 'confirmed' } });
+    expect(index.search('Shared rule').hits.map(hit => hit.document.key)).toEqual([['shared', 'rule']]);
+    source = source.replace('Shared rule.', 'Shared rule updated.');
+    const changed = index.previewMount('shared');
+    expect(changed).toMatchObject({ requiresConfirmation: true, added: [], changed: ['rule.md'], removed: [] });
+    index.refresh();
+    expect(index.getFreshness(['shared', 'rule'])?.state).toBe('stale');
+    expect(index.search('Shared rule').hits).toEqual([]);
+    mounts[0] = { ...mounts[0]!, approvalRef: 'approval:shared-v2', snapshot: changed.snapshot };
+    index.refresh();
+    expect(index.search('Shared rule').hits).toHaveLength(1);
+    index.close(); index = openKnowledgeIndex(options);
+    expect(index.previewMount('shared').requiresConfirmation).toBe(false);
+  } finally { index.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a content receipt cannot bypass changed dependencies of its L3 mount', () => {
+  const root = mkdtempSync(join(tmpdir(), 'vane-mount-dependencies-'));
+  const sourceRoot = join(root, 'source'); mkdirSync(sourceRoot);
+  writeFileSync(join(sourceRoot, 'code.txt'), 'original source');
+  const contents: KnowledgeContentConfirmation[] = [];
+  const mounts: KnowledgeMountConfirmation[] = [];
+  const index = openKnowledgeIndex({ cacheDirectory: join(root, 'cache'),
+    sources: { read: () => [{ packId: 'shared', relPath: 'rule.md', source: '---\ntype: Rule\nx_vane: {layer: L3}\n---\nMounted rule.' }] },
+    anchorSources: directoryAnchorSource([{ packId: 'project', directory: sourceRoot }]),
+    evidence: { context, read: () => ({ contents, mounts }) } });
+  try {
+    mounts.push({ context, approvalRef: 'approval:mount', snapshot: index.previewMount('shared').snapshot,
+      dependencies: [{ kind: 'source', packId: 'project', path: 'code.txt',
+        sha256: createHash('sha256').update('original source').digest('hex') }] });
+    contents.push({ context, approvalRef: 'approval:content', key: ['shared', 'rule'],
+      sha256: index.getConcept(['shared', 'rule'])!.sha256, dependencies: [] });
+    expect(index.search('Mounted rule').hits).toHaveLength(1);
+    writeFileSync(join(sourceRoot, 'code.txt'), 'changed source');
+    expect(index.search('Mounted rule').hits).toEqual([]);
+    expect(index.previewMount('shared').requiresConfirmation).toBe(true);
+    expect(index.getFreshness(['shared', 'rule'])?.notices).toContain('Declared dependency changed');
+  } finally { index.close(); rmSync(root, { recursive: true, force: true }); }
+});

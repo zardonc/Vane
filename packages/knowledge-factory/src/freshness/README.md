@@ -21,7 +21,7 @@ const graph = openGraphQueryPort({ cacheDirectory: '/external/app-data/caches' }
 try {
   index.refresh();
   const report = index.getFreshness(['project', 'architecture/overview']);
-  const hit = index.search('知识').hits[0]; // hit.freshness and full original document
+  const hit = index.search('知识', { mode: 'inspect' }).hits[0]; // hit.freshness and full original document
   const dependencies = graph.traverse(['project', 'architecture/overview']);
   const dependents = graph.traverse(['project', 'architecture/overview'], {
     direction: 'dependents', max_hops: 5,
@@ -46,18 +46,25 @@ to LF; selected lines join with LF and hash as UTF-8 **without an added final
 newline**. Invalid ranges throw. `validateAnchor` searches equal-width line ranges
 using the declared content SHA, independently of line offsets. A line shift remains
 fresh; successful relocated lines persist only in SQLite, including across reopen.
-Zero matching candidates means stale. Equal candidates prefer the cached position
-if it still matches, otherwise the lowest line; `candidates` and `notice` explicitly
-report that repeated identical content does not establish semantic identity.
+Zero matching candidates means stale. Multiple equal exact candidates mean unknown;
+no cached or lowest-line candidate is selected. `candidates` and `notice` preserve
+the ambiguity, and the last confirmed position remains available for inspection.
+Optional head/tail hints with multiple fixed-width candidates also remain unknown,
+even if only one candidate matches the exact hash. A `trimmedSha256` match yields
+stale with `format_or_indent_changed`; trimming each line retains blank lines and
+never overrides the exact LF baseline.
 Relocation uses an exhaustive fixed-width scan, not a semantic/source parser, and
 has no separate byte/time budget for very large anchored source files.
 
-`FreshnessReport` has `state`, `baseState`, `anchors` and `notices`. State is computed
+`FreshnessReport` has `state`, `baseState`, `anchors`, `notices` and optional derived
+mount state/snapshot SHA. State is computed
 from validated content, not a producer's `freshness` field. No anchor baseline,
 invalid declared anchor data or missing source gives unknown with a reason. An
-unfindable/changed anchored range gives stale. All valid, present anchors give
-fresh. An explicit active or recovery-required scope gives updating, overriding
-other derived states. Missing concept identity returns null. Optional existing
+unfindable/changed anchored range gives stale. Valid anchors establish byte freshness,
+subject to content/mount evidence, expiry and dependency checks. An explicit active
+or recovery-required scope gives updating; dependent nodes also become updating.
+Conflicts or truncated dependency walks remain unknown. Missing concept identity
+returns null. Optional existing
 `stale_after` follows ADR-0002: an expired valid deadline also makes stale, an invalid
 deadline prevents fresh, date-only means UTC midnight and timestamps need an explicit
 RFC3339 offset. Leap-second timestamps are reported unknown rather than guessed.
@@ -67,8 +74,8 @@ No `synced_hash` or additional producer field is required.
 `depends_on` and `derived_from` point from a document to its upstream dependency.
 Only source-pack, case-sensitive concept identities participate. Upstream stale
 propagates at most five hops using a cycle-safe visited set; missing/unknown upstream
-prevents verified fresh. Beyond-five-hop staleness is not asserted: reports include
-`Freshness propagation truncated at max_hops=5`. Graph traversal defaults to five
+prevents verified fresh. A truncated dependency recheck makes the affected node unknown
+and reports `Freshness propagation truncated at max_hops=5`. Graph traversal defaults to five
 hops, accepts an integer `max_hops` from 0 through 100, deduplicates cycles and
 reports truncation/missing targets. Start is hop zero. Order is breadth-first with
 binary sorted neighbors. Missing start returns an empty result with a notice.
@@ -79,6 +86,13 @@ read source files, invoke runtime agents, mutate logical SQLite rows or expose a
 database handle. Its reports are the latest committed cache evidence, not a live
 source check. The index must refresh to observe filesystem changes. All graph and
 freshness results are immutable. See `../store/README.md` for index/search budgets.
+
+Unanchored knowledge requires a caller-owned approved content or mount snapshot
+baseline. Source and environment dependencies are checked independently of selected
+anchor bytes; pitfalls require both. Approvals remain outside this disposable cache.
+Search rechecks current evidence before retrieval; `getFreshness` and the readonly
+graph report the latest cached result. Freshness never promotes producer trust into
+an execution verification.
 
 ## Explicit scoped commits
 

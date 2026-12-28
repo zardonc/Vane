@@ -162,7 +162,7 @@ test('observed content changes invalidate old declared reviews across index refr
     documents[0] = { ...documents[0]!, source: metadata + 'Changed rule.' };
     index.refresh();
     expect(index.getConcept(['project', 'rule'])?.trust).toEqual({ tier: 'unverified', currentVerifications: [] });
-    expect(index.search('Changed rule').hits[0]?.document.trust.tier).toBe('unverified');
+    expect(index.search('Changed rule', { mode: 'inspect' }).hits[0]?.document.trust.tier).toBe('unverified');
     expect(index.getConcept(['project', 'rule'])?.frontmatter.verified).toHaveProperty('by', 'human:reviewer');
     index.close(); index = openKnowledgeIndex(options);
     expect(index.getConcept(['project', 'rule'])?.trust.tier).toBe('unverified');

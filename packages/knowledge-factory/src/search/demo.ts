@@ -19,7 +19,7 @@ function corpus(root: string): string {
 }
 function recall(index: KnowledgeIndex): Readonly<Record<string, readonly (readonly [string, string] | null)[]>> {
   return Object.fromEntries(queries.map(query => {
-    const keys = index.search(query).hits.map(hit => hit.document.key);
+    const keys = index.search(query, { mode: 'inspect' }).hits.map(hit => hit.document.key);
     assert.deepEqual(keys, [['demo', 'sample']], `Unexpected recall for ${query}`);
     return [query, keys];
   }));

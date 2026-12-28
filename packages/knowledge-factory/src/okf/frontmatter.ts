@@ -18,6 +18,8 @@ export function parseFrontmatter(source: string): {
 }
 export function decodeSource(source: string | Uint8Array): string {
   if (typeof source !== 'string') return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(source);
-  if (Buffer.from(source, 'utf8').toString('utf8') !== source) throw new Error('Source must be valid UTF-8');
+  // In Unicode mode a valid surrogate pair is one code point outside this
+  // range; only unpaired surrogates match. Avoid encoding/copying every string.
+  if (/[\uD800-\uDFFF]/u.test(source)) throw new Error('Source must be valid UTF-8');
   return source;
 }

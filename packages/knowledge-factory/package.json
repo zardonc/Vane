@@ -14,6 +14,7 @@
     "test": "vitest run --root ../.. packages/knowledge-factory/tests",
     "demo:okf": "tsx src/okf/demo.ts",
     "demo:search": "tsx src/search/demo.ts",
+    "benchmark:c6": "tsx src/search/benchmark.ts",
     "demo:freshness": "tsx src/freshness/demo.ts"
   },
   "dependencies": {

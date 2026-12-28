@@ -15,7 +15,7 @@ const index = openKnowledgeIndex({
   sources: { ...sources, roots: ['/existing/project'] },
 });
 try {
-  const result = index.search('知识');
+  const result = index.search('知识', { mode: 'inspect' }); // explicit source inspection
   const document = index.getConcept(['project-pack', 'architecture/overview']);
   const update = index.refresh();
   // result.hits contains complete parsed documents plus match: 'literal' | 'fts'.
@@ -35,7 +35,7 @@ source read. Caller-supplied ports may return actual source bytes or text direct
 `roots` lists all on-disk source/project roots to protect; callers supplying an
 in-memory-only port need no roots. A custom disk port must declare its roots.
 
-The directory adapter reads `.md` files recursively, skips symlink entries and dot
+The directory adapter reads `.md` files recursively, rejects unknown links and hard-linked Markdown aliases, excludes dot
 directories, and throws on inspection/read errors. It declares the mounted pack
 roots automatically. If a pack lives inside a larger project, include that project
 root as in the example. Cache directory and database-file physical paths are
@@ -45,7 +45,7 @@ frontmatter. Original source, unknown fields and original source SHA are retaine
 
 `openKnowledgeIndex` creates/opens `<cacheDirectory>/knowledge-index.db` and reads
 the current snapshot. `opening.rebuildReason` is `new`, `icu`, `tokenizer`, `schema`,
-or `null`. `schema_meta` stores `schema_version=2`, `icu_version=process.versions.icu`
+or `null`. `schema_meta` stores `schema_version=8`, `icu_version=process.versions.icu`
 and `tokenizer_version=zh-CN-word-unicode61-v1`. An ICU/tokenizer mismatch clears
 all derived rows and indexes the supplied **current** source snapshot in one
 transaction. Parsing/indexing failure rolls back rows and metadata; opening throws
@@ -60,7 +60,8 @@ source deletion; its `target_id` is a normalized concept ID in the source pack a
 has **no target foreign key**, so unresolved references survive. Only normalized
 concept relations are stored as edges; other original targets remain in source.
 P1-04 adds `node_freshness`, `write_batches` and `write_scopes` to the five original
-tables, with `schema_version=2`. Readonly graph, derived freshness, scoped explicit
+tables. P1R-02 adds derived `project_facts` and expanded freshness configuration,
+with `schema_version=8`. Readonly graph, derived freshness, scoped explicit
 writer APIs and their limits are documented in `../freshness/README.md`.
 Connections use WAL, NORMAL,
 busy timeout 5000 ms and foreign keys ON. The caller owns connection lifetime and
@@ -86,13 +87,71 @@ Budgets are explicit and bounded: `search(text, { limit, literalScanLimit })`
 defaults to 20 results and 1000 literal candidate rows; maxima are 100 and 10000.
 Invalid budgets throw `RangeError`. Queries allow up to 512 UTF-16 units and 32
 segmented words, and reject NUL; empty/whitespace queries return no hits. FTS returns
-at most `limit` candidates. Literal scanning uses binary `(pack_id, concept_id)`
+at most `literalScanLimit + 1` candidates; the extra candidate detects `ftsScanTruncated` and is excluded from matching. Literal scanning uses binary `(pack_id, concept_id)`
 order and reads at most `literalScanLimit + 1` rows. The extra row detects
 `literalScanTruncated`; it does not participate in matching. Recall outside these
 candidate bounds is not guaranteed. Row budgets are not byte or wall-clock limits.
 Merged candidates deduplicate by node ID, sort literal hits first, then FTS rank,
 then binary pack/key order. Results and returned documents are immutable.
 
+## P1R-02: safe retrieval and declared facts
+
+Default `search(text)` returns only `stable + fresh` L2 and confirmed L3 concepts. Risky matches are
+filtered before the final result limit, and every hit has `exclusionReasons`.
+`search(text, { mode: 'inspect' })` explicitly exposes excluded matches with lifecycle,
+layer, freshness and extension-conflict reasons. It does not authorize task injection.
+Pitfalls additionally require matching `scope.paths` globs, `scope.tools`, or an
+applicable error in the query/`scope.error`. Inspection reports
+`scope:pitfall-unmatched`. `superseded_by` retires a card from default retrieval
+and inspection keeps the original reference in `superseded-by:<reference>`.
+`literalScanLimit` bounds both FTS and literal candidate scans; their separate
+truncation flags report incomplete candidate coverage. No retrieval timing/recall
+metrics are inferred from correctness tests.
+
+Every search re-reads the authoritative knowledge snapshot and rechecks anchors,
+expiry and caller-owned evidence. This reads/hashes unchanged files too; it has no
+constant-time latency guarantee. Source failures throw for default retrieval.
+Explicit inspection may retain cached matches after a failed recheck, labelled
+`source:unavailable`, `freshness:unknown` and a cached-evidence notice.
+
+Supply `evidence: KnowledgeEvidencePort` with the actual workspace/source-version/
+environment context and read-only approved content/mount records. Unanchored rules
+need a confirmed content SHA or current mount snapshot, with declared dependencies
+rechecked against actual source bytes or safe environment digests. Missing, invalid
+or ambiguous evidence stays unknown. Pitfalls need source and environment evidence.
+These confirmations do not create execution verification or confer write permission.
+
+`previewMount(packId)` returns the physical path/hash manifest, snapshot SHA, added/
+changed/removed paths, dependency notices and `requiresConfirmation`. It reads current
+sources but neither approves nor refreshes the index. The caller keeps approvals
+outside the cache and supplies a confirmation for that snapshot and actual context.
+Changed snapshots or dependencies are excluded until confirmed and valid. Same-named
+concepts remain pack-isolated. Eligible project L2 `overrides: shared:concept` suppresses
+that shared default even if the replacement does not match the current query text;
+inspection exposes `overridden:project:concept`.
+
+Supply `projectFacts: directoryProjectFacts(projectId, projectDirectory)` to parse
+known top-level package scripts, package-manager and configuration declarations into
+the rebuildable `project_facts` table. `lookup_facts(query?, { mode, kind, limit })`
+returns `facts` with source/dependency hashes, dependency digest, project ID, the
+`declared` level, current state and exclusion reasons. The default limit is 20
+(maximum 100). Lookup re-reads known declarations and rejects changed, missing or
+added dependency files by default; inspection preserves the old declaration and
+reasons. `refresh()` accepts the new declaration snapshot. No script execution,
+guessed test filters, Run observations or approval records enter this table.
+
+`declared_trust` remains a derived producer-review/source-hash observation.
+Observed source changes retire old events across refresh/reopen. It contains no
+execution facts or approval records. See `../../tests/P1R-02-evidence.md` for the
+checkpoint scope and remaining work.
+
+`pnpm --filter @vane/knowledge-factory benchmark:c6` builds 5,000 actual bilingual
+Markdown files totaling about 103 MB. Neutral ASCII padding is explicitly synthetic.
+It measures 24 positive queries (12 queries, two rounds), Recall@20, nearest-rank
+p95 and negative punctuation queries with a declared 10,000-row candidate budget.
+Every search still reads/hashes the complete corpus. It separately measures 12
+declared-fact lookups and 12 actual project discoveries; its counters describe
+public boundary calls and declaration reads, not inferred physical I/O savings.
 ## Reproduction and user validation
 
 Run from the repository root:
@@ -105,6 +164,12 @@ pnpm run lint
 pnpm run build
 pnpm test
 ```
+
+The repository `pnpm test` runs correctness files in parallel, then runs the existing
+freshness test file alone in a later Vitest group. T07 retains the 5,000 real-file
+fixture, full metadata/read/hash/anchor path and 1,000 ms assertion; other test
+fixtures do not compete with its timed incremental refresh. This is a dedicated
+performance measurement, not a claim about throughput under concurrent workload.
 
 The demo accepts no project path and creates/deletes only its own temporary corpus
 and external cache. Check `ok: true`, `temporaryDataOnly: true`,

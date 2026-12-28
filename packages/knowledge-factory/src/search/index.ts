@@ -11,15 +11,25 @@ export function tokenize(text: string): readonly string[] {
 export interface SearchBudget {
   readonly limit?: number;
   readonly literalScanLimit?: number;
+  /** Inspection exposes excluded knowledge with reasons; default retrieval admits current L2/confirmed L3. */
+  readonly mode?: 'default' | 'inspect';
+  readonly scope?: KnowledgeSearchScope;
+}
+export interface KnowledgeSearchScope {
+  readonly paths?: readonly string[];
+  readonly tools?: readonly string[];
+  readonly error?: string;
 }
 export interface KnowledgeSearchHit {
   readonly document: OkfDocument;
   readonly match: 'literal' | 'fts';
   readonly freshness: FreshnessReport;
+  readonly exclusionReasons: readonly string[];
 }
 export interface KnowledgeSearchResult {
   readonly hits: readonly KnowledgeSearchHit[];
   readonly literalScanTruncated: boolean;
+  readonly ftsScanTruncated: boolean;
 }
 interface SearchRow {
   id: number; pack_id: string; concept_id: string; rel_path: string; source: string; rank: number;
@@ -45,8 +55,8 @@ function order(a: SearchRow, b: SearchRow): number {
 function literal(row: SearchRow, query: string): boolean {
   return `${row.concept_id}\n${row.source}`.toLowerCase().includes(query.toLowerCase());
 }
-function mergeHits(fts: SearchRow[], scanned: SearchRow[], options: { query: string; limit: number }): readonly Omit<KnowledgeSearchHit, 'freshness'>[] {
-  const { query, limit } = options;
+function mergeHits(fts: SearchRow[], scanned: SearchRow[], options: { query: string }): readonly Omit<KnowledgeSearchHit, 'freshness' | 'exclusionReasons'>[] {
+  const { query } = options;
   const candidates = new Map<number, SearchRow>();
   for (const row of fts) candidates.set(row.id, row);
   for (const row of scanned) {
@@ -56,23 +66,74 @@ function mergeHits(fts: SearchRow[], scanned: SearchRow[], options: { query: str
   const exactRequired = /[^\p{L}\p{N}\s]/u.test(query);
   return Object.freeze([...candidates.values()].filter(row => !exactRequired || literal(row, query))
     .sort((a, b) => Number(literal(b, query)) - Number(literal(a, query)) || a.rank - b.rank || order(a, b))
-    .slice(0, limit).map(row => Object.freeze({
+    .map(row => Object.freeze({
       document: parseOkfDocument({ packId: row.pack_id, relPath: row.rel_path, source: row.source }),
       match: literal(row, query) ? 'literal' as const : 'fts' as const,
     })));
 }
+function pitfallScopeMatches(appliesTo: readonly string[], query: string, scope?: KnowledgeSearchScope): boolean {
+  return appliesTo.some(pattern => {
+    if (pattern.length > 512) return false;
+    const expression = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replaceAll('**', '\0')
+      .replaceAll('*', '[^/]*').replaceAll('?', '[^/]').replaceAll('\0', '.*');
+    const pathMatch = scope?.paths?.some(path => path.length <= 512 && new RegExp(`^${expression}$`).test(path.replaceAll('\\', '/')));
+    const toolMatch = scope?.tools?.includes(pattern);
+    const errorMatch = !/[?*]/.test(pattern) && `${query}\n${scope?.error ?? ''}`.toLowerCase().includes(pattern.toLowerCase());
+    return !!pathMatch || !!toolMatch || errorMatch;
+  });
+}
+function exclusionReasons(document: OkfDocument, freshness: FreshnessReport, query: string, scope?: KnowledgeSearchScope): readonly string[] {
+  const reasons: string[] = [];
+  if (document.status !== 'stable') reasons.push(`lifecycle:${document.status}`);
+  if (document.supersededBy) reasons.push(`superseded-by:${String(document.frontmatter.superseded_by)}`);
+  if (document.type?.toLowerCase() === 'pitfall' && !pitfallScopeMatches(document.console.appliesTo, query, scope)) reasons.push('scope:pitfall-unmatched');
+  if (document.console.layer === 'L3' && freshness.mount?.state !== 'confirmed') reasons.push('mount:L3-unconfirmed');
+  else if (document.console.layer !== 'L2' && document.console.layer !== 'L3') reasons.push(`layer:${typeof document.console.layer === 'string' ? document.console.layer : 'unknown'}`);
+  if (freshness.state !== 'fresh') reasons.push(`freshness:${freshness.state}`);
+  if (document.console.conflicted) reasons.push('extension-conflict');
+  return Object.freeze(reasons);
+}
+function sharedOverrides(db: Database.Database, query: string, scope?: KnowledgeSearchScope): ReadonlyMap<string, string> {
+  const rows = db.prepare(`SELECT n.pack_id, n.concept_id, f.config_json, f.report_json FROM nodes n
+    JOIN node_freshness f ON f.node_id=n.id WHERE f.state='fresh' ORDER BY n.pack_id COLLATE BINARY, n.concept_id COLLATE BINARY`)
+    .all() as { pack_id: string; concept_id: string; config_json: string; report_json: string }[];
+  const documents = rows.map(row => ({ ...row, config: JSON.parse(row.config_json) as {
+    layer: string | null; status: string | null; overrides: string | null; superseded: boolean; pitfall: boolean; appliesTo: string[] } }));
+  const shared = new Map<string, string[]>();
+  for (const row of documents) {
+    if (row.config.layer !== 'L3' || row.config.status !== 'stable' || row.config.superseded
+      || (JSON.parse(row.report_json) as FreshnessReport).mount?.state !== 'confirmed') continue;
+    const reference = `${row.pack_id}:${row.concept_id}`;
+    const keys = shared.get(reference) ?? []; keys.push(JSON.stringify([row.pack_id, row.concept_id])); shared.set(reference, keys);
+  }
+  const result = new Map<string, string>();
+  for (const row of documents) {
+    if (row.config.layer !== 'L2' || row.config.status !== 'stable' || row.config.superseded || !row.config.overrides
+      || row.config.pitfall && !pitfallScopeMatches(row.config.appliesTo, query, scope)) continue;
+    const targets = shared.get(row.config.overrides);
+    if (targets?.length === 1 && !result.has(targets[0]!)) result.set(targets[0]!, `overridden:${row.pack_id}:${row.concept_id}`);
+  }
+  return result;
+}
 export function searchKnowledge(db: Database.Database, text: string, budget: SearchBudget = {}): KnowledgeSearchResult {
+  if (budget.mode && budget.mode !== 'default' && budget.mode !== 'inspect') throw new Error('Unknown search mode');
   const limit = bounded(budget.limit, 20, 100);
   const scanLimit = bounded(budget.literalScanLimit, 1000, 10_000);
   if (text.length > 512 || text.includes('\0')) throw new RangeError('Search query exceeds 512 UTF-16 units or contains NUL');
   const query = text.trim();
-  if (!query) return Object.freeze({ hits: Object.freeze([]), literalScanTruncated: false });
-  const fts = ftsRows(db, query, limit);
+  if (!query) return Object.freeze({ hits: Object.freeze([]), literalScanTruncated: false, ftsScanTruncated: false });
+  const fts = ftsRows(db, query, scanLimit + 1);
   const scanned = db.prepare('SELECT * FROM nodes ORDER BY pack_id COLLATE BINARY, concept_id COLLATE BINARY LIMIT ?')
     .all(scanLimit + 1) as SearchRow[];
-  const hits = mergeHits(fts, scanned.slice(0, scanLimit), { query, limit }).map(hit => Object.freeze({ ...hit,
-    document: withIndexedTrust(db, hit.document),
-    freshness: readFreshness(db, hit.document.key!)! }));
-  return Object.freeze({ hits: Object.freeze(hits),
-    literalScanTruncated: scanned.length > scanLimit });
+  const overridden = sharedOverrides(db, query, budget.scope);
+  const candidates = mergeHits(fts.slice(0, scanLimit), scanned.slice(0, scanLimit), { query }).map(hit => {
+    const document = withIndexedTrust(db, hit.document);
+    const freshness = readFreshness(db, document.key!)!;
+    const override = overridden.get(JSON.stringify(document.key));
+    return Object.freeze({ ...hit, document, freshness,
+      exclusionReasons: Object.freeze([...exclusionReasons(document, freshness, query, budget.scope), ...(override ? [override] : [])]) });
+  });
+  const hits = candidates.filter(hit => budget.mode === 'inspect' || !hit.exclusionReasons.length).slice(0, limit);
+  return Object.freeze({ hits: Object.freeze(hits), literalScanTruncated: scanned.length > scanLimit,
+    ftsScanTruncated: fts.length > scanLimit });
 }

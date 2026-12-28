@@ -28,6 +28,11 @@ export function initializeSchema(db: Database.Database): void {
       PRIMARY KEY(pack_id, concept_id)
     );
     CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS project_facts (
+      project_id TEXT NOT NULL COLLATE BINARY, id TEXT NOT NULL COLLATE BINARY,
+      level TEXT NOT NULL CHECK(level = 'declared'), fact_json TEXT NOT NULL,
+      PRIMARY KEY(project_id, id)
+    );
     CREATE TABLE IF NOT EXISTS node_freshness (
       node_id INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
       config_json TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'unknown', report_json TEXT

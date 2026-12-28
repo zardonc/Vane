@@ -1,14 +1,17 @@
 import Database from 'better-sqlite3';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { createHash } from 'node:crypto';
+import { hash } from 'node:crypto';
 import { parseOkfDocument, type OkfDocument, type OkfDocumentInput } from '../okf/index.js';
 import { decodeSource } from '../okf/frontmatter.js';
 import { normalizeDocumentPath, normalizeConceptId } from '../okf/paths.js';
+import { freezeValue } from '../okf/values.js';
 import { registerIndexedTrust, withIndexedTrust } from './trust.js';
 import { initializeSchema } from './schema.js';
 import { assertExternalCache } from './sources.js';
-import { registerFreshness, refreshFreshness, readFreshness, type AnchorSourcePort, type FreshnessReport } from '../freshness/index.js';
+import { previewMount, type KnowledgeMountPreview } from './mounts.js';
+import { lookupFacts, refreshProjectFacts, type ProjectFactsPort, type FactLookupBudget, type FactLookupResult } from './facts.js';
+import { registerFreshness, refreshFreshness, readFreshness, type AnchorSourcePort, type FreshnessReport, type KnowledgeEvidencePort } from '../freshness/index.js';
 import { writeBatchApi, type WriteBatchPort } from '../freshness/batches.js';
 import type { KnowledgeWritePort } from '../freshness/writer.js';
 import { searchKnowledge, tokenize, KNOWLEDGE_TOKENIZER_VERSION, type SearchBudget, type KnowledgeSearchResult } from '../search/index.js';
@@ -33,6 +36,8 @@ export interface KnowledgeIndex extends WriteBatchPort {
   readonly getConcept: (key: readonly [string, string]) => OkfDocument | null;
   readonly getFreshness: (key: readonly [string, string]) => FreshnessReport | null;
   readonly search: (query: string, budget?: SearchBudget) => KnowledgeSearchResult;
+  readonly previewMount: (packId: string) => KnowledgeMountPreview;
+  readonly lookup_facts: (query?: string, budget?: FactLookupBudget) => FactLookupResult;
   readonly close: () => void;
 }
 interface StoredDocument { pack_id: string; rel_path: string; source: string }
@@ -62,11 +67,11 @@ function updateSnapshot(db: Database.Database, inputs: readonly OkfDocumentInput
   // Hash the complete authoritative source snapshot, but parse YAML only for actual changes.
   const documents = inputs.map(input => {
     const source = decodeSource(input.source), relPath = normalizeDocumentPath(input.relPath);
-    return { packId: input.packId, relPath, source, sha256: createHash('sha256').update(source, 'utf8').digest('hex') };
+    return { packId: input.packId, relPath, source, sha256: hash('sha256', source, 'hex'),
+      key: JSON.stringify([input.packId, relPath.normalize('NFC')]), physicalKey: JSON.stringify([input.packId, relPath]) };
   });
   const keys = new Set<string>();
-  for (const { packId, relPath } of documents) {
-    const key = JSON.stringify([packId, relPath.normalize('NFC')]);
+  for (const { key } of documents) {
     if (keys.has(key)) throw new Error(`Duplicate source identity: ${key}`);
     keys.add(key);
   }
@@ -86,10 +91,10 @@ function updateSnapshot(db: Database.Database, inputs: readonly OkfDocumentInput
     const byLogicalPath = new Map(existing.map(row => [JSON.stringify([row.pack_id, row.rel_path.normalize('NFC')]), row]));
     const saveHash = db.prepare('INSERT INTO file_hashes VALUES (?, ?, ?)');
     for (const input of documents) {
-      const { packId, relPath, sha256 } = input;
-      if (hashes.get(JSON.stringify([packId, relPath])) === sha256) { unchanged++; continue; }
+      const { packId, sha256 } = input;
+      if (hashes.get(input.physicalKey) === sha256) { unchanged++; continue; }
       const document = parseOkfDocument(input);
-      const previous = byLogicalPath.get(JSON.stringify([packId, relPath.normalize('NFC')]));
+      const previous = byLogicalPath.get(input.key);
       if (previous && previous.rel_path !== document.relPath) removeDocument(db, packId, previous.rel_path);
       removeDocument(db, packId, document.relPath);
       insertDocument(db, packId, document);
@@ -109,12 +114,12 @@ function reconcile(db: Database.Database, inputs: readonly OkfDocumentInput[]): 
     .map(row => [row.key, row.value]));
   const icu = process.versions.icu;
   if (!icu) throw new Error('An ICU-enabled Node runtime is required');
-  const rebuildReason = !meta.schema_version ? 'new' : meta.schema_version !== '4' ? 'schema'
+  const rebuildReason = !meta.schema_version ? 'new' : meta.schema_version !== '8' ? 'schema'
     : meta.icu_version !== icu ? 'icu' : meta.tokenizer_version !== KNOWLEDGE_TOKENIZER_VERSION ? 'tokenizer' : null;
   return db.transaction(() => {
     const update = updateSnapshot(db, inputs, rebuildReason !== null);
     const insert = db.prepare('INSERT OR REPLACE INTO schema_meta VALUES (?, ?)');
-    insert.run('schema_version', '4');
+    insert.run('schema_version', '8');
     insert.run('icu_version', icu);
     insert.run('tokenizer_version', KNOWLEDGE_TOKENIZER_VERSION);
     return Object.freeze({ ...update, rebuildReason });
@@ -125,8 +130,10 @@ export function openKnowledgeIndex(options: {
   readonly sources: KnowledgeSourcePort;
   readonly anchorSources?: AnchorSourcePort;
   readonly writer?: KnowledgeWritePort;
+  readonly evidence?: KnowledgeEvidencePort;
+  readonly projectFacts?: ProjectFactsPort;
 }): KnowledgeIndex {
-  const roots = [...options.sources.roots ?? [], ...options.anchorSources?.roots ?? [], ...options.writer?.roots ?? []];
+  const roots = [...options.sources.roots ?? [], ...options.anchorSources?.roots ?? [], ...options.writer?.roots ?? [], ...options.projectFacts?.roots ?? []];
   assertExternalCache(options.cacheDirectory, roots);
   assertExternalCache(join(options.cacheDirectory, 'knowledge-index.db'), roots);
   const inputs = options.sources.read();
@@ -135,7 +142,8 @@ export function openKnowledgeIndex(options: {
   try {
     initializeSchema(db);
     const opening = db.transaction(() => {
-      const opening = reconcile(db, inputs); refreshFreshness(db, options.anchorSources); return opening;
+      const opening = reconcile(db, inputs); refreshFreshness(db, options.anchorSources, options.evidence);
+      refreshProjectFacts(db, options.projectFacts); return opening;
     })();
     return Object.freeze({
       ...writeBatchApi(db, options.cacheDirectory, options.writer, (inputs, removed = []) => {
@@ -145,15 +153,29 @@ export function openKnowledgeIndex(options: {
           removeDocument(db, input.packId, document.relPath); insertDocument(db, input.packId, document);
           db.prepare('INSERT INTO file_hashes VALUES (?, ?, ?)').run(input.packId, document.relPath, document.sha256);
         }
-      }, () => refreshFreshness(db, options.anchorSources)),
+      }, () => refreshFreshness(db, options.anchorSources, options.evidence)),
       opening,
       refresh: () => { const inputs = options.sources.read(); return db.transaction(() => {
-        const result = updateSnapshot(db, inputs); refreshFreshness(db, options.anchorSources); return result;
+        const result = updateSnapshot(db, inputs); refreshFreshness(db, options.anchorSources, options.evidence);
+        refreshProjectFacts(db, options.projectFacts); return result;
       })(); },
       getFreshness: (key: readonly [string, string]) => readFreshness(db, [key[0], normalizeConceptId(key[1])]),
       getConcept: (key: readonly [string, string]) => decode(db, db.prepare('SELECT * FROM nodes WHERE pack_id = ? AND concept_id = ?')
         .get(key[0], normalizeConceptId(key[1])) as StoredDocument | undefined),
-      search: (query: string, budget?: SearchBudget) => searchKnowledge(db, query, budget),
+      search: (query: string, budget?: SearchBudget) => {
+        let unavailable = false;
+        try {
+          const inputs = options.sources.read();
+          db.transaction(() => { updateSnapshot(db, inputs); refreshFreshness(db, options.anchorSources, options.evidence); })();
+        } catch (error) { if (budget?.mode !== 'inspect') throw error; unavailable = true; }
+        const result = searchKnowledge(db, query, budget);
+        return unavailable ? freezeValue({ ...result, hits: result.hits.map(hit => ({ ...hit,
+          freshness: { ...hit.freshness, state: 'unknown' as const, notices: [...hit.freshness.notices, 'Current source recheck failed; cached evidence only'] },
+          exclusionReasons: [...hit.exclusionReasons.filter(reason => !reason.startsWith('freshness:')), 'source:unavailable', 'freshness:unknown'],
+        })) }) : result;
+      },
+      previewMount: (packId: string) => previewMount(options.sources.read(), packId, options.evidence, options.anchorSources),
+      lookup_facts: (query?: string, budget?: FactLookupBudget) => lookupFacts(db, options.projectFacts, query, budget),
       close: () => { db.close(); },
     });
   } catch (error) { db.close(); throw error; }

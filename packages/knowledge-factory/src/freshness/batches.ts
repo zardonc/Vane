@@ -77,7 +77,7 @@ export function writeBatchApi(db: Database.Database, cacheDirectory: string, wri
         db.prepare('INSERT INTO write_batches(id, pack_id, paths_json, status) VALUES (?, ?, ?, ?)').run(batch.id, batch.packId, JSON.stringify(paths), 'active');
         const insert = db.prepare('INSERT INTO write_scopes VALUES (?, ?, ?, ?)');
         for (let i = 0; i < paths.length; i++) insert.run(batch.id, batch.packId, paths[i], keys[i]);
-        applyUpdating(db); return batch;
+        reconcile(); return batch;
       }).immediate();
     },
     commitWriteBatch: (batch: WriteBatch, supplied: readonly WriteBatchDocument[]): WriteBatchResult => {

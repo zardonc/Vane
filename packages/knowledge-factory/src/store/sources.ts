@@ -1,25 +1,27 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import type { OkfDocumentInput } from '../okf/index.js';
 import type { KnowledgeSourcePort } from './index.js';
+import { decodeSource } from '../okf/frontmatter.js';
 
 export interface KnowledgePackDirectory {
   readonly packId: string;
   readonly directory: string;
 }
-function readDirectory(pack: KnowledgePackDirectory, directory: string): OkfDocumentInput[] {
+interface SourceFile { readonly packId: string; readonly relPath: string; readonly path: string }
+function readDirectory(pack: KnowledgePackDirectory, directory: string, files: SourceFile[], prefix = ''): void {
   const root = lstatSync(directory);
   if (root.isSymbolicLink() || !root.isDirectory()) throw new Error('Knowledge directory is an unknown link or is no longer a directory');
-  return readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
-    .filter(entry => !entry.name.startsWith('.')).flatMap(entry => {
+  for (const entry of readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+      if (entry.name.startsWith('.')) continue;
       const path = join(directory, entry.name);
       const current = lstatSync(path);
       if (current.isSymbolicLink()) throw new Error(`Knowledge importer refuses unknown links: ${path}`);
-      if (current.isDirectory()) return readDirectory(pack, path);
-      if (!current.isFile() || !entry.name.endsWith('.md')) return [];
+      const relPath = `${prefix}${entry.name}`.split('\\').join('/');
+      if (current.isDirectory()) { readDirectory(pack, path, files, `${relPath}/`); continue; }
+      if (!current.isFile() || !entry.name.endsWith('.md')) continue;
       if (current.nlink > 1) throw new Error(`Knowledge importer refuses hard-linked aliases: ${path}`);
-      return [{ packId: pack.packId, relPath: relative(pack.directory, path).split('\\').join('/'), source: readFileSync(path) }];
-    });
+      files.push({ packId: pack.packId, relPath, path });
+  }
 }
 /** Read-only mounted-pack snapshot. Unknown links reject the snapshot; dot paths are excluded. */
 export function directoryKnowledgeSource(packs: readonly KnowledgePackDirectory[]): KnowledgeSourcePort {
@@ -32,7 +34,18 @@ export function directoryKnowledgeSource(packs: readonly KnowledgePackDirectory[
   }
   const mounted = packs.map(pack => Object.freeze({ packId: pack.packId, directory: realpathSync(pack.directory) }));
   return Object.freeze({ roots: Object.freeze(mounted.map(pack => pack.directory)),
-    read: () => mounted.flatMap(pack => readDirectory(pack, pack.directory)) });
+    read: () => {
+      const files: SourceFile[] = [];
+      // Complete metadata discovery before the byte-read pass. All entries are
+      // still inspected on every snapshot; no mtime or size cache is consulted.
+      for (const pack of mounted) readDirectory(pack, pack.directory, files);
+      return files.map(({ packId, relPath, path }) => {
+        // A replacement character may be malformed UTF-8 or legitimate text.
+        const text = readFileSync(path, 'utf8');
+        const source = text.includes('\uFFFD') ? decodeSource(readFileSync(path)) : text;
+        return { packId, relPath, source };
+      });
+    } });
 }
 function physicalPath(path: string): string {
   let parent = resolve(path);

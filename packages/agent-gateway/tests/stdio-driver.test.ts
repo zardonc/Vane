@@ -32,3 +32,19 @@ test('successful transport close removes every captured owned process', async ()
   expect(owned.filter(alive)).toEqual([]);
   reader.releaseLock();
 });
+
+test('concurrent close callers wait until the captured provider and grandchild tree is gone', async () => {
+  for (let sample = 0; sample < 3; sample++) {
+    const script = 'require("node:child_process").spawn(process.execPath,["-e","setInterval(() => {},1000)"],{stdio:"ignore"});'
+      + 'setTimeout(() => process.stdout.write(JSON.stringify({method:"ready",params:{}})+"\\n"),50);setInterval(() => {},1000)';
+    const transport = new StdioTransport({ command: process.execPath, args: ['-e', script] }, process.cwd());
+    const reader = transport.stream.readable.getReader();
+    try {
+      expect((await reader.read()).value).toMatchObject({ method: 'ready' });
+      const owned = await ownedTree(transport.processId!);
+      if (process.platform === 'win32') expect(owned.length).toBeGreaterThanOrEqual(3);
+      await Promise.all([transport.close(), transport.close()]);
+      expect(owned.filter(alive)).toEqual([]);
+    } finally { await transport.close(); reader.releaseLock(); }
+  }
+});

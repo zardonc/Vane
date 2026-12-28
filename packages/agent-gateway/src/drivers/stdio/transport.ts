@@ -98,17 +98,32 @@ export class StdioTransport {
   }
   private async stop(): Promise<void> {
     let timer: NodeJS.Timeout | undefined;
-    const deadline = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('cleanup_timeout')), 5000); });
+    let phase = 'inspect';
+    let killExitCode: number | null = null;
+    const deadline = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('cleanup_timeout', {
+      cause: { phase, killExitCode, exitCode: this.child.exitCode, signalCode: this.child.signalCode },
+    })), 5000); });
     try {
       if (this.processId && this.child.exitCode === null && this.child.signalCode === null) {
         if (process.platform === 'win32') {
           let inspected = true;
           const owned = await this.windowsTree(this.processId).catch(() => { inspected = false; return [this.processId!]; });
+          phase = 'terminate';
           const killer = spawn('taskkill.exe', ['/pid', String(this.processId), '/t', '/f'], { windowsHide: true, stdio: 'ignore' });
-          await Promise.race([new Promise<void>((resolve, reject) => { killer.once('error', () => reject(new Error('cleanup_failed'))); killer.once('close', () => resolve()); }), deadline]);
+          await Promise.race([new Promise<void>((resolve, reject) => { killer.once('error', () => reject(new Error('cleanup_failed'))); killer.once('close', (code) => { killExitCode = code; resolve(); }); }), deadline]);
           // taskkill may report failure for descendants that exited concurrently.
-          // Accept cleanup only when every captured owned process is actually gone.
-          if (owned.some((pid) => { try { process.kill(pid, 0); return true; } catch { return false; } })) throw new Error('cleanup_failed');
+          // Its completion is not our child-process close event. Wait for that
+          // event and any pending descendant exits within the original deadline.
+          phase = 'wait-close';
+          await Promise.race([this.completion, deadline]);
+          phase = 'verify-owned';
+          while (owned.some((pid) => {
+            try { process.kill(pid, 0); return true; }
+            catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+              throw new Error('cleanup_inspection_failed', { cause: error });
+            }
+          })) await Promise.race([new Promise<void>((resolve) => setTimeout(resolve, 10)), deadline]);
           if (!inspected) throw new Error('cleanup_inspection_failed');
         } else {
           try { process.kill(-this.processId, 'SIGKILL'); } catch { this.child.kill('SIGKILL'); }

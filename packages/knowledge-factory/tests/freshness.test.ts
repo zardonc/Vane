@@ -28,7 +28,7 @@ test('content anchors relocate inclusive cached lines and keep authoritative Mar
     writeFileSync(join(f.source, 'code.txt'), 'inserted\nbefore\nhello\nafter\n');
     index.refresh();
     expect(index.getFreshness(['p', 'note'])).toMatchObject({ state: 'fresh', anchors: [{ state: 'fresh', lines: [3, 3], relocated: true }] });
-    expect(index.search('anchor').hits[0]?.freshness.state).toBe('fresh');
+    expect(index.search('anchor', { mode: 'inspect' }).hits[0]?.freshness.state).toBe('fresh');
     expect(readFileSync(join(f.pack, 'note.md'), 'utf8')).toBe(f.note);
     index.close(); index = openKnowledgeIndex(f.options);
     expect(index.getFreshness(['p', 'note'])?.anchors[0]?.lines).toEqual([3, 3]);
@@ -78,7 +78,7 @@ test('explicit scoped batch marks updating and commits only caller documents wit
     const content = '---\ntype: note\ncustom: caller\n---\ncommitted';
     expect(index.commitWriteBatch(batch, [{ path: 'note.md', content, base_sha256: index.getConcept(['p', 'note'])!.sha256 }])).toMatchObject({ status: 'committed', written: ['note.md'] });
     expect(readFileSync(join(f.pack, 'note.md'), 'utf8')).toBe(content);
-    expect(index.search('committed').hits[0]?.freshness.state).toBe('unknown');
+    expect(index.search('committed', { mode: 'inspect' }).hits[0]?.freshness.state).toBe('unknown');
     expect(readFileSync(join(f.pack, 'untouched.md'), 'utf8')).toBe(untouched);
     expect(index.getConcept(['p', 'untouched'])?.source).toBe(untouched);
   } finally { index?.close(); rmSync(f.root, { recursive: true, force: true }); }
@@ -109,7 +109,7 @@ test('a real filesystem commit failure restores every attempted original and lea
     expect(readFileSync(join(f.pack, 'second.md'), 'utf8')).toBe(original2);
     expect(index.getConcept(['p', 'note'])?.source).toBe(f.note);
     expect(index.getConcept(['p', 'second'])?.source).toBe(original2);
-    expect(index.search('replacement').hits).toEqual([]);
+    expect(index.search('replacement', { mode: 'inspect' }).hits).toEqual([]);
     expect(index.getFreshness(['p', 'note'])?.state).toBe('fresh');
   } finally { index?.close(); rmSync(f.root, { recursive: true, force: true }); }
 });
@@ -131,12 +131,12 @@ test('T07 real 5000 bilingual documents full incremental source path completes w
     process.stdout.write(`T07_INCREMENTAL_MS=${elapsed.toFixed(3)} DOCUMENTS=5000 DELTA=1_AND_ANCHOR_RELOCATION\n`);
     expect(update).toEqual({ updated: 1, unchanged: 4999, deleted: 0 });
     expect(index.getFreshness(['p', 'note'])).toMatchObject({ state: 'fresh', anchors: [{ lines: [3, 3] }] });
-    expect(index.search('incrementaldelta').hits[0]?.document.key).toEqual(['p', 'doc-2500']);
+    expect(index.search('incrementaldelta', { mode: 'inspect' }).hits[0]?.document.key).toEqual(['p', 'doc-2500']);
     expect(elapsed).toBeLessThanOrEqual(1000);
   } finally { index?.close(); rmSync(f.root, { recursive: true, force: true }); }
 });
 
-test('missing source/baseline is explicitly unknown and equal anchor matches use cached then lowest position', () => {
+test('missing source/baseline and ambiguous anchor locations remain explicitly unknown', () => {
   const f = fixture(); let index: ReturnType<typeof openKnowledgeIndex> | undefined;
   try {
     writeFileSync(join(f.pack, 'no-baseline.md'), '---\ntype: note\n---\nunknown');
@@ -144,10 +144,10 @@ test('missing source/baseline is explicitly unknown and equal anchor matches use
     expect(index.getFreshness(['p', 'no-baseline'])).toMatchObject({ state: 'unknown', notices: ['No anchor validation baseline'] });
     writeFileSync(join(f.source, 'code.txt'), 'hello\nhello\n');
     index.refresh();
-    expect(index.getFreshness(['p', 'note'])).toMatchObject({ state: 'fresh', anchors: [{ lines: [2, 2], candidates: 2, notice: expect.stringContaining('not disambiguated') }] });
+    expect(index.getFreshness(['p', 'note'])).toMatchObject({ state: 'unknown', anchors: [{ state: 'unknown', lines: [2, 2], candidates: 2, notice: expect.stringContaining('Ambiguous') }] });
     writeFileSync(join(f.source, 'code.txt'), 'hello\nx\nhello');
     index.refresh();
-    expect(index.getFreshness(['p', 'note'])?.anchors[0]?.lines).toEqual([1, 1]);
+    expect(index.getFreshness(['p', 'note'])).toMatchObject({ state: 'unknown', anchors: [{ state: 'unknown', candidates: 2 }] });
     rmSync(join(f.source, 'code.txt'));
     index.refresh();
     expect(index.getFreshness(['p', 'note'])).toMatchObject({ state: 'unknown', anchors: [{ state: 'unknown' }] });
