@@ -37,7 +37,7 @@ function recordUsage(session: ReplaySession, usage: TokenUsage): void {
     if (!Number.isSafeInteger(count) || count < 0) throw new Error('invalid_usage');
     if (count < (session.usage?.[key] ?? 0)) throw new Error('non_monotonic_usage');
   }
-  session.usage = Object.freeze({ ...session.usage, ...usage });
+  session.usage = Object.freeze({ ...usage });
 }
 async function* replayStep(step: ReplayStep, execution: ReplayExecution): AsyncGenerator<NormalizedAgentEvent, boolean> {
   const { session, state, request, canceled, emit } = execution;

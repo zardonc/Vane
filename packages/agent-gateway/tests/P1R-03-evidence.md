@@ -13,6 +13,7 @@ metadata; they are not proof of current platform acceptance.
   steering requires deterministic caller handoff at a safe point.
 - Reliable current occupancy (including zero) and the turn cap govern rotation.
   Compaction, lifetime/last-call usage and text estimates remain accounting.
+  The turn cap is a fallback only when current occupancy is unavailable.
   Repeated delivery of an existing Run returns its persisted result without
   starting another Session. Task/Runner isolation and Librarian freshness remain.
 - Synthetic Codex/ACP peers test HTTP capability negotiation and stdio fallback,
@@ -28,3 +29,5 @@ T05/C4 evidence here covers the driver side, S01 the statistics boundary;
 downstream task/workspace orchestration is outside this ticket.
 
 Full-suite first run: 197 passed, 1 skipped, 1 ACP cleanup_timeout under concurrency. The two native-resume tests passed in a focused rerun. The timeout cause remains unconfirmed; reduced-concurrency full verification follows.
+
+Final implementation full-suite recheck: 198 passed, 1 opt-in skipped with maxWorkers=2. Standards review: zero findings. Spec review: two P2 findings (turn fallback precedence and stale cache visibility), corrected with public regressions in the follow-up commit.

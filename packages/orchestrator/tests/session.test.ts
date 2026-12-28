@@ -404,16 +404,40 @@ test('Librarian creates and closes a fresh driver Session for every Run', async 
   } finally { await f.cleanup(); }
 });
 
-test('default turn cap rotates on the twenty-first Run despite low exact occupancy', async () => {
+test('reliable zero occupancy preserves the Session past the fallback turn cap', async () => {
   const driver = new ObservedReplay([{ type: 'usage', lifetime: { totalTokens: 1000000, inputTokens: 999999, outputTokens: 1 }, contextTokens: 0 }]);
   const f = fixture(driver);
   try {
     const first = await execute(f, 'run-1');
     for (let i = 2; i <= 20; i++) expect((await execute(f, `run-${i}`)).session.id).toBe(first.session.id);
     const next = await execute(f, 'run-21');
-    expect(next.run.rotationReason).toBe('context_limit');
-    expect(next.session.id).not.toBe(first.session.id);
-    expect(f.store.getSession(first.session.id)).toMatchObject({ status: 'rotated', turnCount: 20 });
+    expect(next.run.rotationReason).toBeUndefined();
+    expect(next.session.id).toBe(first.session.id);
+    expect(f.store.getSession(first.session.id)).toMatchObject({ status: 'idle', turnCount: 21 });
+  } finally { await f.cleanup(); }
+});
+
+test('unknown occupancy rotates at the configured fallback turn cap', async () => {
+  const f = fixture(new ReplayDriver([{ type: 'text_delta', text: 'long'.repeat(1000) }]));
+  try {
+    f.registry.update('r', { contextPolicy: { contextWindowTokens: 1000, maxSessionTurns: 2 } });
+    const first = await execute(f, 'first');
+    expect((await execute(f, 'second')).session.id).toBe(first.session.id);
+    const third = await execute(f, 'third');
+    expect(third.session.id).not.toBe(first.session.id);
+    expect(third.run.rotationReason).toBe('context_limit');
+  } finally { await f.cleanup(); }
+});
+
+test('a later missing cache snapshot becomes unknown instead of retaining measured cache values', async () => {
+  const f = fixture(new ReplayDriver(request => [{ type: 'usage', lifetime: request.identity.runId === 'first'
+    ? { totalTokens: 100, inputTokens: 90, outputTokens: 10, cachedInputTokens: 50, cacheWriteTokens: 25 }
+    : { totalTokens: 200, inputTokens: 180, outputTokens: 20 } }]));
+  try {
+    const first = await execute(f, 'first');
+    expect(f.store.getSession(first.session.id)?.cacheMetrics).toMatchObject({ readTokens: 50, writeTokens: 25 });
+    await execute(f, 'next');
+    expect(f.store.getSession(first.session.id)?.cacheMetrics).toEqual({ readTokens: null, writeTokens: null, visibility: 'unknown' });
   } finally { await f.cleanup(); }
 });
 

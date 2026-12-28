@@ -25,6 +25,6 @@ export class UsageLedger {
       if (value[key]! < (this.lifetime?.[key] ?? 0)) throw new Error('non_monotonic_usage');
       count(value[key]);
     }
-    this.lifetime = Object.freeze({ ...this.lifetime, ...value });
+    this.lifetime = Object.freeze({ ...value });
   }
 }

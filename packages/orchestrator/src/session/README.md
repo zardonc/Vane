@@ -61,7 +61,7 @@ failed/missing handle resume create fresh Sessions with the ADR reasons.
 
 Context capacity is the smaller of configured and reported windows. The guard
 uses the smaller of `floor(capacity * ratio)` and an optional hard token budget,
-and also checks the Turn cap. Only reliable `currentContextTokens` (or legacy
+and uses the Turn cap only when reliable occupancy is absent. Only reliable `currentContextTokens` (or legacy
 `contextTokens`) is occupancy, preserving a genuine zero. Last-call/lifetime usage is accounting
 and never occupancy; occupancy-only updates are supported without inventing
 lifetime counters. Stale native occupancy is cleared when a new Turn starts.
