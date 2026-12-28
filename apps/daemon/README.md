@@ -16,7 +16,11 @@ The ledger is `workspace.db` (WAL/FULL, plus macOS fullfsync); derived knowledge
 indices live under `cache/`, outside the project and mounted packs. Opening a
 project runs read-only discovery and never executes its scripts. Mount packs
 explicitly. Project source anchors use the bound project's physical directory.
-Packs may explicitly bind an `anchorDirectory` for shared source anchors.
+Project packs always resolve anchors against the actual bound Task/project cwd.
+An external `anchorDirectory` requires `sourceBinding: "shared"`; such packs
+may contain only L3 knowledge (unclassified files stay ineligible). This binding
+is validated on every read, so changing an L3 file to L2 cannot borrow an
+external source baseline. The same check applies when reopening mounted packs.
 `GET /api/projects/:id/mounts` previews added/changed/removed pack files;
 management confirms the reviewed hash with `POST` containing `packId` and
 `sha256`. Confirmation lives outside the disposable index. A changed snapshot,
@@ -26,7 +30,9 @@ All HTTP/WS/MCP requests validate the exact loopback Host and optional Origin.
 Management can open projects, inspect Doctor and mint scoped credentials only
 for existing ledger Task/Run identities. Session credentials bind Project,
 Task, Run, role, access mode and Workspace. They cannot approve or manage the
-daemon. Approval execution belongs to the later ticket and currently reports
+daemon. Only `accessMode: "read_only"` is admitted here. `external_proposal`
+is a Workspace mode and is not a permission; write admission belongs to later
+work. Approval execution belongs to the later ticket and currently reports
 unavailable even to management. `/mcp` uses the SDK's stateless Streamable HTTP
 transport; `bridge` supplies early stdio transport with `VANE_SESSION_TOKEN` in
 the environment. Bridge/CLI output contains no management credentials.
@@ -47,12 +53,16 @@ read-only project/context operations and admits no code-writing runner.
 
 `POST /api/projects/:id/context` and MCP `preview_context` expose Tier 0–3.
 Tier 0 is the server-owned role/access tool profile; Tier 1 sorts current stable
-core rules and pinned concepts by layer/pack/concept and normalizes LF. Tier 2
-has an independent budget for matching facts and pitfalls. Tier 3 contains the
-goal, actual project cwd/Git HEAD, constraints, three-column handoff, exclusions
+core rules by raw layer/pack/concept IDs and normalizes LF. The bounded core
+inventory is independent of the query; queried rules outside it and non-core
+pins stay in Tier 2. Explicitly pinned core rules can extend the stable set.
+Tier 2 has an independent budget for matching facts and pitfalls. Tier 3 contains the
+goal, actual bound cwd/Git HEAD, constraints, caller-reported unverified handoff, exclusions
 and receipt format. Pin cannot override freshness/lifecycle/mount exclusions;
 Mute excludes a concept. The preview reports bytes and digests; Token and
-provider/cache counters remain null/unknown. No final model-prefix guarantee
+provider/cache counters remain null/unknown. Caller handoff text never becomes
+platform-verified evidence. The browser and daemon share one wire contract.
+No final model-prefix guarantee
 is made. Facts remain declared; the Run evidence contract names the fields
 required by later R06 grading without treating isolated exit codes as proof.
 

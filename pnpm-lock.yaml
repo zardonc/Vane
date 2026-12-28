@@ -305,6 +305,9 @@ importers:
 
   packages/workbench-ui:
     dependencies:
+      '@vane/daemon':
+        specifier: workspace:*
+        version: link:../../apps/daemon
       dockview-react:
         specifier: ^4.10.1
         version: 4.13.1(react@19.3.1)

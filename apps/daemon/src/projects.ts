@@ -1,13 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { execFileSync } from 'node:child_process';
 import { discoverProject, directoryAnchorSource, directoryKnowledgeSource, directoryProjectFacts, openKnowledgeIndex,
-  type KnowledgeIndex, type KnowledgePackDirectory, type KnowledgeMountConfirmation, type KnowledgeContext } from '@vane/knowledge-factory';
+  parseOkfDocument,type KnowledgeIndex, type KnowledgePackDirectory, type KnowledgeMountConfirmation, type KnowledgeContext } from '@vane/knowledge-factory';
 import type { RuntimeStore } from '@vane/orchestrator';
 import { writePrivate } from './private-files.js';
+import {readBaseline,UNVERSIONED_SOURCE} from './baseline.js';
 
-export interface ProjectPack extends KnowledgePackDirectory { readonly anchorDirectory?: string | undefined }
+export interface ProjectPack extends KnowledgePackDirectory {
+  readonly anchorDirectory?:string|undefined;readonly sourceBinding?:'project'|'shared'|undefined;
+}
 export interface ProjectMount { readonly projectId: string; readonly packs: readonly ProjectPack[] }
 interface MountRecord { readonly projectId: string; readonly confirmation: KnowledgeMountConfirmation }
 export class Projects {
@@ -30,8 +32,12 @@ export class Projects {
     // Inspect and validate all source/cache boundaries before persisting registration.
     const preflight = await discoverProject(canonical);
     if (new Set(packs.map(pack=>pack.packId)).size !== packs.length) throw new Error('INVALID_PACKS');
-    const bound = packs.map(pack=>({packId:pack.packId,directory:realpathSync(pack.directory),
-      ...(pack.anchorDirectory ? {anchorDirectory:realpathSync(pack.anchorDirectory)} : {})}));
+    const bound = packs.map(pack=>{
+      const sourceBinding=pack.sourceBinding??'project';
+      if((sourceBinding==='shared'&&!pack.anchorDirectory)||(sourceBinding==='project'&&pack.anchorDirectory))throw new Error('INVALID_PACK_BINDING');
+      return {packId:pack.packId,directory:realpathSync(pack.directory),sourceBinding,
+        ...(pack.anchorDirectory ? {anchorDirectory:realpathSync(pack.anchorDirectory)} : {})};
+    });
     const context = this.context(project.id, canonical);
     const index = this.createIndex(project.id, canonical, bound, context);
     for(const [binding,value] of this.indices)if(value.projectId===project.id){value.index.close();this.indices.delete(binding);}
@@ -65,16 +71,17 @@ export class Projects {
     return this.index(id).previewMount(packId);
   }
   private context(id: string, cwd: string): KnowledgeContext {
-    let sourceVersion = 'unversioned';
-    try {
-      const head = execFileSync('git',['--no-optional-locks','-C',cwd,'rev-parse','HEAD'], {windowsHide:true,timeout:2000,maxBuffer:1024,stdio:['ignore','pipe','ignore']}).toString().trim();
-      if (/^[a-f0-9]{40,64}$/.test(head)) sourceVersion = head;
-    } catch { /* An unversioned project has no invented commit baseline. */ }
+    const sourceVersion = readBaseline(cwd) ?? UNVERSIONED_SOURCE;
     return {workspaceId:id,sourceVersion,environmentDigest:createHash('sha256').update(JSON.stringify({node:process.versions.node,platform:process.platform,arch:process.arch})).digest('hex')};
   }
   private createIndex(id: string, cwd: string, packs: readonly ProjectPack[], context: KnowledgeContext) {
-    return openKnowledgeIndex({cacheDirectory:this.cacheDirectory(JSON.stringify([id,cwd])),sources:directoryKnowledgeSource(packs),
-      anchorSources:directoryAnchorSource(packs.map(pack=>({packId:pack.packId,directory:pack.anchorDirectory??cwd}))),
+    const source=directoryKnowledgeSource(packs),shared=new Set(packs.filter(pack=>pack.sourceBinding==='shared').map(pack=>pack.packId));
+    return openKnowledgeIndex({cacheDirectory:this.cacheDirectory(JSON.stringify([id,cwd])),sources:{...source,read:()=>{
+      const inputs=source.read();for(const input of inputs)if(shared.has(input.packId)){
+        const layer=parseOkfDocument(input).console.layer;if(layer&&layer!=='L3')throw new Error('INVALID_SHARED_SOURCE');
+      }return inputs;
+    }},
+      anchorSources:directoryAnchorSource(packs.map(pack=>({packId:pack.packId,directory:pack.sourceBinding==='shared'?pack.anchorDirectory!:cwd}))),
       projectFacts:directoryProjectFacts(id,cwd),evidence:{context,read:()=>({contents:[],mounts:this.confirmations.filter(record=>record.projectId===id).map(record=>record.confirmation)})}});
   }
   private cacheDirectory(id: string): string { return join(this.dataDir, 'cache', createHash('sha256').update(id).digest('hex')); }

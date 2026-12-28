@@ -48,9 +48,11 @@ full run passed 212 tests with one skipped and T07 alone failing at
 1,173.476 ms. This remains an unresolved timing gate; the timed `refresh()`
 path and 5,000-document/1,000 ms assertion were not changed for these tickets.
 Later Task-directory and safe-CLI regressions were added separately.
-The final correctness project passed **196 tests with one explicit live skip**
+Before review, the correctness project passed **196 tests with one explicit live skip**
 across 24 passing files and one skipped file; all eleven daemon/UI cases passed.
-The final TypeScript build and lint passed. No full-suite green claim is made:
+After review fixes, the correctness project passed **199 tests with one explicit
+live skip**, including all fourteen daemon/UI cases. Typechecking, the forced
+TypeScript build, lint and the shared Vite bundle passed. No full-suite green claim is made:
 the T07 full-run timing gate and real macOS acceptance remain open.
 
 ## Remaining stage gates
@@ -60,3 +62,25 @@ macOS fullfsync and the native lock backend is not dual-platform acceptance.
 Issues #19/#21 and this stage remain open for that evidence. These changes
 do not open code-writing runners, implement R06 dispatch/grading, or establish
 T02/H4b value measurements. Full Electron distribution remains later work.
+
+## Review fixes
+
+The independent review of `f73fc97` found two documented-standard breaches,
+two duplication concerns, and two Spec defects. Follow-up regressions reproduced
+incorrect permission vocabulary, unverified handoff labelling, L2 external-root
+bypass and query-dependent stable input; a separate raw-ID prefix regression
+also failed before its fix.
+
+- Only read_only permission is admitted; Workspace mode is separate.
+- Caller handoff assertions carry caller_reported/unverified provenance.
+- One bounded Git resolver and one browser-safe wire contract are shared.
+- Project anchors always use the actual Task/project cwd. External source
+  bindings are explicit, limited to L3 and validated at each lookup.
+- Stable core selection is independent of query additions. Query-only rules
+  and non-core pins use Tier 2, and IDs sort as raw layer/pack/concept tuples.
+
+The five focused review regressions and the shared L3 binding fixture passed.
+Final correctness is retained in `target/p22-p23-review-correctness.log`;
+typecheck, build, lint and bundle logs use the same `p22-p23-review-` prefix.
+Independent re-check receipts are recorded after the fix commit; the
+performance/platform gates above are preserved.

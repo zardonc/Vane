@@ -63,7 +63,7 @@ function ContextPanel() {
       <label>Tier 1 byte budget<input type="number" min={256} max={131072} value={tier1Bytes} onChange={e=>setTier1Bytes(e.target.valueAsNumber)}/></label>
       <label>Tier 2 byte budget<input type="number" min={128} max={32768} value={tier2Bytes} onChange={e=>setTier2Bytes(e.target.valueAsNumber)}/></label>
       <label>Constraints (one per line)<textarea value={constraints} onChange={e=>setConstraints(e.target.value)}/></label>
-      <label>Verified evidence<textarea value={verified} onChange={e=>setVerified(e.target.value)}/></label>
+      <label>Reported evidence (unverified)<textarea value={verified} onChange={e=>setVerified(e.target.value)}/></label>
       <label>Unresolved issues<textarea value={unresolved} onChange={e=>setUnresolved(e.target.value)}/></label>
       <label>Next actions<textarea value={next} onChange={e=>setNext(e.target.value)}/></label></details>
     <button disabled={!selected}>Preview context</button></form>

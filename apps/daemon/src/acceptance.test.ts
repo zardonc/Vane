@@ -82,6 +82,8 @@ test('real daemon preserves a nonempty ledger and denies unauthenticated and for
     for(const path of ['/api/status',`/api/projects/other/search?query=safe`,`/api/projects/${id}/approvals`,`/api/projects/${id}/search?workspaceId=forged`])
       expect((await request(daemon,path,undefined,token)).status).toBe(403);
     expect((await request(daemon,'/api/session-credentials',{...scope,role:'Librarian'})).status).toBe(403);
+    expect((await request(daemon,'/api/session-credentials',{...scope,accessMode:'external_proposal'})).status).toBe(400);
+    expect((await request(daemon,'/api/session-credentials',{...scope,accessMode:'write'})).status).toBe(400);
     expect((await request(daemon,'/api/lifecycle',{tray:true},token)).status).toBe(403);
     const transport=await (await request(daemon,'/api/mcp-transport',{streamableHttp:'unknown',stdio:'supported'})).json() as {transport:string};
     expect(transport.transport).toBe('stdio_bridge');
@@ -192,6 +194,8 @@ test('context previews stabilize Tier 0–1, budget Tier 2, and recheck pinned k
     const preview=async(input:unknown)=>{const response=await request(daemon!,`/api/projects/${id}/context`,input);expect(response.status,response.ok?'':await response.clone().text()).toBe(200);return response.json() as Promise<ContextPreview>;};
     const first=await preview({goal:'First goal',query:'safe'}),second=await preview({goal:'Another goal',query:'safe',handoff:{verified:'checked',unresolved:'open',next:'continue'}});
     expect(first.tiers.slice(0,2).map(t=>t.text)).toEqual(second.tiers.slice(0,2).map(t=>t.text));expect(first.stableSha256).toBe(second.stableSha256);expect(first.vaneSha256).not.toBe(second.vaneSha256);
+    const handoff=JSON.parse(second.tiers[3]!.text) as {handoff:{source:string;verification:string;reportedVerified:string}};
+    expect(handoff.handoff).toMatchObject({source:'caller_reported',verification:'unverified',reportedVerified:'checked'});
     expect(first.entries.find(entry=>entry.key?.[1]==='rule')?.selected).toBe(true);expect(first.anchorIndex[0]).toMatchObject({path:'code.txt',lines:[2,2],state:'fresh'});
     expect(first.facts.length).toBeGreaterThan(0);expect(first.facts.every(fact=>fact.level==='declared')).toBe(true);expect(existsSync(join(f.cwd,'executed'))).toBe(false);
     writeFileSync(join(f.pack,'rule.md'),f.rule().replaceAll('\n','\r\n'));
@@ -215,13 +219,37 @@ test('a scoped preview verifies the bound Task directory instead of the primary 
     store.putTask({id:'replica-task',projectId:'existing',kind:'general',cwd});
     store.putRun({id:'replica-run',taskId:'replica-task',runnerId:'runner',status:'completed',holdsSlot:false,
       identity:{workspaceId:'replica',ownerIncarnation:'owner',runId:'replica-run',runEpoch:1,expectedTurnId:'turn',requirementRevision:1}});store.close();
-    daemon=await launch(f.dataDir);await openProject(daemon,f);
+    daemon=await launch(f.dataDir);
+    expect((await request(daemon,'/api/projects',{cwd:f.cwd,packs:[{packId:'project',directory:f.pack,anchorDirectory:f.cwd}]})).status).toBe(400);
+    await openProject(daemon,f);
     const scope={projectId:'existing',taskId:'replica-task',runId:'replica-run',workspaceId:'replica',role:'Worker',accessMode:'read_only'};
     const {token}=await (await request(daemon,'/api/session-credentials',scope)).json() as {token:string};
     const response=await request(daemon,'/api/projects/existing/context',{pin:[['project','rule']]},token);expect(response.status).toBe(200);
     const preview=await response.json() as ContextPreview;expect(preview.actual.cwd).toBe(cwd);expect(preview.actual.workspaceId).toBe('replica');
     expect(preview.entries.find(entry=>entry.key?.[1]==='rule')).toMatchObject({selected:false,reasons:expect.arrayContaining(['freshness:stale'])});
     expect(preview.facts.find(fact=>fact.id==='package.json#scripts.test')?.value).toBe('vitest workspace-target');
+  }finally{if(daemon)await stop(daemon);f.cleanup();}
+});
+
+test('stable core beyond the bounded inventory stays in Tier 2 when discovered by a query',async()=>{
+  const f=fixture();let daemon:Started|undefined;
+  try {
+    for(let i=0;i<101;i++)writeFileSync(join(f.pack,`a${String(i).padStart(3,'0')}.md`),f.rule('L2',`Rule ${i} ${i===100?'special-last-rule':'core rule'}`));
+    daemon=await launch(f.dataDir);const id=await openProject(daemon,f);
+    const preview=async(query:string)=>{const response=await request(daemon!,`/api/projects/${id}/context`,{query});expect(response.status).toBe(200);return response.json() as Promise<ContextPreview>;};
+    const first=await preview('special-last-rule'),second=await preview('core rule');
+    expect(first.tiers.slice(0,2).map(tier=>tier.text)).toEqual(second.tiers.slice(0,2).map(tier=>tier.text));
+    expect(first.entries.find(entry=>entry.key?.[1]==='a100')).toMatchObject({tier:2,selected:true});
+  }finally{if(daemon)await stop(daemon);f.cleanup();}
+});
+
+test('stable core sorts raw layer, pack and concept IDs including prefix punctuation',async()=>{
+  const f=fixture();let daemon:Started|undefined;
+  try {
+    daemon=await launch(f.dataDir);
+    expect((await request(daemon,'/api/projects',{cwd:f.cwd,packs:[{packId:'a',directory:f.pack},{packId:'a!',directory:f.pack}]})).status).toBe(201);
+    const preview=await (await request(daemon,'/api/projects/existing/context',{})).json() as ContextPreview;
+    expect(preview.entries.filter(entry=>entry.tier===1&&entry.selected).map(entry=>entry.key?.[0])).toEqual(['a','a!']);
   }finally{if(daemon)await stop(daemon);f.cleanup();}
 });
 
@@ -239,6 +267,23 @@ test('L3 snapshot changes require management confirmation and survive daemon res
     writeFileSync(join(f.pack,'rule.md'),f.rule('L3','Changed safe rule'));
     expect((await search()).hits[0]?.exclusionReasons).toContain('mount:L3-unconfirmed');
     expect((await request(daemon,`/api/projects/${id}/mounts`,{packId,sha256})).status).toBe(400);
+  }finally{if(daemon)await stop(daemon);f.cleanup();}
+});
+
+test('explicit shared source bindings admit only L3 knowledge and are checked again on lookup',async()=>{
+  const f=fixture();let daemon:Started|undefined;
+  try {
+    const anchorDirectory=join(f.root,'shared-source');mkdirSync(anchorDirectory);writeFileSync(join(anchorDirectory,'code.txt'),'before\nhello\nafter');
+    writeFileSync(join(f.cwd,'code.txt'),'before\nchanged\nafter');writeFileSync(join(f.pack,'rule.md'),f.rule('L3'));
+    daemon=await launch(f.dataDir);
+    const opened=await request(daemon,'/api/projects',{cwd:f.cwd,packs:[{packId:'shared',directory:f.pack,sourceBinding:'shared',anchorDirectory}]});expect(opened.status).toBe(201);
+    const mounts=await (await request(daemon,'/api/projects/existing/mounts')).json() as {snapshot:{packId:string;sha256:string}}[];
+    const {packId,sha256}=mounts[0]!.snapshot;expect((await request(daemon,'/api/projects/existing/mounts',{packId,sha256})).status).toBe(200);
+    const search=await (await request(daemon,'/api/projects/existing/search?query=safe')).json() as {hits:{freshness:{state:string}}[]};
+    expect(search.hits.map(hit=>hit.freshness.state)).toEqual(['fresh']);
+    writeFileSync(join(f.pack,'rule.md'),f.rule('L2'));
+    expect((await request(daemon,'/api/projects/existing/search?query=safe')).status).toBe(400);
+    expect((await request(daemon,'/api/projects',{cwd:f.cwd,packs:[{packId:'shared',directory:f.pack,sourceBinding:'shared',anchorDirectory}]})).status).toBe(400);
   }finally{if(daemon)await stop(daemon);f.cleanup();}
 });
 

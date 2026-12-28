@@ -2,7 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 export interface SessionScope {
   readonly projectId: string; readonly taskId: string; readonly runId: string;
-  readonly role: 'Worker' | 'Librarian'; readonly accessMode: 'read_only' | 'external_proposal'; readonly workspaceId: string;
+  readonly role: 'Worker' | 'Librarian'; readonly accessMode: 'read_only'; readonly workspaceId: string;
 }
 export type Principal = { readonly kind: 'management' } | { readonly kind: 'session'; readonly scope: SessionScope };
 export const newToken = () => randomBytes(32).toString('base64url');

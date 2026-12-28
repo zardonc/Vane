@@ -16,6 +16,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@vane/daemon": "workspace:*",
     "dockview-react": "^4.10.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

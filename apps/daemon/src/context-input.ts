@@ -9,6 +9,6 @@ export const previewSchema = z.object({
   scope: z.object({ paths: z.array(z.string().max(512)).max(50).optional(),
     tools: z.array(z.string().max(512)).max(50).optional(), error: z.string().max(512).optional() }).strict().optional(),
   constraints: z.array(z.string().max(1024)).max(32).default([]),
-  handoff: z.object({ verified: z.string().max(4096), unresolved: z.string().max(4096),
+  handoff: z.object({ verified: z.string().max(4096).describe('Caller-reported text; the daemon has not verified this evidence'), unresolved: z.string().max(4096),
     next: z.string().max(4096) }).strict().optional(),
 }).strict();

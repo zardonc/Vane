@@ -23,9 +23,10 @@ export interface Daemon {
   readonly origin: string; readonly managementToken: string; readonly closed: Promise<void>;
   close(explicit?: boolean): Promise<void>;
 }
-const openSchema = z.object({ cwd: z.string().min(1), packs: z.array(z.object({ packId: z.string().min(1), directory: z.string().min(1), anchorDirectory:z.string().min(1).optional() }).strict()).max(32).default([]) }).strict();
+const openSchema = z.object({ cwd: z.string().min(1), packs: z.array(z.object({ packId: z.string().min(1), directory: z.string().min(1),
+  anchorDirectory:z.string().min(1).optional(),sourceBinding:z.enum(['project','shared']).optional() }).strict()).max(32).default([]) }).strict();
 const scopeSchema = z.object({ projectId: z.string(), taskId: z.string(), runId: z.string(), workspaceId: z.string(),
-  role: z.enum(['Worker', 'Librarian']), accessMode: z.enum(['read_only', 'external_proposal']) }).strict();
+  role: z.enum(['Worker', 'Librarian']), accessMode: z.literal('read_only') }).strict();
 async function body(request: IncomingMessage): Promise<unknown> {
   let size = 0; const chunks: Buffer[] = [];
   for await (const chunk of request) { const bytes = Buffer.from(chunk as Uint8Array); size += bytes.length; if (size > 65536) throw new Error('REQUEST_TOO_LARGE'); chunks.push(bytes); }
