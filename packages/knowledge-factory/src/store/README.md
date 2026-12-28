@@ -45,7 +45,7 @@ frontmatter. Original source, unknown fields and original source SHA are retaine
 
 `openKnowledgeIndex` creates/opens `<cacheDirectory>/knowledge-index.db` and reads
 the current snapshot. `opening.rebuildReason` is `new`, `icu`, `tokenizer`, `schema`,
-or `null`. `schema_meta` stores `schema_version=8`, `icu_version=process.versions.icu`
+or `null`. `schema_meta` stores `schema_version=9`, `icu_version=process.versions.icu`
 and `tokenizer_version=zh-CN-word-unicode61-v1`. An ICU/tokenizer mismatch clears
 all derived rows and indexes the supplied **current** source snapshot in one
 transaction. Parsing/indexing failure rolls back rows and metadata; opening throws
@@ -59,9 +59,10 @@ case-sensitive unique `(pack_id, concept_id)` key. `edges.source_id` cascades on
 source deletion; its `target_id` is a normalized concept ID in the source pack and
 has **no target foreign key**, so unresolved references survive. Only normalized
 concept relations are stored as edges; other original targets remain in source.
-P1-04 adds `node_freshness`, `write_batches` and `write_scopes` to the five original
-tables. P1R-02 adds derived `project_facts` and expanded freshness configuration,
-with `schema_version=8`. Readonly graph, derived freshness, scoped explicit
+P1-04 adds derived `node_freshness`. Compatibility `write_batches`, `write_scopes`
+and retired review observations live in the attached preserved store described below.
+P1R-02 adds derived `project_facts` and expanded freshness configuration,
+with `schema_version=9`. Readonly graph, derived freshness, scoped explicit
 writer APIs and their limits are documented in `../freshness/README.md`.
 Connections use WAL, NORMAL,
 busy timeout 5000 ms and foreign keys ON. The caller owns connection lifetime and
@@ -140,9 +141,21 @@ added dependency files by default; inspection preserves the old declaration and
 reasons. `refresh()` accepts the new declaration snapshot. No script execution,
 guessed test filters, Run observations or approval records enter this table.
 
-`declared_trust` remains a derived producer-review/source-hash observation.
-Observed source changes retire old events across refresh/reopen. It contains no
-execution facts or approval records. See `../../tests/P1R-02-evidence.md` for the
+`declared_trust` is a retained producer-review/source-hash observation in the
+separate `<cacheDirectory>.preserved/knowledge-preserved.db`. Observed source
+changes retire old events across refresh/reopen and index-cache deletion. The
+same preserved store retains compatibility batch scopes/results and original-file
+backups. Existing cache records/backups are copied there on first upgrade; originals
+are retained. Interrupted copies resume by verifying matching preserved files;
+conflicting bytes retain both versions and block completion until reconciled.
+Captured freshness configurations from an older schema are discarded on rebuild.
+Delete only the disposable cache, never the `.preserved` sibling when
+rebuilding retrieval. It contains no execution facts or approval records.
+Approval/dependency/declaration reads are captured before index write transactions;
+those transactions consume the captured evidence without external filesystem calls.
+Declared `sources.resource` references require matching confirmed dependency hashes;
+unsupported/uncovered provenance stays unknown even with matching document bytes.
+See `../../tests/P1R-02-evidence.md` for the
 checkpoint scope and remaining work.
 
 `pnpm --filter @vane/knowledge-factory benchmark:c6` builds 5,000 actual bilingual

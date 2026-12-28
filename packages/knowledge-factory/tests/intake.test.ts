@@ -155,7 +155,7 @@ test('observed content changes invalidate old declared reviews across index refr
   const root = mkdtempSync(join(tmpdir(), 'vane-intake-review-'));
   const metadata = '---\ntype: Rule\nverified: {by: "human:reviewer", at: "2026-12-27T12:00:00Z"}\n---\n';
   const documents = [{ packId: 'project', relPath: 'rule.md', source: metadata + 'Original rule.' }];
-  const options = { cacheDirectory: root, sources: { read: () => documents } };
+  const options = { cacheDirectory: join(root, 'cache'), sources: { read: () => documents } };
   let index = openKnowledgeIndex(options);
   try {
     expect(index.getConcept(['project', 'rule'])?.trust.tier).toBe('human-reviewed');
@@ -164,7 +164,7 @@ test('observed content changes invalidate old declared reviews across index refr
     expect(index.getConcept(['project', 'rule'])?.trust).toEqual({ tier: 'unverified', currentVerifications: [] });
     expect(index.search('Changed rule', { mode: 'inspect' }).hits[0]?.document.trust.tier).toBe('unverified');
     expect(index.getConcept(['project', 'rule'])?.frontmatter.verified).toHaveProperty('by', 'human:reviewer');
-    index.close(); index = openKnowledgeIndex(options);
+    index.close(); rmSync(options.cacheDirectory, { recursive: true, force: true }); index = openKnowledgeIndex(options);
     expect(index.getConcept(['project', 'rule'])?.trust.tier).toBe('unverified');
     documents[0] = { ...documents[0]!, source: documents[0]!.source.replace('12:00:00', '13:00:00') };
     index.refresh();

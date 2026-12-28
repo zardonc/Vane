@@ -214,9 +214,12 @@ test('rollback failure returns retained recoverable originals and keeps scope lo
     expect(readFileSync(join(result.evidenceDirectory!, '0.original'), 'utf8')).toBe(f.note);
     expect(index.getWriteBatchResult(batch.id)).toEqual(result);
     expect(index.getFreshness(['p', 'note'])?.state).toBe('updating');
-    index.close(); index = openKnowledgeIndex({ ...f.options, writer: disk });
+    index.close(); other.close(); other = undefined;
+    rmSync(f.options.cacheDirectory, { recursive: true, force: true });
+    index = openKnowledgeIndex({ ...f.options, writer: disk });
     expect(() => index!.beginWriteBatch({ packId: 'p', paths: ['note.md'] })).toThrow(/locked/);
     expect(index.getWriteBatchResult(batch.id)?.status).toBe('recovery_required');
+    expect(readFileSync(join(result.evidenceDirectory!, '0.original'), 'utf8')).toBe(f.note);
     expect(readFileSync(join(f.pack, 'note.md'), 'utf8')).toBe(replacement);
   } finally { other?.close(); index?.close(); rmSync(f.root, { recursive: true, force: true }); }
 });
@@ -357,11 +360,11 @@ test('graph identities and stale propagation never cross two actual mounted pack
   } finally { graph?.close(); index?.close(); rmSync(f.root, { recursive: true, force: true }); }
 });
 
-test('external batch staging refuses a cache-directory symlink into authoritative knowledge sources', () => {
+test('external batch staging refuses a preserved-directory symlink into authoritative knowledge sources', () => {
   const f = fixture(); let index: ReturnType<typeof openKnowledgeIndex> | undefined;
   try {
     index = openKnowledgeIndex({ ...f.options, writer: directoryKnowledgeWriter([{ packId: 'p', directory: f.pack }]) });
-    symlinkSync(f.pack, join(f.options.cacheDirectory, 'write-batches'), process.platform === 'win32' ? 'junction' : 'dir');
+    symlinkSync(f.pack, join(f.root, 'cache.preserved', 'write-batches'), process.platform === 'win32' ? 'junction' : 'dir');
     const batch = index.beginWriteBatch({ packId: 'p', paths: ['note.md'] });
     expect(() => index!.commitWriteBatch(batch, [{ path: 'note.md', content: f.note,
       base_sha256: index!.getConcept(['p', 'note'])!.sha256 }])).toThrow(/cache|outside|staging/i);

@@ -10,6 +10,7 @@ import { contentEvidence, type KnowledgeEvidencePort } from './evidence.js';
 import { readMountEvidence } from '../store/mounts.js';
 import { normalizeConceptId } from '../okf/paths.js';
 import type { KnowledgeContentConfirmation } from './evidence.js';
+import { declaredProvenance, type DeclaredProvenance } from './provenance.js';
 export type { KnowledgeContext, KnowledgeDependency, KnowledgeContentConfirmation, KnowledgeEvidencePort,
   KnowledgeMountFile, KnowledgeMountSnapshot, KnowledgeMountConfirmation } from './evidence.js';
 export * from './anchors.js';
@@ -23,8 +24,8 @@ export interface FreshnessReport {
   readonly notices: readonly string[];
   readonly mount?: { readonly state: 'confirmed' | 'unknown' | 'changed'; readonly snapshotSha256: string };
 }
-interface FreshnessConfig { anchors: OkfAnchor[]; conflicted: boolean; invalid: boolean; expires: number | null; invalidDeadline: boolean; sha256: string; pitfall: boolean; shared: boolean; relPath: string; layer: 'L2' | 'L3' | null; status: string | null; overrides: string | null; superseded: boolean; appliesTo: readonly string[] }
-interface Row { id: number; pack_id: string; concept_id: string; config_json: string; report_json: string | null }
+export interface FreshnessConfig { anchors: OkfAnchor[]; conflicted: boolean; invalid: boolean; expires: number | null; invalidDeadline: boolean; sha256: string; pitfall: boolean; shared: boolean; relPath: string; layer: 'L2' | 'L3' | null; status: string | null; overrides: string | null; superseded: boolean; appliesTo: readonly string[]; declared: DeclaredProvenance }
+interface Row { id: number; pack_id: string; concept_id: string; rel_path: string; config_json: string; report_json: string | null }
 export function registerFreshness(db: Database.Database, id: number | bigint, document: OkfDocument): void {
   const time = deadline(document.frontmatter.stale_after);
   const config: FreshnessConfig = { anchors: [...document.console.anchors], conflicted: document.console.conflicted,
@@ -32,17 +33,19 @@ export function registerFreshness(db: Database.Database, id: number | bigint, do
     shared: document.console.layer === 'L3', relPath: document.relPath,
     layer: document.console.layer === 'L2' || document.console.layer === 'L3' ? document.console.layer : null,
     status: document.status, overrides: document.console.overrides, superseded: document.supersededBy !== null, appliesTo: document.console.appliesTo,
+    declared: declaredProvenance(document.key![0], document.relPath, document.frontmatter.sources),
     invalid: document.console.conflicted || document.warnings.some(w => w.code === 'invalid-anchor' || w.code === 'invalid-anchors') };
   db.prepare('INSERT INTO node_freshness(node_id, config_json) VALUES (?, ?)').run(id, JSON.stringify(config));
 }
-export function refreshFreshness(db: Database.Database, sources?: AnchorSourcePort, evidence?: KnowledgeEvidencePort): void {
+export function refreshFreshness(db: Database.Database, sources?: AnchorSourcePort, evidence?: KnowledgeEvidencePort,
+  captured?: ReadonlyMap<string, FreshnessConfig>): void {
   const now = Date.now();
-  const rows = db.prepare('SELECT n.id, n.pack_id, n.concept_id, f.config_json, f.report_json FROM nodes n JOIN node_freshness f ON f.node_id=n.id').all() as Row[];
+  const rows = db.prepare('SELECT n.id, n.pack_id, n.concept_id, n.rel_path, f.config_json, f.report_json FROM nodes n JOIN node_freshness f ON f.node_id=n.id').all() as Row[];
   const save = db.prepare('UPDATE node_freshness SET state=?, report_json=? WHERE node_id=?');
   const reports = new Map<string, FreshnessReport>();
   const conflictedIds = new Set<number>();
   const identity = (pack: string, id: string) => JSON.stringify([pack, id]);
-  const updating = new Set((db.prepare(`SELECT n.id FROM nodes n JOIN write_scopes s
+  const updating = new Set((db.prepare(`SELECT n.id FROM nodes n JOIN preserved.write_scopes s
     ON s.pack_id=n.pack_id AND s.rel_path=n.rel_path`).all() as { id: number }[]).map(row => row.id));
   const contents = new Map<string, string | null>();
   const approved = evidence?.read();
@@ -53,7 +56,7 @@ export function refreshFreshness(db: Database.Database, sources?: AnchorSourcePo
     const key = identity(confirmation.key[0], normalizeConceptId(confirmation.key[1]));
     const values = confirmationsByKey.get(key) ?? []; values.push(confirmation); confirmationsByKey.set(key, values);
   }
-  const configurations = new Map(rows.map(row => [row.id, JSON.parse(row.config_json) as FreshnessConfig]));
+  const configurations = new Map(rows.map(row => [row.id, captured?.get(identity(row.pack_id, row.rel_path)) ?? JSON.parse(row.config_json) as FreshnessConfig]));
   const sharedPacks = [...new Set(rows.filter(row => configurations.get(row.id)!.shared).map(row => row.pack_id))];
   const sourceHashes = new Map<string, string | null>();
   const mounts = readMountEvidence(db, sharedPacks, evidence, approved?.mounts ?? [], sources, sourceHashes);
@@ -74,8 +77,8 @@ export function refreshFreshness(db: Database.Database, sources?: AnchorSourcePo
     const fallback = confirmation && file ? { approvalRef: confirmation.approvalRef, key: [row.pack_id, row.concept_id] as const,
       context: confirmation.context, sha256: file.sha256, dependencies: confirmation.dependencies } : undefined;
     const content = contentEvidence({ key: [row.pack_id, row.concept_id], sha256: config.sha256, pitfall: config.pitfall,
-      port: evidence, confirmations: confirmationsByKey.get(identity(row.pack_id, row.concept_id)) ?? [], sources, sourceHashes, fallback });
-    const missingBaseline = (!anchors.length || config.pitfall) && !content;
+      port: evidence, confirmations: confirmationsByKey.get(identity(row.pack_id, row.concept_id)) ?? [], sources, sourceHashes, fallback, declared: config.declared });
+    const missingBaseline = (!anchors.length || config.pitfall || config.declared.invalid || config.declared.dependencies.length > 0) && !content;
     const baseState = config.conflicted ? 'unknown' : expired || mount?.state === 'changed' || content?.state === 'stale' || anchors.some(a => a.state === 'stale') ? 'stale'
       : config.invalid || config.invalidDeadline || mount?.state === 'unknown' || missingBaseline || content?.state === 'unknown' || anchors.some(a => a.state === 'unknown') ? 'unknown' : 'fresh';
     const notices = [...(config.conflicted ? ['Conflicting extension or source-anchor baselines'] : []),

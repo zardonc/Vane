@@ -142,3 +142,76 @@ test('a content receipt cannot bypass changed dependencies of its L3 mount', () 
     expect(index.getFreshness(['shared', 'rule'])?.notices).toContain('Declared dependency changed');
   } finally { index.close(); rmSync(root, { recursive: true, force: true }); }
 });
+
+test('another workspace content receipt does not suppress a current confirmed L3 mount baseline', () => {
+  const root = mkdtempSync(join(tmpdir(), 'vane-mount-context-'));
+  const source = '---\ntype: Rule\nx_vane: {layer: L3}\n---\nContext mounted rule.';
+  const contents: KnowledgeContentConfirmation[] = [];
+  const mounts: KnowledgeMountConfirmation[] = [];
+  const index = openKnowledgeIndex({ cacheDirectory: join(root, 'cache'),
+    sources: { read: () => [{ packId: 'shared', relPath: 'rule.md', source }] },
+    evidence: { context, read: () => ({ contents, mounts }) } });
+  try {
+    const sha256 = index.getConcept(['shared', 'rule'])!.sha256;
+    contents.push({ context: { ...context, workspaceId: 'other-workspace' }, approvalRef: 'approval:other',
+      key: ['shared', 'rule'], sha256, dependencies: [] });
+    mounts.push({ context, approvalRef: 'approval:current', dependencies: [], snapshot: index.previewMount('shared').snapshot });
+    expect(index.search('Context mounted rule').hits).toHaveLength(1);
+    contents.push({ context, approvalRef: 'approval:changed', key: ['shared', 'rule'], sha256: '0'.repeat(64), dependencies: [] });
+    expect(index.search('Context mounted rule').hits).toEqual([]);
+    contents[1] = { ...contents[1]!, sha256 };
+    contents.push({ ...contents[1]!, approvalRef: 'approval:ambiguous' });
+    expect(index.search('Context mounted rule').hits).toEqual([]);
+  } finally { index.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('unreadable foreign-workspace content and mount dependencies do not block current retrieval', () => {
+  const root = mkdtempSync(join(tmpdir(), 'vane-foreign-dependency-'));
+  const source = '---\ntype: Rule\nx_vane: {layer: L2}\n---\nCurrent workspace rule.';
+  const sha256 = createHash('sha256').update(source).digest('hex');
+  const foreignContext = { ...context, workspaceId: 'foreign-workspace' };
+  const dependencies = [{ kind: 'source' as const, packId: 'foreign', path: 'unreadable.txt', sha256 },
+    { kind: 'environment' as const, name: 'foreign-only', sha256 }];
+  let foreignReads = 0;
+  const options = { cacheDirectory: join(root, 'cache'),
+    sources: { read: () => [{ packId: 'p', relPath: 'rule.md', source }] },
+    anchorSources: { read: () => { foreignReads++; throw new Error('EACCES: foreign source'); } },
+    evidence: { context, environment: () => { foreignReads++; throw new Error('Unavailable foreign environment'); },
+      read: () => ({ contents: [{ context, approvalRef: 'current', key: ['p', 'rule'] as const, sha256, dependencies: [] },
+        { context: foreignContext, approvalRef: 'foreign-content', key: ['p', 'rule'] as const, sha256, dependencies }],
+      mounts: [{ context: foreignContext, approvalRef: 'foreign-mount', dependencies,
+        snapshot: { packId: 'foreign', sha256, files: [] } }] }) } };
+  let index: ReturnType<typeof openKnowledgeIndex> | undefined;
+  try {
+    index = openKnowledgeIndex(options);
+    expect(index.search('Current workspace rule').hits).toHaveLength(1);
+    index.refresh();
+    index.close(); index = openKnowledgeIndex(options);
+    expect(index.search('Current workspace rule').hits).toHaveLength(1);
+    expect(foreignReads).toBe(0);
+  } finally { index?.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test('declared Markdown provenance requires a matching confirmed dependency and live source recheck', () => {
+  const root = mkdtempSync(join(tmpdir(), 'vane-declared-provenance-'));
+  const sourceRoot = join(root, 'source'); mkdirSync(sourceRoot);
+  writeFileSync(join(sourceRoot, 'source.txt'), 'original');
+  let source = '---\ntype: Rule\nsources: [{resource: source.txt}]\nx_vane: {layer: L2}\n---\nProvenance rule.';
+  const contents: KnowledgeContentConfirmation[] = [];
+  const index = openKnowledgeIndex({ cacheDirectory: join(root, 'cache'),
+    sources: { read: () => [{ packId: 'p', relPath: 'rule.md', source }] },
+    anchorSources: directoryAnchorSource([{ packId: 'p', directory: sourceRoot }]),
+    evidence: { context, read: () => ({ contents }) } });
+  try {
+    contents.push({ context, approvalRef: 'fixture', key: ['p', 'rule'], sha256: index.getConcept(['p', 'rule'])!.sha256, dependencies: [] });
+    expect(index.search('Provenance rule').hits).toEqual([]);
+    contents[0] = { ...contents[0]!, dependencies: [{ kind: 'source', packId: 'p', path: 'source.txt',
+      sha256: createHash('sha256').update('original').digest('hex') }] };
+    expect(index.search('Provenance rule').hits).toHaveLength(1);
+    writeFileSync(join(sourceRoot, 'source.txt'), 'changed');
+    expect(index.search('Provenance rule').hits).toEqual([]);
+    source = source.replace('source.txt', 'https://example.invalid/source');
+    contents[0] = { ...contents[0]!, sha256: createHash('sha256').update(source).digest('hex') };
+    expect(index.search('Provenance rule').hits).toEqual([]);
+  } finally { index.close(); rmSync(root, { recursive: true, force: true }); }
+});

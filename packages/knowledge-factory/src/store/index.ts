@@ -8,6 +8,8 @@ import { normalizeDocumentPath, normalizeConceptId } from '../okf/paths.js';
 import { freezeValue } from '../okf/values.js';
 import { registerIndexedTrust, withIndexedTrust } from './trust.js';
 import { initializeSchema } from './schema.js';
+import { attachPreservedState } from './preserved.js';
+import { captureRecheck } from '../freshness/recheck.js';
 import { assertExternalCache } from './sources.js';
 import { previewMount, type KnowledgeMountPreview } from './mounts.js';
 import { lookupFacts, refreshProjectFacts, type ProjectFactsPort, type FactLookupBudget, type FactLookupResult } from './facts.js';
@@ -63,7 +65,7 @@ function removeDocument(db: Database.Database, packId: string, relPath: string):
   db.prepare('DELETE FROM nodes WHERE pack_id = ? AND rel_path = ?').run(packId, relPath);
   db.prepare('DELETE FROM file_hashes WHERE pack_id = ? AND rel_path = ?').run(packId, relPath);
 }
-function updateSnapshot(db: Database.Database, inputs: readonly OkfDocumentInput[], rebuild = false): IndexUpdate {
+function prepareSnapshot(inputs: readonly OkfDocumentInput[]) {
   // Hash the complete authoritative source snapshot, but parse YAML only for actual changes.
   const documents = inputs.map(input => {
     const source = decodeSource(input.source), relPath = normalizeDocumentPath(input.relPath);
@@ -75,6 +77,10 @@ function updateSnapshot(db: Database.Database, inputs: readonly OkfDocumentInput
     if (keys.has(key)) throw new Error(`Duplicate source identity: ${key}`);
     keys.add(key);
   }
+  return documents;
+}
+function updateSnapshot(db: Database.Database, documents: ReturnType<typeof prepareSnapshot>, rebuild = false): IndexUpdate {
+  const keys = new Set(documents.map(input => input.key));
   return db.transaction(() => {
     if (rebuild) {
       // Preserve observed old-source review baselines when upgrading a pre-trust cache.
@@ -109,17 +115,17 @@ function updateSnapshot(db: Database.Database, inputs: readonly OkfDocumentInput
     return Object.freeze({ updated, unchanged, deleted });
   })();
 }
-function reconcile(db: Database.Database, inputs: readonly OkfDocumentInput[]): IndexOpening {
+function reconcile(db: Database.Database, inputs: ReturnType<typeof prepareSnapshot>): IndexOpening {
   const meta = Object.fromEntries((db.prepare('SELECT key, value FROM schema_meta').all() as { key: string; value: string }[])
     .map(row => [row.key, row.value]));
   const icu = process.versions.icu;
   if (!icu) throw new Error('An ICU-enabled Node runtime is required');
-  const rebuildReason = !meta.schema_version ? 'new' : meta.schema_version !== '8' ? 'schema'
+  const rebuildReason = !meta.schema_version ? 'new' : meta.schema_version !== '9' ? 'schema'
     : meta.icu_version !== icu ? 'icu' : meta.tokenizer_version !== KNOWLEDGE_TOKENIZER_VERSION ? 'tokenizer' : null;
   return db.transaction(() => {
     const update = updateSnapshot(db, inputs, rebuildReason !== null);
     const insert = db.prepare('INSERT OR REPLACE INTO schema_meta VALUES (?, ?)');
-    insert.run('schema_version', '8');
+    insert.run('schema_version', '9');
     insert.run('icu_version', icu);
     insert.run('tokenizer_version', KNOWLEDGE_TOKENIZER_VERSION);
     return Object.freeze({ ...update, rebuildReason });
@@ -136,28 +142,37 @@ export function openKnowledgeIndex(options: {
   const roots = [...options.sources.roots ?? [], ...options.anchorSources?.roots ?? [], ...options.writer?.roots ?? [], ...options.projectFacts?.roots ?? []];
   assertExternalCache(options.cacheDirectory, roots);
   assertExternalCache(join(options.cacheDirectory, 'knowledge-index.db'), roots);
-  const inputs = options.sources.read();
+  const inputs = prepareSnapshot(options.sources.read());
   mkdirSync(options.cacheDirectory, { recursive: true });
   const db = new Database(join(options.cacheDirectory, 'knowledge-index.db'));
   try {
     initializeSchema(db);
+    const preservedDirectory = attachPreservedState(db, options.cacheDirectory, roots);
+    const snapshot = captureRecheck(db, inputs, options.anchorSources, options.evidence, options.projectFacts);
     const opening = db.transaction(() => {
-      const opening = reconcile(db, inputs); refreshFreshness(db, options.anchorSources, options.evidence);
-      refreshProjectFacts(db, options.projectFacts); return opening;
+      const opening = reconcile(db, inputs);
+      refreshFreshness(db, snapshot.sources, snapshot.evidence, opening.rebuildReason ? undefined : snapshot.configurations);
+      refreshProjectFacts(db, snapshot.facts); return opening;
     })();
     return Object.freeze({
-      ...writeBatchApi(db, options.cacheDirectory, options.writer, (inputs, removed = []) => {
+      ...writeBatchApi(db, preservedDirectory, options.writer, (inputs, removed = []) => {
         for (const [packId, path] of removed) removeDocument(db, packId, path);
         for (const input of inputs) {
           const document = parseOkfDocument(input);
           removeDocument(db, input.packId, document.relPath); insertDocument(db, input.packId, document);
           db.prepare('INSERT INTO file_hashes VALUES (?, ?, ?)').run(input.packId, document.relPath, document.sha256);
         }
-      }, () => refreshFreshness(db, options.anchorSources, options.evidence)),
+      }, () => {
+        const inputs = prepareSnapshot(options.sources.read());
+        const snapshot = captureRecheck(db, inputs, options.anchorSources, options.evidence);
+        return () => refreshFreshness(db, snapshot.sources, snapshot.evidence, snapshot.configurations);
+      }),
       opening,
-      refresh: () => { const inputs = options.sources.read(); return db.transaction(() => {
-        const result = updateSnapshot(db, inputs); refreshFreshness(db, options.anchorSources, options.evidence);
-        refreshProjectFacts(db, options.projectFacts); return result;
+      refresh: () => { const inputs = prepareSnapshot(options.sources.read());
+        const snapshot = captureRecheck(db, inputs, options.anchorSources, options.evidence, options.projectFacts);
+        return db.transaction(() => {
+        const result = updateSnapshot(db, inputs); refreshFreshness(db, snapshot.sources, snapshot.evidence, snapshot.configurations);
+        refreshProjectFacts(db, snapshot.facts); return result;
       })(); },
       getFreshness: (key: readonly [string, string]) => readFreshness(db, [key[0], normalizeConceptId(key[1])]),
       getConcept: (key: readonly [string, string]) => decode(db, db.prepare('SELECT * FROM nodes WHERE pack_id = ? AND concept_id = ?')
@@ -165,8 +180,9 @@ export function openKnowledgeIndex(options: {
       search: (query: string, budget?: SearchBudget) => {
         let unavailable = false;
         try {
-          const inputs = options.sources.read();
-          db.transaction(() => { updateSnapshot(db, inputs); refreshFreshness(db, options.anchorSources, options.evidence); })();
+          const inputs = prepareSnapshot(options.sources.read());
+          const snapshot = captureRecheck(db, inputs, options.anchorSources, options.evidence);
+          db.transaction(() => { updateSnapshot(db, inputs); refreshFreshness(db, snapshot.sources, snapshot.evidence, snapshot.configurations); })();
         } catch (error) { if (budget?.mode !== 'inspect') throw error; unavailable = true; }
         const result = searchKnowledge(db, query, budget);
         return unavailable ? freezeValue({ ...result, hits: result.hits.map(hit => ({ ...hit,

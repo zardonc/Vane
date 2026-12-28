@@ -120,9 +120,12 @@ Injected ports must obey the same explicit-path and accurate-read contract.
 
 `beginWriteBatch({packId, paths})` records explicit intended scope and marks indexed
 scoped documents updating. It does not infer affected Markdown or snapshot/write
-the pack. Scope persists in `write_batches`/`write_scopes`; overlapping physical
+the pack. Scope persists in `preserved.write_batches`/`preserved.write_scopes` in
+`<cacheDirectory>.preserved/knowledge-preserved.db`; overlapping physical
 paths or pack identities are rejected in a SQLite immediate transaction, including
-across cooperating connections sharing that cache. On Windows physical lock keys
+across cooperating connections sharing that preserved store. Index-cache deletion
+retains scopes, results and original-file backups; never delete the `.preserved`
+sibling during cache reconstruction. On Windows physical lock keys
 fold case, while protocol pack/concept identities remain case-sensitive.
 
 `commitWriteBatch(batch, documents)` accepts a nonempty **subset** of that scope.
@@ -131,10 +134,10 @@ identical. Every supplied document, path and hash is validated before source wri
 New content must be a valid marked OKF concept. A `base_sha256` is the exact file
 UTF-8 SHA-256 (case-insensitive hex), compatible with future Librarian proposals;
 null explicitly requires a new/absent file. It differs from normalized anchor SHA.
-Original and staged bytes plus a manifest are written only to the external cache
+Original and staged bytes plus a manifest are written only to external preserved storage
 under `write-batches/<id>/` before the first source write. No whole-pack serializer
 or frontmatter rewrite is involved. Staging directory physical containment is
-checked against the external cache, including pre-existing junction/symlink aliases.
+checked against that store, including pre-existing junction/symlink aliases.
 
 Base hashes are checked after staging and before each write. Final supplied file
 bytes are verified before committing metadata. Successful commits update only the
@@ -170,7 +173,7 @@ may observe intermediate files. Source roots must stay stable during a commit;
 path validation narrows aliases but cannot eliminate hostile path-replacement races.
 Crash/power loss can leave partial files and updating locks; the manifest aids
 recovery but durability across such failures was not demonstrated. Callers must
-serialize cooperating writes through the same cache/single-writer owner.
+serialize cooperating writes through the same preserved store/single-writer owner.
 
 ## Reproduction
 

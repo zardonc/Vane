@@ -1,7 +1,7 @@
 import type Database from 'better-sqlite3';
 import { withIndexedTrust } from '../store/trust.js';
 import { parseOkfDocument, type OkfDocument } from '../okf/index.js';
-import { readFreshness, type FreshnessReport } from '../freshness/index.js';
+import { readFreshness, type FreshnessReport, type FreshnessConfig } from '../freshness/index.js';
 
 export const KNOWLEDGE_TOKENIZER_VERSION = 'zh-CN-word-unicode61-v1';
 const segmenter = new Intl.Segmenter('zh-CN', { granularity: 'word' });
@@ -82,34 +82,40 @@ function pitfallScopeMatches(appliesTo: readonly string[], query: string, scope?
     return !!pathMatch || !!toolMatch || errorMatch;
   });
 }
-function exclusionReasons(document: OkfDocument, freshness: FreshnessReport, query: string, scope?: KnowledgeSearchScope): readonly string[] {
+type Eligibility = Pick<FreshnessConfig, 'status' | 'superseded' | 'pitfall' | 'appliesTo' | 'conflicted'> & { readonly layer: unknown };
+function eligibilityReasons(metadata: Eligibility, freshness: FreshnessReport, query: string, scope?: KnowledgeSearchScope): string[] {
   const reasons: string[] = [];
-  if (document.status !== 'stable') reasons.push(`lifecycle:${document.status}`);
-  if (document.supersededBy) reasons.push(`superseded-by:${String(document.frontmatter.superseded_by)}`);
-  if (document.type?.toLowerCase() === 'pitfall' && !pitfallScopeMatches(document.console.appliesTo, query, scope)) reasons.push('scope:pitfall-unmatched');
-  if (document.console.layer === 'L3' && freshness.mount?.state !== 'confirmed') reasons.push('mount:L3-unconfirmed');
-  else if (document.console.layer !== 'L2' && document.console.layer !== 'L3') reasons.push(`layer:${typeof document.console.layer === 'string' ? document.console.layer : 'unknown'}`);
+  if (metadata.status !== 'stable') reasons.push(`lifecycle:${metadata.status}`);
+  if (metadata.superseded) reasons.push('superseded');
+  if (metadata.pitfall && !pitfallScopeMatches(metadata.appliesTo, query, scope)) reasons.push('scope:pitfall-unmatched');
+  if (metadata.layer === 'L3' && freshness.mount?.state !== 'confirmed') reasons.push('mount:L3-unconfirmed');
+  else if (metadata.layer !== 'L2' && metadata.layer !== 'L3') reasons.push(`layer:${typeof metadata.layer === 'string' ? metadata.layer : 'unknown'}`);
   if (freshness.state !== 'fresh') reasons.push(`freshness:${freshness.state}`);
-  if (document.console.conflicted) reasons.push('extension-conflict');
+  if (metadata.conflicted) reasons.push('extension-conflict');
+  return reasons;
+}
+function exclusionReasons(document: OkfDocument, freshness: FreshnessReport, query: string, scope?: KnowledgeSearchScope): readonly string[] {
+  const reasons = eligibilityReasons({ status: document.status, layer: document.console.layer,
+    superseded: document.supersededBy !== null, pitfall: document.type?.toLowerCase() === 'pitfall',
+    appliesTo: document.console.appliesTo, conflicted: document.console.conflicted }, freshness, query, scope)
+    .map(reason => reason === 'superseded' ? `superseded-by:${String(document.frontmatter.superseded_by)}` : reason);
   return Object.freeze(reasons);
 }
 function sharedOverrides(db: Database.Database, query: string, scope?: KnowledgeSearchScope): ReadonlyMap<string, string> {
   const rows = db.prepare(`SELECT n.pack_id, n.concept_id, f.config_json, f.report_json FROM nodes n
     JOIN node_freshness f ON f.node_id=n.id WHERE f.state='fresh' ORDER BY n.pack_id COLLATE BINARY, n.concept_id COLLATE BINARY`)
     .all() as { pack_id: string; concept_id: string; config_json: string; report_json: string }[];
-  const documents = rows.map(row => ({ ...row, config: JSON.parse(row.config_json) as {
-    layer: string | null; status: string | null; overrides: string | null; superseded: boolean; pitfall: boolean; appliesTo: string[] } }));
+  const documents = rows.map(row => ({ ...row, config: JSON.parse(row.config_json) as FreshnessConfig,
+    report: JSON.parse(row.report_json) as FreshnessReport }));
   const shared = new Map<string, string[]>();
   for (const row of documents) {
-    if (row.config.layer !== 'L3' || row.config.status !== 'stable' || row.config.superseded
-      || (JSON.parse(row.report_json) as FreshnessReport).mount?.state !== 'confirmed') continue;
+    if (row.config.layer !== 'L3' || eligibilityReasons(row.config, row.report, query, scope).length) continue;
     const reference = `${row.pack_id}:${row.concept_id}`;
     const keys = shared.get(reference) ?? []; keys.push(JSON.stringify([row.pack_id, row.concept_id])); shared.set(reference, keys);
   }
   const result = new Map<string, string>();
   for (const row of documents) {
-    if (row.config.layer !== 'L2' || row.config.status !== 'stable' || row.config.superseded || !row.config.overrides
-      || row.config.pitfall && !pitfallScopeMatches(row.config.appliesTo, query, scope)) continue;
+    if (row.config.layer !== 'L2' || !row.config.overrides || eligibilityReasons(row.config, row.report, query, scope).length) continue;
     const targets = shared.get(row.config.overrides);
     if (targets?.length === 1 && !result.has(targets[0]!)) result.set(targets[0]!, `overridden:${row.pack_id}:${row.concept_id}`);
   }

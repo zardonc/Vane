@@ -1,7 +1,68 @@
-# P1R-02 / issue #19 — checkpoint 3
+# P1R-02 / issue #19 — implementation and review
+
+## Review-fix checkpoint
+
+The accepted implementation was committed and pushed as `4dca4f8`. The independent
+Standards and Spec reviews compare it and the review fixes against #18 (`ec7659d`).
+The following repairs are additional to the historical checkpoint receipts below.
+
+- Standards: external approval, environment, anchor and declaration reads now use
+  a captured snapshot prepared before SQLite writer transactions. A regression
+  opens a second real index from the evidence callback through refresh, search and
+  batch begin/abort. Foreign-workspace content receipts no longer suppress a valid
+  current L3 mount. Shared eligibility rules, a named recheck snapshot and explicit
+  content-change state address the three maintenance observations.
+- Spec: declared Markdown provenance must be covered by confirmed source/environment
+  dependencies before unanchored L2/L3 admission. Unsupported or uncovered declarations
+  remain unknown. Compatibility batch scopes/results and original backups now live
+  in `<cacheDirectory>.preserved`, alongside retired review observations; disposable
+  cache reconstruction retains recovery locks and cannot revive an old human review.
+  A legacy-cache upgrade regression verifies original backups and scopes survive
+  migration, repeated reopen and cache deletion without changing source Markdown.
+
+A fresh second review identified prefetch of foreign-workspace dependencies,
+interrupted backup-copy retries, and schema-8 configuration reuse after rebuild.
+All three reproduced through public opening/retrieval paths (`05-red.log` and
+`06-config-red.log`) and pass after the fixes (`07-rechecks-green.log`, 14 tests).
+Dependency capture now filters both content and mount receipts by current context;
+cache rebuild discards previous-schema captured configurations; interrupted copying
+accepts matching originals, retains differing copies and resumes after explicit
+reconciliation. Prior original Standards/Spec objections are resolved. A final
+independent recheck found **zero confirmed remaining Standards defects** and
+**zero confirmed remaining Spec defects** in the repairs and inspected affected
+paths. Both final rechecks used source inspection; parent-owned tests supply the
+dynamic validation. Broader original-fix coverage also relies on the prior reviews.
+
+The final default repository suite passed **194 tests with one live-provider skip**
+(`target/p1r19/review/12-full-final.log`, exit 0); T07 measured **903.994 ms** with the
+unchanged **1,000 ms** threshold and full 5,000-file read/hash/alias-check fixture.
+The legacy-upgrade and additional recheck regressions are included in that run.
+Typecheck, lint, build and whitespace checks passed. All **35** pre-existing files
+still match `target/p1r18/baseline.json` byte-for-byte.
+
+C6 on this source tree used 5,000 actual Markdown files / 102,954,983 source bytes,
+24 positive queries and two negative queries. Recall@20 was **1.0**, p95 was
+**3,591.951 ms**, and neither negative query returned a hit (`11-c6-final.log`, exit 0).
+Each query retains complete snapshot reads and hashes. Declared-fact lookup p95
+was **2.303 ms**, with 12 snapshots, 24 declaration-file reads and zero Git probes;
+discovery p95 was **360.383 ms**. These counters do not establish physical I/O savings.
+
+Earlier review validation remains retained: `01-full.log` had an outdated staging
+fixture failure (corrected to the preserved path); `02-full.log` had T07 1,011.858 ms
+and an ACP cleanup timeout. The latest complete run passed both with their original
+deadlines. A subsequent `09-full.log` passed all 193 correctness tests with one live
+skip but T07 measured 1,161.520 ms. The same-corpus diagnostic afterward measured
+807.709 ms total, 728.374 ms full source read and 79.335 ms remaining work
+(`10-profile.json`). The final complete run passed after the benchmark and review
+commands finished. No single cause for the timing/cleanup variability is established.
+Windows is verified locally; macOS and hosted CI remain unverified. #19 stays open
+pending its platform acceptance, and this receipt does not claim dual-platform completion.
+
+## Published implementation checkpoint 3
 
 Parent: spec #17. Local validation date: 2026-12-27. Published base: `ec7659d`.
-Checkpoint 3 remains uncommitted for the user's requested acceptance review.
+Checkpoint 3 was committed and pushed as `4dca4f8` to PR #16 after the user's
+acceptance review. Standards and Spec reviews use the published #18 base `ec7659d`.
 The complete file-hash receipt is `target/p1r19/checkpoint-3.json`; the base commit
 alone does not identify this tree. Earlier checkpoints and failed runs are retained.
 
@@ -70,8 +131,8 @@ git diff --check
 
 No macOS run or live-provider acceptance is claimed. This repository currently has
 no GitHub Actions workflow; local Windows evidence does not satisfy the design's
-dual-platform requirement. #19 stays open at this reviewable checkpoint; all its
-changes remain uncommitted and unpushed, and external approvals stay caller-owned.
+dual-platform requirement. #19 stays open pending the remaining platform acceptance;
+its implementation is published, and external approvals stay caller-owned.
 
 The retained failure logs include the checkpoint-2 T07/cleanup failures, the
 1,171.105/1,092.290 ms competing-workload runs, the 1,026 ms focused runs, and a

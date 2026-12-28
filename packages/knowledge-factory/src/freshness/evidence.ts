@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { normalizeConceptId } from '../okf/paths.js';
 import type { AnchorSourcePort, FreshnessState } from './anchors.js';
+import type { DeclaredProvenance } from './provenance.js';
 
 export interface KnowledgeContext {
   readonly workspaceId: string;
@@ -52,21 +53,31 @@ export function contentEvidence(options: {
   port: KnowledgeEvidencePort | undefined; confirmations: readonly KnowledgeContentConfirmation[];
   sources: AnchorSourcePort | undefined; sourceHashes: Map<string, string | null>;
   fallback: KnowledgeContentConfirmation | undefined;
+  declared?: DeclaredProvenance;
 }): ContentEvidence | null {
   const { port } = options;
   if (!port) return null;
-  let matches = options.confirmations.filter(value => Array.isArray(value.key) && value.key[0] === options.key[0]
+  const matches = options.confirmations.filter(value => Array.isArray(value.key) && value.key[0] === options.key[0]
     && typeof value.key[1] === 'string' && normalizeConceptId(value.key[1]) === options.key[1]);
-  if (!matches.length && options.fallback) matches = [options.fallback];
-  if (!matches.length) return null;
-  const applicable = matches.filter(value => sameContext(value.context, port.context));
+  let applicable = matches.filter(value => sameContext(value.context, port.context));
+  if (!applicable.length && options.fallback && sameContext(options.fallback.context, port.context)) applicable = [options.fallback];
+  if (!matches.length && !applicable.length) return null;
   if (applicable.length !== 1) return { state: 'unknown', notices: ['Content confirmation is missing or ambiguous for the current workspace/source/environment'] };
   const baseline = applicable[0]!;
   if (typeof baseline.approvalRef !== 'string' || !baseline.approvalRef.trim() || !isEvidenceHash(baseline.sha256)
     || !Array.isArray(baseline.dependencies)) return { state: 'unknown', notices: ['Invalid approved content baseline'] };
   const notices: string[] = [];
-  if (baseline.sha256.toLowerCase() !== options.sha256) notices.push('Confirmed knowledge content changed');
+  let changed = baseline.sha256.toLowerCase() !== options.sha256;
+  if (changed) notices.push('Confirmed knowledge content changed');
   let unknown = false;
+  if (options.declared?.invalid) { unknown = true; notices.push('Unsupported or invalid declared provenance'); }
+  for (const required of options.declared?.dependencies ?? []) {
+    if (!baseline.dependencies.some(value => value?.kind === required.kind && (required.kind === 'source'
+      ? value.kind === 'source' && value.packId === required.packId && value.path === required.path
+      : value.kind === 'environment' && value.name === required.name))) {
+      unknown = true; notices.push('Declared provenance lacks a confirmed dependency baseline');
+    }
+  }
   for (const dependency of baseline.dependencies) {
     if (!dependency || typeof dependency !== 'object' || !isEvidenceHash(dependency.sha256)) { unknown = true; notices.push('Invalid declared dependency baseline'); continue; }
     let actual: string | null;
@@ -81,11 +92,11 @@ export function contentEvidence(options: {
     } else if (dependency.kind === 'environment' && typeof dependency.name === 'string' && dependency.name) actual = port.environment?.(dependency.name) ?? null;
     else { unknown = true; notices.push('Unknown declared dependency'); continue; }
     if (actual === null || !isEvidenceHash(actual)) { unknown = true; notices.push('Declared dependency is missing or unknown'); }
-    else if (actual.toLowerCase() !== dependency.sha256.toLowerCase()) notices.push('Declared dependency changed');
+    else if (actual.toLowerCase() !== dependency.sha256.toLowerCase()) { changed = true; notices.push('Declared dependency changed'); }
   }
   if (options.pitfall && (!baseline.dependencies.some(value => value?.kind === 'source')
     || !baseline.dependencies.some(value => value?.kind === 'environment'))) {
     unknown = true; notices.push('Pitfall requires applicable source and environment evidence');
   }
-  return { state: unknown ? 'unknown' : notices.length ? 'stale' : 'fresh', notices };
+  return { state: unknown ? 'unknown' : changed ? 'stale' : 'fresh', notices };
 }
