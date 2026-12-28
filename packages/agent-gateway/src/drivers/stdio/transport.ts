@@ -100,8 +100,10 @@ export class StdioTransport {
     let timer: NodeJS.Timeout | undefined;
     let phase = 'inspect';
     let killExitCode: number | null = null;
+    let remainingOwned: number[] = [];
     const deadline = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('cleanup_timeout', {
-      cause: { phase, killExitCode, exitCode: this.child.exitCode, signalCode: this.child.signalCode },
+      cause: { phase, killExitCode, exitCode: this.child.exitCode, signalCode: this.child.signalCode,
+        remainingOwned: [...remainingOwned] },
     })), 5000); });
     try {
       if (this.processId && this.child.exitCode === null && this.child.signalCode === null) {
@@ -117,13 +119,18 @@ export class StdioTransport {
           phase = 'wait-close';
           await Promise.race([this.completion, deadline]);
           phase = 'verify-owned';
-          while (owned.some((pid) => {
+          const alive = (pid: number) => {
             try { process.kill(pid, 0); return true; }
             catch (error) {
               if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
               throw new Error('cleanup_inspection_failed', { cause: error });
             }
-          })) await Promise.race([new Promise<void>((resolve) => setTimeout(resolve, 10)), deadline]);
+          };
+          for (;;) {
+            remainingOwned = owned.filter(alive);
+            if (!remainingOwned.length) break;
+            await Promise.race([new Promise<void>((resolve) => setTimeout(resolve, 10)), deadline]);
+          }
           if (!inspected) throw new Error('cleanup_inspection_failed');
         } else {
           try { process.kill(-this.processId, 'SIGKILL'); } catch { this.child.kill('SIGKILL'); }
