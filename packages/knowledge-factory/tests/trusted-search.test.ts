@@ -100,6 +100,35 @@ test('retrieval rechecks source bytes and knowledge lifecycle without an explici
   } finally { index.close(); rmSync(f.root, { recursive: true, force: true }); }
 });
 
+test('context inventory rechecks sources and preserves the same admission reasons as retrieval', () => {
+  const f = fixture();
+  f.documents.push(rule('a-draft', 'status: draft\n'), rule('z-safe'));
+  const index = openKnowledgeIndex(f.options);
+  try {
+    expect(index.search('').hits).toEqual([]);
+    expect(index.inspectKnowledge().hits.map(hit=>hit.document.key)).toEqual([['project','z-safe']]);
+    const inspected = index.inspectKnowledge('', {mode:'inspect'});
+    expect(inspected.hits.find(hit=>hit.document.conceptId==='a-draft')?.exclusionReasons).toContain('lifecycle:draft');
+    writeFileSync(join(f.source,'code.txt'),'before\nchanged\nafter');
+    expect(index.inspectKnowledge().hits).toEqual([]);
+    expect(index.inspectKnowledge('', {mode:'inspect'}).hits.find(hit=>hit.document.conceptId==='z-safe'))
+      .toMatchObject({freshness:{state:'stale'},exclusionReasons:expect.arrayContaining(['freshness:stale'])});
+  } finally { index.close(); rmSync(f.root,{recursive:true,force:true}); }
+});
+
+test('a pinned concept can be inspected beyond the inventory limit without bypassing lifecycle checks', () => {
+  const f = fixture();
+  for(let i=0;i<105;i++)f.documents.push(rule(`a${String(i).padStart(3,'0')}`));
+  f.documents.push(rule('z-pinned','status: draft\n'));
+  const index=openKnowledgeIndex(f.options);
+  try {
+    const result=index.inspectKnowledge('',{mode:'inspect',keys:[['project','z-pinned']]});
+    expect(result.hits.map(hit=>hit.document.key)).toEqual([['project','z-pinned']]);
+    expect(result.hits[0]?.exclusionReasons).toContain('lifecycle:draft');
+    expect(index.inspectKnowledge('',{keys:[['project','z-pinned']]}).hits).toEqual([]);
+  } finally {index.close();rmSync(f.root,{recursive:true,force:true});}
+});
+
 test('an upstream write batch excludes dependent rules until it settles', () => {
   const f = fixture(); f.documents.push(rule('upstream'), rule('dependent', '', 'L2',
     '  relations: [{type: depends_on, target: upstream.md}]\n'));

@@ -38,6 +38,8 @@ export interface KnowledgeIndex extends WriteBatchPort {
   readonly getConcept: (key: readonly [string, string]) => OkfDocument | null;
   readonly getFreshness: (key: readonly [string, string]) => FreshnessReport | null;
   readonly search: (query: string, budget?: SearchBudget) => KnowledgeSearchResult;
+  /** Current, bounded concept inventory with the same admission rules as search. */
+  readonly inspectKnowledge: (query?: string, budget?: SearchBudget) => KnowledgeSearchResult;
   readonly previewMount: (packId: string) => KnowledgeMountPreview;
   readonly lookup_facts: (query?: string, budget?: FactLookupBudget) => FactLookupResult;
   readonly close: () => void;
@@ -191,6 +193,12 @@ export function openKnowledgeIndex(options: {
         })) }) : result;
       },
       previewMount: (packId: string) => previewMount(options.sources.read(), packId, options.evidence, options.anchorSources),
+      inspectKnowledge: (query = '', budget?: SearchBudget) => {
+        const inputs = prepareSnapshot(options.sources.read());
+        const snapshot = captureRecheck(db, inputs, options.anchorSources, options.evidence);
+        db.transaction(() => { updateSnapshot(db, inputs); refreshFreshness(db, snapshot.sources, snapshot.evidence, snapshot.configurations); })();
+        return searchKnowledge(db, query, budget, true);
+      },
       lookup_facts: (query?: string, budget?: FactLookupBudget) => lookupFacts(db, options.projectFacts, query, budget),
       close: () => { db.close(); },
     });

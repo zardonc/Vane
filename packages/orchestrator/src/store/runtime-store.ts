@@ -18,6 +18,7 @@ export class RuntimeStore {
     try {
       this.db.pragma('journal_mode = WAL');
       this.db.pragma('synchronous = FULL');
+      if (process.platform === 'darwin') this.db.pragma('fullfsync = ON');
       this.db.pragma('busy_timeout = 5000');
       this.db.pragma('foreign_keys = ON');
       this.db.transaction(() => this.db.exec(`
@@ -63,12 +64,14 @@ export class RuntimeStore {
       synchronous: this.db.pragma('synchronous', { simple: true }) as number,
       busyTimeout: this.db.pragma('busy_timeout', { simple: true }) as number,
       foreignKeys: this.db.pragma('foreign_keys', { simple: true }) as number,
+      fullfsync: this.db.pragma('fullfsync', { simple: true }) as number,
     };
   }
   putProject(project: ProjectRecord): void {
     this.db.prepare('INSERT INTO projects VALUES (?, ?) ON CONFLICT(project_id) DO UPDATE SET data_json = excluded.data_json').run(project.id, JSON.stringify(project));
   }
   getProject(id: string): ProjectRecord | undefined { return this.readJson<ProjectRecord>('projects', 'project_id', id); }
+  listProjects(): readonly ProjectRecord[] { return this.listJson<ProjectRecord>('projects'); }
   putTask(task: TaskBinding): void {
     this.db.prepare('INSERT INTO tasks VALUES (?, ?, ?) ON CONFLICT(task_id) DO UPDATE SET project_id = excluded.project_id, data_json = excluded.data_json').run(task.id, task.projectId, JSON.stringify(task));
   }

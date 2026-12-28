@@ -14,6 +14,8 @@ export interface SearchBudget {
   /** Inspection exposes excluded knowledge with reasons; default retrieval admits current L2/confirmed L3. */
   readonly mode?: 'default' | 'inspect';
   readonly scope?: KnowledgeSearchScope;
+  /** Explicit concept selection for context inspection, with the same safety checks. */
+  readonly keys?: readonly (readonly [string, string])[];
 }
 export interface KnowledgeSearchScope {
   readonly paths?: readonly string[];
@@ -22,7 +24,7 @@ export interface KnowledgeSearchScope {
 }
 export interface KnowledgeSearchHit {
   readonly document: OkfDocument;
-  readonly match: 'literal' | 'fts';
+  readonly match: 'literal' | 'fts' | 'browse';
   readonly freshness: FreshnessReport;
   readonly exclusionReasons: readonly string[];
 }
@@ -121,18 +123,24 @@ function sharedOverrides(db: Database.Database, query: string, scope?: Knowledge
   }
   return result;
 }
-export function searchKnowledge(db: Database.Database, text: string, budget: SearchBudget = {}): KnowledgeSearchResult {
+export function searchKnowledge(db: Database.Database, text: string, budget: SearchBudget = {}, browse = false): KnowledgeSearchResult {
   if (budget.mode && budget.mode !== 'default' && budget.mode !== 'inspect') throw new Error('Unknown search mode');
   const limit = bounded(budget.limit, 20, 100);
   const scanLimit = bounded(budget.literalScanLimit, 1000, 10_000);
   if (text.length > 512 || text.includes('\0')) throw new RangeError('Search query exceeds 512 UTF-16 units or contains NUL');
   const query = text.trim();
-  if (!query) return Object.freeze({ hits: Object.freeze([]), literalScanTruncated: false, ftsScanTruncated: false });
-  const fts = ftsRows(db, query, scanLimit + 1);
-  const scanned = db.prepare('SELECT * FROM nodes ORDER BY pack_id COLLATE BINARY, concept_id COLLATE BINARY LIMIT ?')
-    .all(scanLimit + 1) as SearchRow[];
+  if (budget.keys && (!browse || !budget.keys.length || budget.keys.length > 100
+    || budget.keys.some(key=>!Array.isArray(key)||key.length!==2||key.some(value=>typeof value!=='string'||!value||value.length>512))))
+    throw new RangeError('Concept inspection requires 1..100 explicit keys');
+  if (!query && !browse) return Object.freeze({ hits: Object.freeze([]), literalScanTruncated: false, ftsScanTruncated: false });
+  const fts = query ? ftsRows(db, query, scanLimit + 1) : [];
+  const where = budget.keys ? `WHERE ${budget.keys.map(()=>'(pack_id=? AND concept_id=?)').join(' OR ')}` : '';
+  const scanned = db.prepare(`SELECT * FROM nodes ${where} ORDER BY pack_id COLLATE BINARY, concept_id COLLATE BINARY LIMIT ?`)
+    .all(...(budget.keys?.flatMap(key=>[...key])??[]), scanLimit + 1) as SearchRow[];
   const overridden = sharedOverrides(db, query, budget.scope);
-  const candidates = mergeHits(fts.slice(0, scanLimit), scanned.slice(0, scanLimit), { query }).map(hit => {
+  const selected = browse ? scanned.slice(0, scanLimit).map(row => ({ document: parseOkfDocument({ packId: row.pack_id,
+    relPath: row.rel_path, source: row.source }), match: 'browse' as const })) : mergeHits(fts.slice(0, scanLimit), scanned.slice(0, scanLimit), { query });
+  const candidates = selected.map(hit => {
     const document = withIndexedTrust(db, hit.document);
     const freshness = readFreshness(db, document.key!)!;
     const override = overridden.get(JSON.stringify(document.key));
