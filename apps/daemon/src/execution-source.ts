@@ -103,6 +103,11 @@ function reference(node:Identifier,parent:Node|undefined,declarations:Set<Node>)
   if((parent?.type==='LabeledStatement'||parent?.type==='BreakStatement'||parent?.type==='ContinueStatement')&&parent.label===node)return false;
   return true;
 }
+function propertyName(key:Node,computed:boolean):string|null {
+  if(!computed&&key.type==='Identifier')return key.name;
+  if(key.type==='Literal'&&(typeof key.value==='string'||typeof key.value==='number'))return String(key.value);
+  return null;
+}
 /** Syntax-only coverage of inspected CJS sources. Inert text never supplies dependencies. */
 export function executionSourceDependencies(source:string):{readonly covered:boolean;readonly requires:readonly string[]} {
   let root:Node;
@@ -115,8 +120,12 @@ export function executionSourceDependencies(source:string):{readonly covered:boo
   for(const [node,parent] of syntaxNodes(root)){
     if(node.type==='ThisExpression'||node.type==='WithStatement'||node.type==='MetaProperty'||node.type==='ImportExpression')covered=false;
     if(node.type==='MemberExpression'){
-      const property=!node.computed&&node.property.type==='Identifier'?node.property.name:node.property.type==='Literal'?node.property.value:null;
-      if(property===null||forbiddenMembers.has(String(property)))covered=false;
+      const property=propertyName(node.property,node.computed);
+      if(property===null||forbiddenMembers.has(property))covered=false;
+    }
+    if(node.type==='Property'&&parent?.type==='ObjectPattern'){
+      const property=propertyName(node.key,node.computed);
+      if(property===null||forbiddenMembers.has(property))covered=false;
     }
     if(node.type!=='Identifier'||!reference(node,parent,declarations)||resolveBinding(node.name,scopes.get(node)))continue;
     if(node.name==='require'){

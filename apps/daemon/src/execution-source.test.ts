@@ -12,6 +12,7 @@ test.each([
   "const test=require('node:test');function double(test){return test*2;}test('lexical helper',()=>require('node:assert/strict').equal(double(2),4));",
   "const test=require('node:test');{const test=()=>1;test();}test('lexical block',()=>require('node:assert/strict').equal(1,1));",
   "function answer(value=1){var extra=1;return value+extra;}require('node:test')('default helper',()=>require('node:assert/strict').equal(answer()+Object.keys({a:1}).length,3));",
+  "const {answer}={answer:42};require('node:test')('local pattern',()=>require('node:assert/strict').equal(answer,42));",
 ])('execution source coverage ignores inert text and accepts closed local helpers: %s', source => {
   const root = mkdtempSync(join(tmpdir(), 'vane-source-coverage-'));
   try {
@@ -37,6 +38,9 @@ test.each([
   "class Local{static{var process={};}}require('node:test')('static block',()=>require('node:assert/strict').ok(process.pid>0));",
   "class Local{static{let process={};}}require('node:test')('static lexical block',()=>require('node:assert/strict').ok(process.pid>0));",
   "const build=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(()=>{}),'constructor').value;const input=build('return process')();require('node:test')('reflection',()=>require('node:assert/strict').ok(input.pid>0));",
+  "const {constructor:build}=()=>{};const input=build('return process')();require('node:test')('pattern reflection',()=>require('node:assert/strict').ok(input.pid>0));",
+  "const {['con'+'structor']:build}=()=>{};const input=build('return process')();require('node:test')('computed pattern',()=>require('node:assert/strict').ok(input.pid>0));",
+  "const {getPrototypeOf:proto,getOwnPropertyDescriptor:descriptor}=Object;const build=descriptor(proto(()=>{}),'constructor').value;require('node:test')('method pattern',()=>require('node:assert/strict').ok(build('return process')().pid>0));",
 ])('execution source coverage still excludes unbound inputs: %s', source => {
   const root = mkdtempSync(join(tmpdir(), 'vane-source-unbound-'));
   try {
