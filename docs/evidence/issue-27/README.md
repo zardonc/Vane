@@ -49,3 +49,63 @@ confirmed stop; this change does not implement automatic same-workspace recovery
 R09/#26 human T02 acceptance remains deferred. Production `code_write`, R11 and R14
 remain closed. This receipt records implementation and engineering evidence, not human
 acceptance of the complete cross-platform writing gate.
+
+## Independent review repairs (2026-12-29)
+
+Repair work started clean at integration `00beb3cb7c9881e067c655479c0e25223e8f892a87aa627a2feaab517d5c7bc5`,
+tree `91e02813736761772084c3ecffcb92f4c4ec0cef977f5f879e4c4e5e14e8055e`.
+The complete independent Spec report (six findings) and Standards report (five
+findings) remain separate inputs in the repair receipt. Overlapping ownership and
+macOS-history findings share a fix, not a combined verdict.
+
+The repair preserves historical member identities and checks their actual exit;
+binds controllers to the durable six-field execution identity and actual Driver
+runtime; retains the configured graceful interval after acknowledgement; replaces
+the Replay/unrelated-process exercise with a real native-owned Codex adapter and
+provider/service descendants; declares all three CLI Git staging dependencies;
+and uses workspace-root sidecars plus the existing OS lock instead of writing a
+global JSON ownership registry. The old global records remain preserved/read-only
+pending daemon reconciliation. Records now use synchronized atomic replacement,
+and native errors are stable, sanitized and operation-correlated. The duplicate TS
+deadline predicate is shared while preserving boundary validation.
+
+Additional public regressions cover rejecting a newer turn identity before actual
+Driver dispatch and preserving owner discovery after a physical directory moves
+between registered roots. The TS authority supplies that root inventory; the
+native command scans bounded local sidecars by physical identity. Unknown/offline
+inventory does not authorize takeover, and unregistered root migration is outside
+this engineering evidence.
+
+Causal red/green logs, complete commands, source patches, exact final tree/head
+and the separate eleven-item resolution receipt are retained under ignored
+`target/issue-27-review-fixes`. Initial historical command `indexTreeBeforeEdits`
+fields describe the then-unmodified Git index; final validation `tree` fields are
+actual working-source snapshots constructed using a private index. Retained older
+`target/issue-27` evidence has not been reset or removed.
+
+macOS has only static cross-target evidence in this repair. Its escaped-descendant
+process test must run on a real macOS host. No OS sandbox/Git metadata enforcement,
+arbitrary hidden-service control, automatic same-workspace takeover or power-loss
+acceptance is claimed. R09/#26 human T02 remains deferred; production code_write,
+R11 and R14 remain disabled. Repair completion does not close any issue or assert
+human/platform acceptance.
+
+Final repair validation is **not green**. Windows native validation passed 25
+tests (9 locks and 16 runtime/process tests); its tested native source is identical
+to the final repair source. TS build/lint, Rust format, Windows Clippy and macOS
+all-target Clippy passed. The exact-source two-worker TS run returned 209 passed,
+68 failed and 2 skipped: 22 existing cleanup failures, 44 daemon acceptance
+failures, one owned-fixture RPC startup timeout and T07 at 1097.776 ms against the
+unchanged 1000 ms limit. An earlier source tree passed 276 tests and 2 skips;
+that result is not acceptance of this final source.
+
+The final serial public Driver/process recheck returned 48 passed and 6 failed;
+all six new runtime tests passed, while six existing native-contract tests failed
+with `cleanup_inspection_failed`. The existing unowned cleanup algorithm matches
+integration after local-alias/whitespace normalization. Its direct CIM dependency
+probe timed out after 2620 ms with the unchanged 2500 ms budget. A bounded
+two-worker recheck passed the owned-controller reconstruction and daemon startup
+cases, but T07 still failed at 1419.122 ms. These observations do not establish
+the cause of all full-suite failures or replace full-suite acceptance. Complete
+failed logs and exact commands remain in `target/issue-27-review-fixes`; no
+deadline, assertion, identity check or physical-stop guarantee was relaxed.

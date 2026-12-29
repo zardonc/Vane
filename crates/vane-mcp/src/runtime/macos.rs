@@ -378,7 +378,11 @@ impl Owned {
     }
     pub fn stopped(&self) -> io::Result<bool> {
         self.reap()?;
-        Ok(self.members()?.is_empty() && self.reaped.get())
+        let current = self.members()?;
+        let known_exited = self.known.borrow().iter().try_fold(true, |all, member| {
+            Ok::<_, io::Error>(has_exited(member)? && all)
+        })?;
+        Ok(current.is_empty() && self.reaped.get() && known_exited)
     }
     fn reap(&self) -> io::Result<()> {
         if !self.reaped.get() {

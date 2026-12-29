@@ -2,16 +2,54 @@ import { test, expect } from 'vitest';
 import { mkdtemp, mkdir, readFile, access } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { NativeRuntimePlatform, OwnedExecutionController } from '../src/runtime/platform.js';
-import { ReplayDriver } from '../src/driver/replay.js';
-import type { ExecutionIdentity } from '../src/driver/contracts.js';
+import { CodexAppServerDriver } from '../src/drivers/codex/index.js';
+import type { ExecutionIdentity, TurnHandle } from '../src/driver/contracts.js';
 
-const supported = process.platform === 'win32' || process.platform === 'darwin';
-const binary = resolve('target/debug', process.platform === 'win32' ? 'vane-mcp.exe' : 'vane-mcp');
-const identity: ExecutionIdentity = { workspaceId: 'workspace', ownerIncarnation: 'owner', runId: 'run', runEpoch: 1, expectedTurnId: 'turn', requirementRevision: 1 };
-async function fixture() { const parent=resolve('target/issue-27/ts-fixtures');await mkdir(parent,{recursive:true});return mkdtemp(join(parent,'runtime-')); }
-async function barrier(path:string) { const end=Date.now()+5000;while(true) {try {await access(path);return;}catch {if(Date.now()>=end)throw new Error('fixture_barrier_timeout');await new Promise(resolve=>setTimeout(resolve,10));}} }
+const supported=process.platform==='win32'||process.platform==='darwin';
+const binary=resolve('target/debug',process.platform==='win32'?'vane-mcp.exe':'vane-mcp');
+const identity:ExecutionIdentity={workspaceId:'workspace',ownerIncarnation:'owner',runId:'run',runEpoch:1,expectedTurnId:'turn',requirementRevision:1};
+async function fixture(){const parent=resolve('target/issue-27/ts-fixtures');await mkdir(parent,{recursive:true});return mkdtemp(join(parent,'runtime-'));}
+async function barrier(path:string){const end=Date.now()+5000;while(true){try{await access(path);return;}catch{if(Date.now()>=end)throw new Error('fixture_barrier_timeout');await new Promise(resolve=>setTimeout(resolve,10));}}}
+const providerScript=`
+const fs=require('node:fs'),net=require('node:net'),readline=require('node:readline');
+const service=net.createServer();service.listen(0,'127.0.0.1',()=>fs.writeFileSync('provider-ready',JSON.stringify({pid:process.pid,port:service.address().port})));
+require('node:child_process').spawn(process.execPath,['-e',"const s=require('node:net').createServer();s.listen(0,'127.0.0.1',()=>require('node:fs').writeFileSync('descendant-ready',JSON.stringify({pid:process.pid,port:s.address().port})))"],{stdio:'ignore',detached:process.platform==='win32'});
+const send=value=>process.stdout.write(JSON.stringify(value)+'\\n');
+readline.createInterface({input:process.stdin}).on('line',line=>{const message=JSON.parse(line);
+if(message.method==='initialize')send({id:message.id,result:{}});
+if(message.method==='thread/start')send({id:message.id,result:{thread:{id:'fixture-thread'}}});
+if(message.method==='turn/start'){send({id:message.id,result:{turn:{id:'fixture-turn'}}});send({method:'item/agentMessage/delta',params:{threadId:'fixture-thread',turnId:'fixture-turn',delta:'actual-provider'}});}
+if(message.method==='turn/interrupt'){send({id:message.id,result:{}});setTimeout(()=>{fs.writeFileSync('graceful-finished','yes');process.exit(0)},350);}
+});`;
+function driverAt(root:string){
+  const platform=new NativeRuntimePlatform(binary);
+  return new CodexAppServerDriver({command:process.execPath,args:['-e',providerScript],timeoutMs:5000,
+    owned:{platform,request:{operationId:identity.runId,ownerIncarnation:identity.ownerIncarnation,workspaceId:identity.workspaceId,executionIdentity:identity,
+      recordPath:join(root,'owner.json'),command:process.execPath,args:['-e',providerScript],cwd:root,mode:'cooperative',purpose:'engineering',cliGitDependencies:{gitAdd:false,gitCommit:false,indexLock:false}}}});
+}
+async function driverFixture(){
+  const root=await fixture();const driver=driverAt(root);
+  const session=await driver.startSession({taskId:'task',runnerId:'runner',cwd:root});
+  try {
+    const turn=await driver.startTurn(session,{identity,prompt:'fixture'});
+    const stream=turn.events[Symbol.asyncIterator]();await stream.next();
+    expect((await stream.next()).value).toMatchObject({type:'text_delta',text:'actual-provider'});
+    await barrier(join(root,'provider-ready'));await barrier(join(root,'descendant-ready'));
+    const runtime=driver.ownedRuntimeFor(turn);expect(runtime).toBeDefined();
+    return {root,driver,session,turn,stream,runtime:runtime!};
+  }catch(error){await driver.closeSession(session);throw error;}
+}
+function late(turn:TurnHandle){return {type:'write_receipt' as const,operationId:'late',path:'file',identity,sessionId:turn.sessionId,sequence:3};}
 
-test.skipIf(!supported)('public native port records ownership before release and rejects production code-write', async () => {
+test.skipIf(!supported)('a public native-bound Driver rejects a newer execution before sending its turn',async()=>{
+  const root=await fixture();const driver=driverAt(root);const session=await driver.startSession({taskId:'task',runnerId:'runner',cwd:root});
+  try {
+    const result=await driver.startTurn(session,{identity:{...identity,runEpoch:2,expectedTurnId:'next',requirementRevision:2},prompt:'must not dispatch'}).then(()=> 'dispatched', (error:Error)=>error.message);
+    expect(result).toBe('OWNED_EXECUTION_BINDING_MISMATCH');
+  }finally{await driver.closeSession(session);}
+});
+
+test.skipIf(!supported)('public native port records ownership before release and rejects production code-write',async()=>{
   const port=new NativeRuntimePlatform(binary);const root=await fixture();
   const request={operationId:identity.runId,ownerIncarnation:identity.ownerIncarnation,workspaceId:identity.workspaceId,
     recordPath:join(root,'owner.json'),command:process.execPath,args:['-e',"require('node:fs').writeFileSync('ran','yes');setInterval(()=>{},1000)"],cwd:root,mode:'cooperative' as const,purpose:'engineering' as const};
@@ -22,27 +60,58 @@ test.skipIf(!supported)('public native port records ownership before release and
     await expect(access(join(root,'ran'))).rejects.toThrow();
     await owned.release();await barrier(join(root,'ran'));
     expect(await owned.stop({graceMs:0,deadlineMs:2000})).toMatchObject({writerStopped:true,takeoverAllowed:false,codeWriteAuthorized:false});
-  } finally { await owned.close(); }
+  }finally{await owned.close();}
 });
 
-test.skipIf(!supported)('public AgentDriver stop fences dispatch and late receipts before physical exit', async () => {
-  const port=new NativeRuntimePlatform(binary);const root=await fixture();
-  const runtime=await port.start({operationId:identity.runId,ownerIncarnation:identity.ownerIncarnation,workspaceId:identity.workspaceId,
-    recordPath:join(root,'owner.json'),command:process.execPath,args:['-e',"require('node:fs').writeFileSync('ran','yes');setInterval(()=>{},1000)"],cwd:root,mode:'cooperative',purpose:'engineering'});
-  const driver=new ReplayDriver([{type:'permission_requested',request:{requestId:'wait',description:'fixture barrier'}},{type:'write_receipt',operationId:'late',path:'file'}]);
-  const session=await driver.startSession({taskId:'task',runnerId:'runner',cwd:root});
-  const turn=await driver.startTurn(session,{identity,prompt:'fixture',onPermission:()=>new Promise(()=>{})});
-  const audited:unknown[]=[];const controller=new OwnedExecutionController(driver,turn,runtime,event=>audited.push(event));
+test.skipIf(!supported)('actual public Codex provider and descendant belong to the native runtime that stops their services',async()=>{
+  const f=await driverFixture();
   try {
-    await runtime.release();await barrier(join(root,'ran'));
-    const stream=turn.events[Symbol.asyncIterator]();await stream.next();await stream.next();
+    const provider=JSON.parse(await readFile(join(f.root,'provider-ready'),'utf8')) as {pid:number;port:number};
+    const descendant=JSON.parse(await readFile(join(f.root,'descendant-ready'),'utf8')) as {pid:number;port:number};
+    const members=(await f.runtime.inspect()).members!;
+    expect(f.runtime.starting).toMatchObject({cliCompatibility:'declared_no_git_metadata_write',gitMetadataReadOnly:false,codeWriteAuthorized:false});
+    expect(members.some(member=>member.pid===provider.pid)).toBe(true);
+    expect(members.some(member=>member.pid===descendant.pid)).toBe(true);
+    expect(members).toContainEqual(f.runtime.starting.process);
+    const controller=new OwnedExecutionController(f.driver,f.turn,f.runtime,()=>{});
+    expect(await controller.stop(identity,{graceMs:1000,deadlineMs:2000})).toMatchObject({writerStopped:true});
+    for(const port of [provider.port,descendant.port])await expect(fetch(`http://127.0.0.1:${port}`)).rejects.toThrow();
+    expect((await f.runtime.inspect()).exitCode).not.toBeNull();
+  }finally{await f.driver.closeSession(f.session);}
+});
+
+test.skipIf(!supported)('public AgentDriver stop fences dispatch and late receipts before physical exit',async()=>{
+  const f=await driverFixture();const audited:unknown[]=[];
+  const controller=new OwnedExecutionController(f.driver,f.turn,f.runtime,event=>audited.push(event));
+  try {
     await expect(controller.stop({...identity,runEpoch:0},{graceMs:10,deadlineMs:2000})).rejects.toThrow('stale_identity');
     expect(controller.canDispatch(identity)).toBe(true);
     const stopped=controller.stop(identity,{graceMs:10,deadlineMs:2000});
-    expect(controller.canDispatch(identity)).toBe(false);
-    expect(controller.accept({type:'write_receipt',operationId:'late',path:'file',identity,sessionId:session.sessionId,sequence:3})).toBe(false);
-    expect(audited).toHaveLength(1);
+    expect(controller.canDispatch(identity)).toBe(false);expect(controller.accept(late(f.turn))).toBe(false);expect(audited).toHaveLength(1);
     expect(await stopped).toMatchObject({writerStopped:true,takeoverAllowed:false});
-    expect((await stream.next()).value).toMatchObject({type:'turn_completed',status:'interrupted'});
-  } finally {await runtime.close();await driver.closeSession(session);}
+    expect((await f.stream.next()).value).toMatchObject({type:'turn_completed',status:'interrupted'});
+  }finally{await f.driver.closeSession(f.session);}
+});
+
+test.skipIf(!supported)('reconstructing a public controller preserves an unknown stop fence and rejects a newer execution',async()=>{
+  const f=await driverFixture();const survivor=await driverFixture();
+  try {
+    await f.runtime.trackService(survivor.runtime.starting.process!);
+    const original=new OwnedExecutionController(f.driver,f.turn,f.runtime,()=>{});
+    expect(await original.stop(identity,{graceMs:0,deadlineMs:100})).toMatchObject({type:'unknown',writerStopped:false});
+    expect((await survivor.runtime.inspect()).members).toContainEqual(survivor.runtime.starting.process);
+    const audited:unknown[]=[];const restored=new OwnedExecutionController(f.driver,f.turn,f.runtime,event=>audited.push(event));
+    expect(restored.canDispatch(identity)).toBe(false);expect(restored.accept(late(f.turn))).toBe(false);expect(audited).toHaveLength(1);
+    expect(()=>new OwnedExecutionController(f.driver,{...f.turn,identity:{...identity,runEpoch:2,expectedTurnId:'next',requirementRevision:2}},f.runtime,()=>{})).toThrow('OWNED_EXECUTION_BINDING_MISMATCH');
+    expect(()=>new OwnedExecutionController(f.driver,f.turn,survivor.runtime,()=>{})).toThrow('OWNED_DRIVER_PROCESS_MISMATCH');
+  }finally{await survivor.driver.closeSession(survivor.session);await f.driver.closeSession(f.session);}
+});
+
+test.skipIf(!supported)('an acknowledged public interrupt preserves time for the actual provider to finish gracefully',async()=>{
+  const f=await driverFixture();
+  try {
+    const controller=new OwnedExecutionController(f.driver,f.turn,f.runtime,()=>{});
+    expect(await controller.stop(identity,{graceMs:1000,deadlineMs:2000})).toMatchObject({writerStopped:true});
+    expect(await readFile(join(f.root,'graceful-finished'),'utf8')).toBe('yes');
+  }finally{await f.driver.closeSession(f.session);}
 });

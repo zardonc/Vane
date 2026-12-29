@@ -38,6 +38,7 @@ export class EventQueue implements AsyncIterable<NormalizedAgentEvent> {
   }
 }
 export interface DriverConnection {
+  readonly ownedRuntime?:import('../runtime/platform.js').OwnedRuntime;
   readonly externalId: string;
   resume(): Promise<void>;
   close(): Promise<void>;
@@ -83,6 +84,7 @@ export abstract class ManagedDriver implements AgentDriver {
   private readonly sessions = new Map<string, DriverSession>();
   private readonly turns = new WeakMap<TurnHandle, { session: DriverSession; turn: DriverTurn }>();
   protected abstract connect(request: SessionRequest): Promise<DriverConnection>;
+  ownedRuntimeFor(handle:TurnHandle):import('../runtime/platform.js').OwnedRuntime|undefined {return this.turns.get(handle)?.session.connection.ownedRuntime;}
   async startSession(request: SessionRequest): Promise<SessionHandle> {
     const snapshot = Object.freeze({ ...request });
     const connection = await this.connect(snapshot);
@@ -111,6 +113,12 @@ export abstract class ManagedDriver implements AgentDriver {
   async startTurn(handle: SessionHandle, request: TurnRequest): Promise<TurnHandle> {
     const session = this.session(handle);
     if (session.status !== 'idle') throw new Error('session_not_reusable');
+    const runtime=session.connection.ownedRuntime;
+    if(runtime){
+      const bound=runtime.starting.executionIdentity as ExecutionIdentity|undefined;
+      if(!bound||!sameIdentity(bound,request.identity))throw new Error('OWNED_EXECUTION_BINDING_MISMATCH');
+      if(runtime.current.phase!=='running')throw new Error('OWNED_EXECUTION_FENCED');
+    }
     session.status = 'active';
     const turn = new DriverTurn(handle, request, async () => { if (session.status !== 'closed') session.status = 'tainted'; turn.end('interrupted'); await session.connection.close(); },
       (status) => { if (session.status !== 'closed') session.status = status === 'completed' ? 'idle' : 'tainted'; });
@@ -118,7 +126,7 @@ export abstract class ManagedDriver implements AgentDriver {
     turn.emit({ type: 'turn_started' });
     void session.connection.run(turn).catch(async () => {
       turn.emit({ type: 'disconnected', writeReceipt: 'lost', retrySafe: false }); turn.end('failed', 'disconnected');
-      await session.connection.close();
+      if(!session.connection.ownedRuntime||['starting','running'].includes(String(session.connection.ownedRuntime.current.phase)))await session.connection.close();
     }).catch(() => {});
     return turn.handle;
   }
@@ -132,6 +140,6 @@ export abstract class ManagedDriver implements AgentDriver {
     const state = this.turns.get(handle);
     if (!state?.turn.active) throw new Error('turn_not_active');
     state.turn.end('interrupted');
-    try { await state.session.connection.interrupt(state.turn); } finally { await state.session.connection.close(); }
+    try { await state.session.connection.interrupt(state.turn); } finally { if(!state.session.connection.ownedRuntime)await state.session.connection.close(); }
   }
 }

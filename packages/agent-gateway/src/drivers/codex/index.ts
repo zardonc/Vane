@@ -100,6 +100,7 @@ export class CodexAppServerDriver extends ManagedDriver {
       rpc.onMessage = (message) => { try { onMessage(message); } catch { current?.end('failed', 'invalid_provider_event'); complete?.(); void rpc.transport.close().catch(() => {}); } };
       let closing: Promise<void> | undefined;
       return {
+        ...(rpc.transport.ownedRuntime?{ownedRuntime:rpc.transport.ownedRuntime}:{}),
         externalId,
         resume: async () => {
           const result = object(await rpc.request('thread/resume', { ...settings, threadId: externalId }));

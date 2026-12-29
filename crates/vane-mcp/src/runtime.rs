@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufRead, Read, Seek, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -24,9 +24,37 @@ pub struct ProcessIdentity {
     pub birth: String,
     pub boot_id: String,
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExecutionIdentity {
+    workspace_id: String,
+    owner_incarnation: String,
+    run_id: String,
+    run_epoch: u64,
+    expected_turn_id: String,
+    requirement_revision: u64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CliGitDependencies {
+    git_add: bool,
+    git_commit: bool,
+    index_lock: bool,
+}
+impl CliGitDependencies {
+    fn requires_write(&self) -> bool {
+        self.git_add || self.git_commit || self.index_lock
+    }
+}
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Start {
+    #[serde(default)]
+    pub discovery_roots: Vec<PathBuf>,
+    #[serde(default)]
+    pub cli_git_dependencies: Option<CliGitDependencies>,
+    #[serde(default)]
+    pub execution_identity: Option<ExecutionIdentity>,
     pub operation_id: String,
     pub owner_incarnation: String,
     pub workspace_id: String,
@@ -83,6 +111,18 @@ enum Message {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Record {
+    #[serde(default)]
+    workspace_physical_identity: Option<String>,
+    #[serde(default)]
+    sidecar_path: Option<PathBuf>,
+    #[serde(default)]
+    sidecar_directory_identity: Option<String>,
+    #[serde(default)]
+    cli_git_dependencies: Option<CliGitDependencies>,
+    #[serde(default)]
+    record_path: Option<PathBuf>,
+    #[serde(default)]
+    execution_identity: Option<ExecutionIdentity>,
     version: u32,
     operation_id: String,
     owner_incarnation: String,
@@ -99,20 +139,117 @@ struct Record {
 }
 struct Owned {
     record: Record,
-    file: File,
+    record_path: PathBuf,
+    sidecar_path: PathBuf,
     directory: PathBuf,
     child: os::Owned,
     workspace_lock: Box<crate::locks::HeldLock>,
 }
 pub fn invalid(code: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, code)
+    io::Error::new(io::ErrorKind::InvalidData, RuntimeFault(code))
 }
-fn persist(file: &mut File, record: &Record) -> io::Result<()> {
-    file.rewind()?;
+#[derive(Debug)]
+struct RuntimeFault(&'static str);
+impl std::fmt::Display for RuntimeFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for RuntimeFault {}
+fn error_code(error: &io::Error) -> &'static str {
+    if let Some(fault) = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<RuntimeFault>())
+    {
+        return fault.0;
+    }
+    match error.kind() {
+        io::ErrorKind::PermissionDenied => "permission_denied",
+        io::ErrorKind::NotFound => "path_not_found",
+        io::ErrorKind::AlreadyExists => "already_exists",
+        io::ErrorKind::Unsupported => "platform_not_supported",
+        _ => "io_error",
+    }
+}
+fn safe_operation(bytes: &[u8]) -> Option<String> {
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    let id = value.get("operationId")?.as_str()?;
+    if id.is_empty()
+        || id.len() > 128
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_:.".contains(&c))
+    {
+        return None;
+    }
+    Some(id.to_owned())
+}
+fn persist(path: &Path, record: &Record) -> io::Result<()> {
     let bytes = serde_json::to_vec(record)?;
+    if bytes.len() > 65536 {
+        return Err(invalid("record_too_large"));
+    }
+    let mut next_name = path.as_os_str().to_os_string();
+    next_name.push(".next");
+    let next = PathBuf::from(next_name);
+    let mut options = OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&next)?;
     file.write_all(&bytes)?;
-    file.set_len(bytes.len() as u64)?;
-    file.sync_all()
+    file.sync_all()?;
+    #[cfg(target_os = "macos")]
+    full_sync(&file)?;
+    drop(file);
+    atomic_replace(&next, path)?;
+    #[cfg(unix)]
+    {
+        File::open(
+            path.parent()
+                .ok_or_else(|| invalid("record_parent_required"))?,
+        )?
+        .sync_all()?;
+    }
+    Ok(())
+}
+#[cfg(windows)]
+fn atomic_replace(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+    let from: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
+    let to: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
+    if unsafe {
+        MoveFileExW(
+            from.as_ptr(),
+            to.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+#[cfg(not(windows))]
+fn atomic_replace(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::rename(from, to)
+}
+#[cfg(target_os = "macos")]
+fn full_sync(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn fcntl(fd: i32, command: i32, ...) -> i32;
+    }
+    if unsafe { fcntl(file.as_raw_fd(), 51) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 fn capabilities() -> Value {
     json!({"type":"capabilities","platform":std::env::consts::OS,
@@ -125,6 +262,30 @@ fn capabilities() -> Value {
                   "cooperative_requires_content_and_metadata_drift_checks","macOS_escaped_services_require_explicit_identity_and_exit_checks"]})
 }
 fn preflight(request: &Start) -> io::Result<()> {
+    if request.discovery_roots.len() > 128 {
+        return Err(invalid("discovery_root_limit"));
+    }
+    for root in &request.discovery_roots {
+        if !root.is_absolute() || !root.is_dir() {
+            return Err(invalid("discovery_root_unknown"));
+        }
+    }
+    if request.mode == "os_sandbox"
+        && request
+            .cli_git_dependencies
+            .as_ref()
+            .is_some_and(CliGitDependencies::requires_write)
+    {
+        return Err(invalid("cli_staging_requires_cooperative"));
+    }
+    if let Some(identity) = &request.execution_identity
+        && (identity.workspace_id != request.workspace_id
+            || identity.owner_incarnation != request.owner_incarnation
+            || identity.run_id != request.operation_id
+            || identity.expected_turn_id.is_empty())
+    {
+        return Err(invalid("execution_identity_mismatch"));
+    }
     if request.mode != "cooperative" {
         return Err(invalid("os_sandbox_not_available"));
     }
@@ -201,42 +362,103 @@ fn start(request: Start) -> io::Result<Owned> {
         crate::locks::Attempt::Busy => return Err(invalid("workspace_owned")),
         crate::locks::Attempt::Held(lock) => lock,
     };
-    // Persistent discovery is keyed by physical directory, across DataDirs/record paths.
-    // Freeing an OS lock is insufficient: previous work needs explicit daemon reconciliation.
+    // Only read the former global registry to preserve unresolved legacy owners.
+    // New admission authority is the known workspace's external sidecar and OS lock.
     use sha2::{Digest, Sha256};
-    let discovery = crate::platform::control_root()?.join(format!(
+    let legacy = crate::platform::control_root()?.join(format!(
         "runtime-owner-{:x}.json",
         Sha256::digest(workspace_lock.physical.as_bytes())
     ));
-    let mut marker = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(discovery)
-        .map_err(|error| {
-            if error.kind() == io::ErrorKind::AlreadyExists {
-                invalid("previous_owner_requires_reconciliation")
-            } else {
-                error
-            }
-        })?;
-    serde_json::to_writer(
-        &mut marker,
-        &json!({"recordPath":request.record_path,"ownerIncarnation":request.owner_incarnation,
-        "workspaceId":request.workspace_id,"physicalIdentity":workspace_lock.physical}),
-    )?;
-    marker.sync_all()?;
     let directory = request
         .record_path
         .parent()
         .ok_or_else(|| invalid("record_parent_required"))?
         .canonicalize()?;
     let directory_identity = crate::platform::physical_identity(&directory)?;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .read(true)
-        .create_new(true)
-        .open(&request.record_path)?;
+    let workspace = request.cwd.canonicalize()?;
+    let control = workspace
+        .parent()
+        .ok_or_else(|| invalid("workspace_parent_required"))?
+        .join(".meta");
+    if !control.try_exists()? {
+        match std::fs::create_dir(&control) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let metadata = std::fs::symlink_metadata(&control)?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(invalid("workspace_control_unknown"));
+    }
+    let mut sidecar_name = workspace
+        .file_name()
+        .ok_or_else(|| invalid("workspace_name_required"))?
+        .to_os_string();
+    sidecar_name.push(".json");
+    let sidecar_path = control.join(sidecar_name);
+    if sidecar_path.try_exists()? || legacy.try_exists()? {
+        return Err(invalid("previous_owner_requires_reconciliation"));
+    }
+    let mut roots = request.discovery_roots.clone();
+    roots.push(
+        workspace
+            .parent()
+            .ok_or_else(|| invalid("workspace_parent_required"))?
+            .to_path_buf(),
+    );
+    roots.sort();
+    roots.dedup();
+    for root in &roots {
+        let known = root.canonicalize()?.join(".meta");
+        if !known.try_exists()? {
+            continue;
+        }
+        let metadata = std::fs::symlink_metadata(&known)?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return Err(invalid("discovery_root_unknown"));
+        }
+        let mut count = 0;
+        for entry in std::fs::read_dir(&known)? {
+            count += 1;
+            if count > 4096 {
+                return Err(invalid("discovery_record_limit"));
+            }
+            let entry = entry?;
+            let path = entry.path();
+            if path.extension().is_none_or(|extension| extension != "json") {
+                continue;
+            }
+            let kind = entry.file_type()?;
+            if !kind.is_file() || kind.is_symlink() {
+                return Err(invalid("discovery_record_unknown"));
+            }
+            let mut bytes = vec![];
+            File::open(&path)?.take(65537).read_to_end(&mut bytes)?;
+            if bytes.len() > 65536 {
+                return Err(invalid("discovery_record_unknown"));
+            }
+            let prior: Record =
+                serde_json::from_slice(&bytes).map_err(|_| invalid("discovery_record_unknown"))?;
+            let physical = prior
+                .workspace_physical_identity
+                .as_ref()
+                .unwrap_or(&prior.directory_identity);
+            if physical == &workspace_lock.physical {
+                return Err(invalid("previous_owner_requires_reconciliation"));
+            }
+        }
+    }
+    if request.record_path.try_exists()? {
+        return Err(invalid("record_exists_requires_reconciliation"));
+    }
     let mut record = Record {
+        workspace_physical_identity: Some(workspace_lock.physical.clone()),
+        sidecar_path: Some(sidecar_path.clone()),
+        sidecar_directory_identity: Some(crate::platform::physical_identity(&control)?),
+        cli_git_dependencies: request.cli_git_dependencies.clone(),
+        record_path: Some(request.record_path.clone()),
+        execution_identity: request.execution_identity.clone(),
         version: 1,
         operation_id: request.operation_id.clone(),
         owner_incarnation: request.owner_incarnation.clone(),
@@ -251,23 +473,48 @@ fn start(request: Start) -> io::Result<Owned> {
         writer_stopped: false,
         takeover_allowed: false,
     };
-    persist(&mut file, &record)?;
+    persist(&request.record_path, &record)?;
+    if request.record_path != sidecar_path {
+        persist(&sidecar_path, &record)?;
+    }
     let child = os::Owned::launch(&request)?;
     record.process = Some(child.identity()?);
     record.container = Some(child.container());
     record.phase = "starting".into();
     record.members = child.members()?;
     // Any failure drops the still-suspended child/container. No instruction is released.
-    persist(&mut file, &record)?;
+    persist(&request.record_path, &record)?;
+    if request.record_path != sidecar_path {
+        persist(&sidecar_path, &record)?;
+    }
     Ok(Owned {
         record,
-        file,
+        record_path: request.record_path,
+        sidecar_path,
         directory,
         child,
         workspace_lock,
     })
 }
 impl Owned {
+    fn remember_members(&mut self) -> io::Result<()> {
+        for member in self.child.members()? {
+            if !self.record.members.contains(&member) {
+                self.record.members.push(member);
+            }
+        }
+        if self.record.members.len() > 4096 {
+            return Err(invalid("member_history_limit"));
+        }
+        Ok(())
+    }
+    fn persist(&mut self) -> io::Result<()> {
+        persist(&self.record_path, &self.record)?;
+        if self.record_path != self.sidecar_path {
+            persist(&self.sidecar_path, &self.record)?;
+        }
+        Ok(())
+    }
     fn validate(&self, operation_id: &str, owner_incarnation: &str) -> io::Result<()> {
         if self.record.operation_id != operation_id
             || self.record.owner_incarnation != owner_incarnation
@@ -280,21 +527,37 @@ impl Owned {
         if crate::platform::physical_identity(&self.directory)? != self.record.directory_identity {
             return Err(invalid("record_directory_changed"));
         }
+        if Some(crate::platform::physical_identity(
+            self.sidecar_path
+                .parent()
+                .ok_or_else(|| invalid("record_parent_required"))?,
+        )?) != self.record.sidecar_directory_identity
+        {
+            return Err(invalid("sidecar_directory_changed"));
+        }
         self.workspace_lock.validate()?;
         Ok(())
     }
     fn event(&self, kind: &str) -> Value {
+        let cli_compatibility = match &self.record.cli_git_dependencies {
+            Some(dependencies) if dependencies.requires_write() => "requires_git_metadata_write",
+            Some(_) => "declared_no_git_metadata_write",
+            None => "unknown",
+        };
         json!({"type":kind,"operationId":self.record.operation_id,
+        "executionIdentity":self.record.execution_identity,
+        "sidecarPath":self.sidecar_path,
         "ownerIncarnation":self.record.owner_incarnation,"workspaceId":self.record.workspace_id,
         "process":self.record.process,"container":self.record.container,"phase":self.record.phase,
         "members":self.record.members,"services":self.record.services,"writerStopped":self.record.writer_stopped,
         "takeoverAllowed":false,"codeWriteAuthorized":false,"capability":"cooperative",
-        "osSandbox":false,"gitMetadataReadOnly":false,"cliCompatibility":"declared_paths_only",
+        "osSandbox":false,"gitMetadataReadOnly":false,"cliCompatibility":cli_compatibility,
+        "cliGitDependencies":self.record.cli_git_dependencies,"cliCompatibilitySource":"driver_declaration_not_sandbox_proof",
         "gracefulDelivery":"not_guaranteed","physicalStopScope":"container_and_explicit_services"})
     }
     fn inspect(&mut self) -> io::Result<Value> {
-        self.record.members = self.child.members()?;
-        persist(&mut self.file, &self.record)?;
+        self.remember_members()?;
+        self.persist()?;
         let mut event = self.event("inspection");
         event["exitCode"] = json!(self.child.exit_code()?);
         Ok(event)
@@ -306,9 +569,9 @@ impl Owned {
         self.record.phase = "stopping".into();
         self.record.writer_stopped = false;
         // Persist the fence even if subsequent process enumeration is unavailable.
-        persist(&mut self.file, &self.record)?;
-        self.record.members = self.child.members()?;
-        persist(&mut self.file, &self.record)?; // Fence survives owner loss and rejects release.
+        self.persist()?;
+        self.remember_members()?;
+        self.persist()?; // Fence survives owner loss and rejects release.
         self.child.graceful()?;
         let end = Instant::now() + Duration::from_millis(deadline_ms);
         let grace = Instant::now() + Duration::from_millis(grace_ms);
@@ -324,11 +587,17 @@ impl Owned {
                 .services
                 .iter()
                 .try_fold(true, |all, p| Ok::<_, io::Error>(all && os::has_exited(p)?))?;
-            let stopped = self.child.stopped()? && all_services;
+            self.remember_members()?;
+            let all_members = self
+                .record
+                .members
+                .iter()
+                .try_fold(true, |all, p| Ok::<_, io::Error>(os::has_exited(p)? && all))?;
+            let stopped = self.child.stopped()? && all_services && all_members;
             if stopped || Instant::now() >= end {
                 self.record.writer_stopped = stopped;
                 self.record.phase = if stopped { "stopped" } else { "unknown" }.into();
-                persist(&mut self.file, &self.record)?;
+                self.persist()?;
                 return Ok(self.event(if stopped { "stopped" } else { "unknown" }));
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -342,7 +611,7 @@ fn reconcile(path: &Path, owner: &str, workspace: &str) -> io::Result<Value> {
     if bytes.len() > 65536 {
         return Err(invalid("record_too_large"));
     }
-    let record: Record = serde_json::from_slice(&bytes)?;
+    let record: Record = serde_json::from_slice(&bytes).map_err(|_| invalid("invalid_record"))?;
     if record.version != 1 || record.owner_incarnation != owner || record.workspace_id != workspace
     {
         return Err(invalid("stale_identity"));
@@ -350,7 +619,19 @@ fn reconcile(path: &Path, owner: &str, workspace: &str) -> io::Result<Value> {
     let parent = path
         .parent()
         .ok_or_else(|| invalid("record_parent_required"))?;
-    if crate::platform::physical_identity(parent)? != record.directory_identity {
+    let expected_directory = if record
+        .sidecar_path
+        .as_ref()
+        .is_some_and(|sidecar| sidecar == path)
+    {
+        record
+            .sidecar_directory_identity
+            .as_ref()
+            .ok_or_else(|| invalid("sidecar_directory_unknown"))?
+    } else {
+        &record.directory_identity
+    };
+    if crate::platform::physical_identity(parent)? != *expected_directory {
         return Err(invalid("record_directory_changed"));
     }
     let mut all_exited = record
@@ -390,12 +671,13 @@ pub fn run() -> io::Result<()> {
                 }
             }
             crate::emit(
-                json!({"type":"error","code":"request_too_large","writerStopped":false,"takeoverAllowed":false}),
+                json!({"type":"error","code":"request_too_large","operationId":owned.as_ref().map(|current|&current.record.operation_id),"writerStopped":false,"takeoverAllowed":false,"cleanupAllowed":false}),
             )?;
             continue;
         }
         let result = (|| -> io::Result<Value> {
-            let message: Message = serde_json::from_slice(&bytes)?;
+            let message: Message =
+                serde_json::from_slice(&bytes).map_err(|_| invalid("invalid_request"))?;
             match message {
                 Message::Capabilities => Ok(capabilities()),
                 Message::Start(request) => {
@@ -422,9 +704,7 @@ pub fn run() -> io::Result<()> {
                         return Err(invalid("release_fenced"));
                     }
                     current.record.phase = "running".into();
-                    if let Err(error) = persist(&mut current.file, &current.record)
-                        .and_then(|_| current.child.release())
-                    {
+                    if let Err(error) = current.persist().and_then(|_| current.child.release()) {
                         let _ = current.child.terminate();
                         current.record.phase = "unknown".into();
                         return Err(error);
@@ -455,7 +735,7 @@ pub fn run() -> io::Result<()> {
                         return Err(invalid("service_identity_changed"));
                     }
                     current.record.services.push(process);
-                    persist(&mut current.file, &current.record)?;
+                    current.persist()?;
                     Ok(current.event("service_tracked"))
                 }
                 Message::Stop {
@@ -466,14 +746,23 @@ pub fn run() -> io::Result<()> {
                 } => {
                     let current = owned.as_mut().ok_or_else(|| invalid("not_owned"))?;
                     current.validate(&operation_id, &owner_incarnation)?;
-                    current.stop(grace_ms, deadline_ms)
+                    match current.stop(grace_ms, deadline_ms) {
+                        Ok(evidence) => Ok(evidence),
+                        Err(error) => {
+                            current.record.phase = "unknown".into();
+                            current.record.writer_stopped = false;
+                            current.persist()?;
+                            Err(error)
+                        }
+                    }
                 }
             }
         })();
         match result {
             Ok(value) => crate::emit(value)?,
             Err(error) => crate::emit(
-                json!({"type":"error","code":error.to_string(),"osCode":error.raw_os_error(),
+                json!({"type":"error","code":error_code(&error),"osCode":error.raw_os_error(),
+                "operationId":safe_operation(&bytes),
                 "writerStopped":false,"takeoverAllowed":false,"cleanupAllowed":false}),
             )?,
         }

@@ -83,3 +83,47 @@ the existing T07 1000 ms freshness threshold and stdio cleanup timeout. A serial
 recheck retained both failures (T07 1126.340 ms); their cause is unresolved. The
 earlier #20 full run passed 198 with one skip before its two review regressions
 were added. Focused #20 review checks (65) and stale-permission checks (2) pass.
+
+## Owned runtime engineering boundary (#27)
+
+`vane-mcp runtime` provides controlled launch and identity-safe stop in this same
+binary. Production code-write admission remains closed in the TS port. A Job or
+process group does not provide an OS sandbox; `gitMetadataReadOnly` and
+`codeWriteAuthorized` remain false.
+
+The current workspace's known parent root owns `.meta/<workspace-leaf>.json`,
+outside the executing leaf. This complete owner sidecar plus the stable physical
+OS lock governs admission across record paths/DataDirs. `recordPath` retains a
+compatibility copy of the same record; it is not a second admission authority.
+Both copies use synchronized same-directory atomic replacement. On macOS the
+replacement file receives `F_FULLFSYNC`, then rename and parent-directory fsync;
+Windows uses write-through `MoveFileExW`. An interrupted `.next` is retained and
+blocks further checkpoints pending explicit reconciliation. No power-loss or
+real macOS durability acceptance is claimed. Old global runtime-owner JSON files
+are only read to preserve unresolved legacy ownership; new launches never write
+that registry. An existing sidecar still requires daemon reconciliation even
+after a confirmed stop. This command never grants takeover or cleanup.
+
+Each sidecar retains the workspace's physical directory identity. Bounded
+discovery scans the current known parent and the TS authority's `discoveryRoots`,
+so a renamed/relocated directory cannot bypass its preserved owner record within
+the registered inventory. Root/record read failures remain unknown. Callers must
+include prior registered roots when relocating a workspace; this is not a global
+filesystem search or automatic ownership migration.
+
+`executionIdentity` binds all six execution fields to the durable runtime record.
+Inspection/stop preserve previously observed member birth identities, including
+escaped members. Unknown enumeration, identity changes or live services cannot
+produce `writerStopped:true`. Release or stop errors retain the execution fence.
+
+`cliGitDependencies` explicitly declares the selected CLI's `gitAdd`, `gitCommit`
+and `indexLock` dependencies. Missing declarations report `cliCompatibility: unknown`;
+a declared dependency reports `requires_git_metadata_write` and rejects
+an `os_sandbox` request with `cli_staging_requires_cooperative`. A complete all-false
+declaration reports `declared_no_git_metadata_write`. These are driver declarations,
+not probes proving write protection; engineering cooperative launch remains the
+only supported mode, including for a CLI with staging dependencies.
+
+Runtime errors contain stable codes, a safe operationId when available and numeric
+OS codes. Parser text, arguments, environment values and raw OS messages are never
+copied into responses. Actual runtime JSON requests must not be added to logs.

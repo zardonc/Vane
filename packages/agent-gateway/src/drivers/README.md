@@ -129,3 +129,35 @@ contracts use synthetic peers through the real SDK. Resume, cancellation,
 permissions, compaction, MCP invocation and Claude-ACP remain mock-only unless
 separately validated with the actual provider. No new ACP model call is required
 for this stage. Parent integration and user manual acceptance remain outstanding.
+
+## Native-owned engineering Driver sessions (#27)
+
+Codex (and the shared stdio transport) can opt into `owned: { platform, request }`,
+using the same `NativeRuntimePlatform`/`vane-mcp` binary. The request must include
+the exact six-field execution identity and engineering purpose. The native owner
+launches the protocol supervisor, records its birth identity before release, and
+contains its actual provider/descendants. A bounded private loopback channel
+authenticates that supervisor and checks native membership before sending the
+provider launch configuration. Protocol/configuration data is transient, never
+included in runtime sidecars or diagnostics. Production task/code-write dispatch
+is not wired by this option.
+
+The TS authority supplies registered workspace roots through
+`new NativeRuntimePlatform(binary, knownWorkspaceRoots)` or the request's
+`discoveryRoots`; the current workspace parent is included automatically.
+Previously registered roots must remain in that inventory after relocation.
+
+`ownedRuntimeFor(turn)` exposes the adapter's actual binding.
+`OwnedExecutionController` rejects another runtime, an older/newer execution
+identity, and dispatch/receipts after the shared runtime fence. Rebuilding the
+controller preserves stopping/unknown/stopped state. The Driver checks the bound
+six-field identity and running phase before sending a turn. Interrupt acknowledgement
+does not consume the remaining grace interval; the native owner performs bounded
+escalation and physical exit verification. Protocol disconnect cannot substitute
+for that result or start a competing stop while it is active.
+
+Engineering regressions use the real Codex adapter with deterministic stdio
+provider processes, including a surviving TCP-service descendant. They make no
+paid model call and establish neither T02 human acceptance nor actual installed
+Codex/ACP compatibility on macOS. Existing unowned adapters retain their earlier
+cleanup boundary. R09/#26, production code_write and R11/R14 remain closed.

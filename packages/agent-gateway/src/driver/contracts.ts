@@ -90,6 +90,8 @@ export type SteerResult =
   | { readonly status: 'rejected'; readonly reason: 'stale_identity' | 'turn_not_active'; readonly requiresHandoff: false };
 
 export interface AgentDriver {
+  /** Actual native-owned provider binding when the adapter has one. */
+  ownedRuntimeFor?(turn:TurnHandle):import('../runtime/platform.js').OwnedRuntime|undefined;
   startSession(request: SessionRequest): Promise<SessionHandle>;
   resumeSession(session: SessionHandle, request: SessionRequest): Promise<SessionHandle>;
   closeSession(session: SessionHandle): Promise<void>;

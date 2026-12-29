@@ -2,8 +2,12 @@ import { execFile, fork, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { AnyMessage, Stream } from '@agentclientprotocol/sdk/unstable';
+import type { OwnedRuntime, RuntimePlatformPort, RuntimeStart } from '../../runtime/platform.js';
+import { OwnedStdioConnection } from './owned.js';
 
 export interface StdioOptions {
+  /** Explicit engineering process binding; production code_write is rejected by the port. */
+  readonly owned?:{readonly platform:RuntimePlatformPort;readonly request:RuntimeStart};
   readonly command: string;
   readonly args?: readonly string[];
   readonly env?: Readonly<NodeJS.ProcessEnv>;
@@ -16,16 +20,20 @@ export interface StdioOptions {
 export type WireMessage = Record<string, unknown>;
 export function snapshotOptions<T extends StdioOptions>(options: T): T {
   if (options.timeoutMs !== undefined && (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 1 || options.timeoutMs > 60_000)) throw new Error('invalid_timeout');
-  return Object.freeze({ ...options, ...(options.args ? { args: Object.freeze([...options.args]) } : {}), ...(options.env ? { env: Object.freeze({ ...options.env }) } : {}) });
+  return Object.freeze({ ...options, ...(options.args ? { args: Object.freeze([...options.args]) } : {}), ...(options.env ? { env: Object.freeze({ ...options.env }) } : {}),
+    ...(options.owned?{owned:Object.freeze({platform:options.owned.platform,request:Object.freeze(structuredClone(options.owned.request))})}:{}) });
 }
 
 /** Bounded NDJSON transport. Raw messages exist only in transit, never in logs/history. */
 export class StdioTransport {
   readonly stream: Stream;
-  readonly processId: number | undefined;
+  get processId():number|undefined{return this.native?.runtime.starting.process?.pid??this.child?.pid;}
+  get ownedRuntime():OwnedRuntime|undefined{return this.native?.runtime;}
   readonly failure: Promise<Error>;
-  private readonly child;
-  private readonly completion: Promise<void>;
+  private readonly child?:ReturnType<typeof fork>;
+  private native?:OwnedStdioConnection;
+  private readonly nativeReady?:Promise<void>;
+  private readonly completion: Promise<void>=Promise.resolve();
   private failResolve!: (error: Error) => void;
   private failureValue?: Error;
   private controller!: ReadableStreamDefaultController<AnyMessage>;
@@ -36,19 +44,21 @@ export class StdioTransport {
 
   constructor(options: StdioOptions, cwd: string) {
     this.failure = new Promise((resolve) => { this.failResolve = resolve; });
+    this.stream = {
+      readable: new ReadableStream<AnyMessage>({ start: (controller) => { this.controller = controller; }, cancel: () => this.close() }),
+      writable: new WritableStream<AnyMessage>({ write: (message) => this.send(message), close: () => this.close(), abort: () => this.close() }),
+    };
+    if(options.owned){
+      this.nativeReady=OwnedStdioConnection.launch(options,cwd,chunk=>this.consume(chunk),()=>this.fail('owned_provider_exited')).then(connection=>{this.native=connection;});
+      void this.nativeReady.catch(()=>this.fail('owned_start_failed'));return;
+    }
     const source = import.meta.url.endsWith('.ts');
     this.child = fork(fileURLToPath(new URL(`./supervisor.${source ? 'ts' : 'js'}`, import.meta.url)), [], {
       silent: true, windowsHide: true, detached: process.platform !== 'win32',
       execArgv: source ? ['--import', 'tsx'] : [],
     });
-    this.processId = this.child.pid;
-    this.completion = new Promise((resolve) => this.child.once('close', () => resolve()));
-    this.stream = {
-      readable: new ReadableStream<AnyMessage>({ start: (controller) => { this.controller = controller; },
-        cancel: () => this.close() }),
-      writable: new WritableStream<AnyMessage>({ write: (message) => this.send(message),
-        close: () => this.close(), abort: () => this.close() }),
-    };
+    const child=this.child;
+    this.completion = new Promise((resolve) => child.once('close', () => resolve()));
     this.child.stdout!.setEncoding('utf8').on('data', (chunk: string) => this.consume(chunk));
     this.child.stderr!.on('data', () => {});
     this.child.stdin!.on('error', () => this.fail('child_stdin_failed'));
@@ -83,33 +93,37 @@ export class StdioTransport {
     }
     if (Buffer.byteLength(this.buffer) > 262_144) this.fail('message_too_large');
   }
-  send(message: unknown): Promise<void> {
+  async send(message: unknown): Promise<void> {
+    await this.nativeReady;
     if (this.failureValue || this.closing) return Promise.reject(new Error('transport_closed'));
     const line = JSON.stringify(message) + '\n';
     if (Buffer.byteLength(line) > 262_144) return Promise.reject(new Error('message_too_large'));
-    return new Promise((resolve, reject) => this.child.stdin!.write(line, (error) => error ? reject(new Error('child_stdin_failed')) : resolve()));
+    if(this.native)return this.native.send(line);
+    return new Promise((resolve, reject) => this.child!.stdin!.write(line, (error) => error ? reject(new Error('child_stdin_failed')) : resolve()));
   }
   private fail(reason: string): void {
     if (this.failureValue || this.closing) return;
     this.failureValue = new Error(reason);
     this.failResolve(this.failureValue);
     this.controller.error(this.failureValue);
-    void this.close().catch(() => {});
+    if(!this.native||this.native.runtime.current.phase==='running')void this.close().catch(() => {});
   }
   close(): Promise<void> {
     return this.closing ??= this.stop();
   }
   private async stop(): Promise<void> {
+    if(this.nativeReady){await this.nativeReady;await this.native!.close();return;}
+    const child=this.child!;
     let timer: NodeJS.Timeout | undefined;
     let phase = 'inspect';
     let killExitCode: number | null = null;
     let remainingOwned: number[] = [];
     const deadline = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('cleanup_timeout', {
-      cause: { phase, killExitCode, exitCode: this.child.exitCode, signalCode: this.child.signalCode,
+        cause: { phase, killExitCode, exitCode: child.exitCode, signalCode: child.signalCode,
         remainingOwned: [...remainingOwned] },
     })), 5000); });
     try {
-      if (this.processId && this.child.exitCode === null && this.child.signalCode === null) {
+      if (this.processId && child.exitCode === null && child.signalCode === null) {
         if (process.platform === 'win32') {
           let inspected = true;
           const owned = await this.windowsTree(this.processId).catch(() => { inspected = false; return [this.processId!]; });
@@ -136,7 +150,7 @@ export class StdioTransport {
           }
           if (!inspected) throw new Error('cleanup_inspection_failed');
         } else {
-          try { process.kill(-this.processId, 'SIGKILL'); } catch { this.child.kill('SIGKILL'); }
+          try { process.kill(-this.processId, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
         }
         await Promise.race([this.completion, deadline]);
       }

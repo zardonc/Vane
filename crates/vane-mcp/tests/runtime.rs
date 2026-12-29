@@ -95,6 +95,7 @@ fn starting_identity_is_durable_before_any_child_instruction() {
     peer.send(launch(&root));
     let started = peer.read();
     assert_eq!(started["type"], "starting", "{started}");
+    assert_eq!(started["cliCompatibility"], "unknown");
     let record: Value =
         serde_json::from_slice(&std::fs::read(root.join("owner.json")).unwrap()).unwrap();
     assert_eq!(record["phase"], "starting");
@@ -123,6 +124,178 @@ fn live_owner_rejects_same_physical_workspace_even_with_another_record() {
     assert_eq!(denied["type"], "error", "{denied}");
     assert_eq!(denied["writerStopped"], false);
     assert!(!root.join("other-owner.json").exists());
+}
+
+#[test]
+fn failed_record_preparation_does_not_poison_the_first_workspace_launch() {
+    let root = root();
+    let mut peer = Peer::new();
+    let mut request = launch(&root);
+    request["recordPath"] = json!(root.join("not-created/owner.json"));
+    peer.send(request);
+    assert_eq!(peer.read()["type"], "error");
+    assert!(!root.join("ran").exists());
+    peer.send(launch(&root));
+    let started = peer.read();
+    assert_eq!(started["type"], "starting", "{started}");
+    peer.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":0,"deadlineMs":2000}));
+    assert_eq!(peer.read()["writerStopped"], true);
+}
+
+#[test]
+fn renamed_physical_workspace_still_discovers_its_preserved_owner_sidecar() {
+    let original = root();
+    let other_root = root();
+    let moved = other_root.join("relocated");
+    let mut peer = Peer::new();
+    peer.send(launch(&original));
+    assert_eq!(peer.read()["type"], "starting");
+    peer.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":0,"deadlineMs":2000}));
+    assert_eq!(peer.read()["writerStopped"], true);
+    drop(peer);
+    std::fs::rename(&original, &moved).unwrap();
+    let mut next = Peer::new();
+    let mut request = launch(&moved);
+    request["recordPath"] = json!(moved.join("new-owner.json"));
+    request["discoveryRoots"] = json!([original.parent().unwrap(), other_root]);
+    next.send(request);
+    let denied = next.read();
+    assert_eq!(denied["type"], "error", "{denied}");
+    assert_eq!(
+        denied["code"], "previous_owner_requires_reconciliation",
+        "{denied}"
+    );
+    assert!(!moved.join("new-owner.json").exists());
+    assert!(moved.join("owner.json").exists());
+}
+
+#[test]
+fn failed_atomic_checkpoint_preserves_the_last_discoverable_process_identity() {
+    let root = root();
+    let mut peer = Peer::new();
+    peer.send(launch(&root));
+    let started = peer.read();
+    assert_eq!(started["type"], "starting", "{started}");
+    let path = root.join("owner.json");
+    let before = std::fs::read(&path).unwrap();
+    std::fs::create_dir(root.join("owner.json.next")).unwrap();
+    peer.send(json!({"type":"release","operationId":"op","ownerIncarnation":"owner-a"}));
+    let denied = peer.read();
+    assert_eq!(denied["type"], "error", "{denied}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let sidecar: Value =
+        serde_json::from_slice(&std::fs::read(started["sidecarPath"].as_str().unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(sidecar["phase"], "starting");
+    assert_eq!(sidecar["process"], started["process"]);
+    assert!(!root.join("ran").exists());
+    peer.send(json!({"type":"reconcile","recordPath":path,"ownerIncarnation":"owner-a","workspaceId":"workspace-a"}));
+    assert_eq!(peer.read()["type"], "reconciled");
+}
+
+#[test]
+fn protocol_errors_are_sanitized_and_correlated_without_copying_request_secrets() {
+    let mut peer = Peer::new();
+    peer.send(json!({"type":"SYNTHETIC_SECRET_REDACTION_PROBE","operationId":"safe-op","env":{"TOKEN":"SYNTHETIC_SECRET_REDACTION_PROBE"}}));
+    let denied = peer.read();
+    assert_eq!(denied["type"], "error");
+    assert_eq!(denied["operationId"], "safe-op", "{denied}");
+    assert_eq!(denied["code"], "invalid_request", "{denied}");
+    assert!(
+        !denied
+            .to_string()
+            .contains("SYNTHETIC_SECRET_REDACTION_PROBE")
+    );
+    peer.send(json!({"type":"stop","operationId":"safe-stop","ownerIncarnation":"other","graceMs":0,"deadlineMs":100}));
+    let unowned = peer.read();
+    assert_eq!(unowned["operationId"], "safe-stop");
+    assert_eq!(unowned["code"], "not_owned");
+    assert_eq!(unowned["writerStopped"], false);
+}
+
+#[test]
+fn selected_cli_git_staging_dependencies_are_declared_without_a_false_read_only_guarantee() {
+    for dependency in ["gitAdd", "gitCommit", "indexLock"] {
+        let root = root();
+        let mut peer = Peer::new();
+        let mut request = launch(&root);
+        request["cliGitDependencies"] = json!({"gitAdd":false,"gitCommit":false,"indexLock":false});
+        request["cliGitDependencies"][dependency] = json!(true);
+        request["mode"] = json!("os_sandbox");
+        peer.send(request.clone());
+        let denied = peer.read();
+        assert_eq!(
+            denied["code"], "cli_staging_requires_cooperative",
+            "{denied}"
+        );
+        assert!(!root.join("owner.json").exists());
+        request["mode"] = json!("cooperative");
+        peer.send(request);
+        let started = peer.read();
+        assert_eq!(started["type"], "starting", "{started}");
+        assert_eq!(started["cliCompatibility"], "requires_git_metadata_write");
+        assert_eq!(started["cliGitDependencies"][dependency], true);
+        assert_eq!(started["gitMetadataReadOnly"], false);
+        assert_eq!(started["codeWriteAuthorized"], false);
+        peer.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":0,"deadlineMs":2000}));
+        assert_eq!(peer.read()["writerStopped"], true);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn observed_descendant_that_leaves_the_group_never_counts_as_physically_stopped() {
+    let root = root();
+    struct Finish(PathBuf);
+    impl Drop for Finish {
+        fn drop(&mut self) {
+            let _ = std::fs::write(self.0.join("finish"), b"yes");
+        }
+    }
+    let _finish = Finish(root.clone());
+    let python = "import os,time,pathlib\npathlib.Path('member').write_text(str(os.getpid()))\nwhile not pathlib.Path('escape').exists(): time.sleep(.01)\nos.setsid()\npathlib.Path('escaped').write_text('yes')\nwhile not pathlib.Path('finish').exists(): time.sleep(.01)";
+    let mut request = launch(&root);
+    request["args"] = json!([
+        "-e",
+        format!(
+            "require('node:child_process').spawn('/usr/bin/python3',['-c',{}],{{stdio:'ignore'}});setInterval(()=>{{}},1000)",
+            serde_json::to_string(python).unwrap()
+        )
+    ]);
+    let mut peer = Peer::new();
+    peer.send(request);
+    assert_eq!(peer.read()["type"], "starting");
+    peer.send(json!({"type":"release","operationId":"op","ownerIncarnation":"owner-a"}));
+    peer.read();
+    wait_file(&root.join("member"));
+    let pid: u32 = std::fs::read_to_string(root.join("member"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    peer.send(json!({"type":"inspect","operationId":"op","ownerIncarnation":"owner-a"}));
+    let inspected = peer.read();
+    assert!(
+        inspected["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|member| member["pid"] == pid)
+    );
+    std::fs::write(root.join("escape"), b"yes").unwrap();
+    wait_file(&root.join("escaped"));
+    peer.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":100,"deadlineMs":1000}));
+    let stopped = peer.read();
+    assert_eq!(stopped["writerStopped"], false, "{stopped}");
+    let record: Value =
+        serde_json::from_slice(&std::fs::read(root.join("owner.json")).unwrap()).unwrap();
+    assert!(
+        record["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|member| member["pid"] == pid)
+    );
+    assert_ne!(record["phase"], "stopped");
 }
 
 #[test]

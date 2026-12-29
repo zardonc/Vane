@@ -87,6 +87,7 @@ export class AcpDriver extends ManagedDriver {
       const sessionId = externalId;
       let closing: Promise<void> | undefined;
       return {
+        ...(transport.ownedRuntime?{ownedRuntime:transport.ownedRuntime}:{}),
         externalId: sessionId,
         resume: async () => {
           if (initialized.agentCapabilities?.sessionCapabilities?.resume) await call(connection.agent.request('session/resume', { sessionId, cwd: request.cwd, mcpServers }));
