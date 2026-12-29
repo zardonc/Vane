@@ -1064,6 +1064,49 @@ test('explicit shared source bindings admit only L3 knowledge and are checked ag
 });
 
 const browserChannel=process.env.VANE_UI_BROWSER ?? (process.platform==='win32'&&existsSync('C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe')?'msedge':undefined);
+test.skipIf(!browserChannel&&!existsSync(chromium.executablePath()))('knowledge search applies UI scope and rechecks source freshness',async()=>{
+  const f=fixture();let daemon:Started|undefined,browser:Browser|undefined;
+  try{
+    mkdirSync(join(f.cwd,'packages','db'),{recursive:true});
+    writeFileSync(join(f.cwd,'packages','db','source & one.cjs'),'module.exports=42;');
+    daemon=await launch(f.dataDir,30000,true);
+    const projectId=await openProject(daemon,f),identity={workspaceId:'workspace',ownerIncarnation:'owner',runId:'run',runEpoch:1,expectedTurnId:'turn',requirementRevision:1};
+    const selectors=['packages/db/**','node:test','E_DATABASE_LOCKED'];
+    for(const [index,selector] of selectors.entries()){
+      const content=f.rule('L2',`Search advice ${selector}`).replace('type: Rule','type: pitfall').replace('layer: L2',`layer: L2\n  applies_to: ["${selector}"]`);
+      const response=await request(daemon,`/api/projects/${projectId}/proposals`,{taskId:'task',identity,packId:'project',path:`search-${index}.md`,content,appliesTo:[selector],evidence:['Reviewed scoped source']});
+      expect(response.status).toBe(201);
+      const proposal=await response.json() as {id:string;artifactDigest:string;targetDigest:string};
+      expect(await(await request(daemon,`/api/proposals/${proposal.id}/approve`,{identity,artifactDigest:proposal.artifactDigest,targetDigest:proposal.targetDigest,approvalRequestId:`search-${index}`})).json()).toMatchObject({status:'effective'});
+    }
+    browser=await chromium.launch({headless:true,...(browserChannel?{channel:browserChannel}:{})});
+    const page=await browser.newPage({viewport:{width:1440,height:1100}});page.setDefaultTimeout(3000);
+    await page.goto(daemon.origin);await page.getByLabel('Local management credential').fill(daemon.token);
+    await page.getByRole('button',{name:'Connect',exact:true}).click();await page.getByRole('button',{name:'Existing project',exact:true}).click();
+    await page.getByLabel('Search project knowledge').fill('Search advice');
+    const search=async()=>{
+      const pending=page.waitForResponse(r=>r.url().includes('/search?'));
+      await page.getByRole('button',{name:'Search',exact:true}).click();
+      const response=await pending;expect(response.status()).toBe(200);
+      return {url:new URL(response.url()),result:await response.json() as {hits:{document:{key:string[]};freshness:{state:string}}[]}};
+    };
+    expect((await search()).result.hits).toHaveLength(0);
+    await page.getByLabel('Knowledge paths (one per line)',{exact:true}).fill('  packages/db/source & one.cjs  \n\n code.txt ');
+    await page.getByLabel('Knowledge tools (one per line)',{exact:true}).fill(' node:test \n node:assert/strict ');
+    await page.getByLabel('Knowledge error',{exact:true}).fill(' E_DATABASE_LOCKED ');
+    for(const mode of ['default','inspect']){
+      await page.getByLabel('Knowledge search mode',{exact:true}).selectOption(mode);
+      const {url,result}=await search();expect(url.searchParams.get('mode')).toBe(mode);
+      expect(url.searchParams.getAll('paths')).toEqual(['packages/db/source & one.cjs','code.txt']);
+      expect(url.searchParams.getAll('tools')).toEqual(['node:test','node:assert/strict']);expect(url.searchParams.get('error')).toBe('E_DATABASE_LOCKED');
+      for(let index=0;index<selectors.length;index++)expect(result.hits.find(hit=>hit.document.key[1]===`search-${index}`)?.freshness.state).toBe('fresh');
+    }
+    writeFileSync(join(f.cwd,'packages','db','new.cjs'),'module.exports=43;');
+    await page.getByLabel('Knowledge search mode',{exact:true}).selectOption('default');expect((await search()).result.hits).toHaveLength(0);
+    await page.getByLabel('Knowledge search mode',{exact:true}).selectOption('inspect');
+    expect((await search()).result.hits.every(hit=>hit.freshness.state==='stale')).toBe(true);
+  }finally{await browser?.close();if(daemon)await stop(daemon);f.cleanup();}
+});
 test('task trigger metadata records only recognized bounded source descriptors',async()=>{
   const f=fixture();let daemon:Started|undefined;
   try{

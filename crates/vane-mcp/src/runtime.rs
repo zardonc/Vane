@@ -481,6 +481,32 @@ fn start(request: Start) -> io::Result<Owned> {
     })
 }
 impl Owned {
+    fn release(&mut self) -> io::Result<Value> {
+        self.release_with_checkpoint(Self::persist)
+    }
+    fn release_with_checkpoint(
+        &mut self,
+        mut checkpoint: impl FnMut(&mut Self) -> io::Result<()>,
+    ) -> io::Result<Value> {
+        self.record.phase = "starting".into();
+        let released = checkpoint(self)
+            .and_then(|_| self.child.release())
+            .and_then(|_| {
+                self.record.phase = "running".into();
+                checkpoint(self)
+            });
+        if let Err(error) = released {
+            let _ = self.child.terminate();
+            self.record.phase = "unknown".into();
+            self.record.writer_stopped = false;
+            self.record.takeover_allowed = false;
+            // A failed recovery write must not replace the operation's error.
+            // The last durable checkpoint remains uncertain until reconciliation.
+            let _ = checkpoint(self);
+            return Err(error);
+        }
+        Ok(self.event("running"))
+    }
     fn remember_observed_members(&mut self) -> io::Result<bool> {
         #[cfg(target_os = "macos")]
         {
@@ -719,16 +745,7 @@ pub fn run() -> io::Result<()> {
                     if current.record.phase != "starting" {
                         return Err(invalid("release_fenced"));
                     }
-                    current.record.phase = "running".into();
-                    if let Err(error) = current.persist().and_then(|_| current.child.release()) {
-                        let _ = current.child.terminate();
-                        current.record.phase = "unknown".into();
-                        current.record.writer_stopped = false;
-                        current.record.takeover_allowed = false;
-                        current.persist()?;
-                        return Err(error);
-                    }
-                    Ok(current.event("running"))
+                    current.release()
                 }
                 Message::Inspect {
                     operation_id,
@@ -785,5 +802,71 @@ pub fn run() -> io::Result<()> {
                 "writerStopped":false,"takeoverAllowed":false,"cleanupAllowed":false}),
             )?,
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod release_tests {
+    use super::*;
+    use std::process::Command;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+    };
+
+    #[test]
+    fn double_failure_preserves_release_error_and_unreleased_checkpoint() {
+        let root = std::env::current_dir()
+            .unwrap()
+            .join("../../target/pr-16-round2/fixtures")
+            .join(format!("double-{}-{}", std::process::id(), crate::now()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let node = Command::new("node")
+            .args(["-p", "process.execPath"])
+            .output()
+            .unwrap();
+        assert!(node.status.success());
+        let request: Start = serde_json::from_value(json!({
+            "operationId":"op","ownerIncarnation":"owner-a","workspaceId":"workspace-a",
+            "executionIdentity":{"workspaceId":"workspace-a","ownerIncarnation":"owner-a",
+                "runId":"op","runEpoch":1,"expectedTurnId":"turn-a","requirementRevision":1},
+            "recordPath":root.join("owner.json"),"command":String::from_utf8(node.stdout).unwrap().trim(),
+            "args":["-e","require('node:fs').writeFileSync('ran','yes');setInterval(()=>{},1000)"],
+            "cwd":root,"mode":"cooperative"
+        })).unwrap();
+        let mut current = start(request).unwrap();
+        let pid = current.record.process.as_ref().unwrap().pid;
+        unsafe {
+            let handle = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid);
+            assert!(!handle.is_null());
+            assert_ne!(TerminateProcess(handle, 1), 0);
+            assert_eq!(WaitForSingleObject(handle, 5000), 0);
+            CloseHandle(handle);
+        }
+        let original = current
+            .child
+            .release()
+            .expect_err("terminated suspended child");
+        let result = current
+            .release_with_checkpoint(|current| {
+                if current.record.phase == "unknown" {
+                    let mut blocked = current.record_path.as_os_str().to_os_string();
+                    blocked.push(".next");
+                    std::fs::write(PathBuf::from(blocked), b"blocked recovery checkpoint")?;
+                }
+                current.persist()
+            })
+            .unwrap_err();
+        let record: Value =
+            serde_json::from_slice(&std::fs::read(&current.record_path).unwrap()).unwrap();
+        assert_ne!(
+            record["phase"], "running",
+            "unreleased child must not have a running checkpoint"
+        );
+        assert_eq!(result.raw_os_error(), original.raw_os_error());
+        assert_eq!(current.record.phase, "unknown");
+        assert!(!current.record.writer_stopped && !current.record.takeover_allowed);
+        assert!(!root.join("ran").exists());
     }
 }

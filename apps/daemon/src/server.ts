@@ -3,24 +3,24 @@ import { existsSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {fileURLToPath} from 'node:url';
-import { WebSocketServer, WebSocket } from 'ws';
 import { RuntimeStore, RunnerRegistry, SessionManager, TaskService, ProposalService, isExecutingRun } from '@vane/orchestrator';
 import { CodexAppServerDriver, ReplayDriver,sameExecutionIdentity, type ReplayStep } from '@vane/agent-gateway';
 import { z } from 'zod';
-import { discoverProject } from '@vane/knowledge-factory';
 import { acquireDataDir, acquireTarget } from './native-lock.js';
 import { privateDirectory, requireRegularFile, writePrivate } from './private-files.js';
 import { bearer, boundary, Credentials, type Principal, type SessionScope } from './auth.js';
 import { Projects } from './projects.js';
-import { diagnose } from './doctor.js';
 import { mcpRequest } from './mcp.js';
 import { previewContext } from './context.js';
 import {selectMcpTransport} from './transport.js';
 import {proposalSchema,observationSchema,knowledgeScopeSchema} from './request-schemas.js';
 import {optionalExecutionBasis,recordObservation,executionObservations,type ExecutionBasis,type ExecutionObservation} from './execution-evidence.js';
 import { body,json,serveStatic,requestError } from './http.js';
-import { taskRoutes } from './task-routes.js';
-import { proposalRoutes } from './proposal-routes.js';
+import { createTaskRoutes } from './task-routes.js';
+import { createProposalRoutes } from './proposal-routes.js';
+import { createRunnerRoutes } from './runner-routes.js';
+import { createProjectRoutes } from './project-routes.js';
+import { UiConnections } from './connections.js';
 
 export interface DaemonOptions {
   readonly dataDir: string; readonly nativeBinary: string; readonly port?: number;
@@ -30,8 +30,6 @@ export interface Daemon {
   readonly origin: string; readonly managementToken: string; readonly closed: Promise<void>;
   close(explicit?: boolean): Promise<void>;
 }
-const openSchema = z.object({ cwd: z.string().min(1), packs: z.array(z.object({ packId: z.string().min(1), directory: z.string().min(1),
-  anchorDirectory:z.string().min(1).optional(),sourceBinding:z.enum(['project','shared']).optional() }).strict()).max(32).default([]) }).strict();
 const scopeSchema = z.object({ projectId: z.string(), taskId: z.string(), runId: z.string(), workspaceId: z.string(),
   role: z.enum(['Worker', 'Librarian']), accessMode: z.literal('read_only') }).strict();
 
@@ -57,8 +55,6 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     let origin = '', closing: Promise<void> | undefined, lastActivity = Date.now(), tray = false, pending = 0;
     let resolveClosed!: () => void;
     const closed = new Promise<void>(resolve => { resolveClosed = resolve; });
-    const sockets = new Map<WebSocket, { alive: boolean; management: boolean }>();
-    const ws = new WebSocketServer({ noServer: true, maxPayload: 65536, handleProtocols: protocols => protocols.has('vane') ? 'vane' : false });
     const checkScope = (scope: SessionScope): void => {
       const task = ledger.getTask(scope.taskId), run = ledger.getRun(scope.runId);
       if (!task || !run || task.projectId !== scope.projectId || run.taskId !== task.id || run.identity.workspaceId !== scope.workspaceId
@@ -94,7 +90,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if (name === 'lookup_facts') return {...index.lookup_facts(query, { mode }),executionObservations:observations(projectId,cwd,query).filter(item=>mode==='inspect'||item.state==='fresh')};
       throw new Error('FORBIDDEN');
     };
-    const notify = () => { for (const [socket, state] of sockets) if (state.management && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'projects_changed' })); };
+    const instanceId = randomUUID();
+    const connections = new UiConnections(credentials,checkScope,{
+      origin:()=>origin,instanceId,closing:()=>closing!==undefined,activity:()=>{lastActivity=Date.now();},
+    });
+    const notify = () => connections.notify();
     const registry=new RunnerRegistry(ledger);
     const sessions=new SessionManager(ledger,registry,(runner,task)=>{
       if(runner.driverType==='replay')return new ReplayDriver(runner.command[0]
@@ -137,6 +137,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const proposalAccess=(principal:Principal,identity:{runId:string;workspaceId:string})=>{
       if(principal.kind==='session'&&(identity.runId!==principal.scope.runId||identity.workspaceId!==principal.scope.workspaceId))throw new Error('FORBIDDEN');
     };
+    const routes = [
+      createTaskRoutes({dataDir,tasks,projects},credentials),
+      createRunnerRoutes(registry,credentials),
+      createProposalRoutes({ledger,projects,proposals},{credentials,projectAccess,proposalAccess}),
+      createProjectRoutes(projects,proposals,{credentials,projectAccess,sourceCwd},{invoke,observations,notify}),
+    ];
     const server = createServer((request, response) => {
       pending++; lastActivity = Date.now(); response.once('close', () => { pending--; lastActivity = Date.now(); });
       void (async () => {
@@ -147,16 +153,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         const principal = credentials.authenticate(bearer(request));
         if (principal.kind === 'session') checkScope(principal.scope);
         if (url.pathname === '/mcp') { await mcpRequest(request, response, (name, args) => invoke(principal, name, args), method === 'POST' ? await body(request) : undefined); return; }
-        if(await taskRoutes({request,response,url,method,principal,credentials,dataDir,tasks,registry,projects}))return;
-        if(await proposalRoutes({request,response,url,method,principal,credentials,ledger,projects,proposals,projectAccess,proposalAccess}))return;
+        for(const route of routes)if(await route({request,response,url,method,principal}))return;
         if (url.pathname === '/api/status' && method === 'GET') {
-          credentials.managementOnly(principal); json(response, 200, { instanceId, storage: ledger.diagnostics(), projects: ledger.listProjects(), lifecycle: { tray, activeUi: [...sockets.values()].filter(s=>s.management).length, idleMs: options.idleMs ?? 900000 } }); return;
-        }
-        if (url.pathname === '/api/projects' && method === 'GET') {
-          json(response, 200, principal.kind === 'management' ? ledger.listProjects() : [projects.require(principal.scope.projectId)]); return;
-        }
-        if (url.pathname === '/api/projects' && method === 'POST') {
-          credentials.managementOnly(principal); const input = openSchema.parse(await body(request)); json(response, 201, await projects.open(input.cwd, input.packs)); notify(); return;
+          credentials.managementOnly(principal); json(response, 200, { instanceId, storage: ledger.diagnostics(), projects: ledger.listProjects(), lifecycle: { tray, activeUi: connections.managementCount(), idleMs: options.idleMs ?? 900000 } }); return;
         }
         if (url.pathname === '/api/session-credentials' && method === 'POST') {
           credentials.managementOnly(principal); const scope = scopeSchema.parse(await body(request)); checkScope(scope);
@@ -176,60 +175,19 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         if (url.pathname === '/api/shutdown' && method === 'POST') {
           credentials.managementOnly(principal); json(response, 200, { status: 'shutting_down' }); setImmediate(() => { void close(true); }); return;
         }
-        const match = /^\/api\/projects\/([^/]+)\/(preflight|doctor|search|facts|context|mounts|approvals)$/.exec(url.pathname);
-        if (match) {
-          const projectId = decodeURIComponent(match[1]!); projectAccess(principal, projectId, Object.fromEntries(url.searchParams));
-          const project = projects.require(projectId), cwd=sourceCwd(principal,projectId);
-          if (match[2] === 'approvals') { credentials.managementOnly(principal);json(response,200,proposals.list(projectId));return; }
-          if (match[2] === 'mounts') {
-            credentials.managementOnly(principal);
-            if (method === 'GET') json(response,200,projects.previewMounts(projectId));
-            else if (method === 'POST') {
-              const input=z.object({packId:z.string().min(1),sha256:z.string().regex(/^[a-f0-9]{64}$/)}).strict().parse(await body(request));
-              json(response,200,projects.confirmMount(projectId,input.packId,input.sha256)); notify();
-            } else throw new Error('METHOD_NOT_ALLOWED');
-            return;
-          }
-          if (match[2] === 'context' && method === 'POST') {
-            const input=await body(request);if(!input||typeof input!=='object'||Array.isArray(input))throw new Error('INVALID_REQUEST');
-            projectAccess(principal,projectId,input as Record<string,unknown>);
-            json(response,200,await previewContext(projects.index(projectId,cwd),cwd,principal,input,()=>observations(projectId,cwd)));return;
-          }
-          if (method !== 'GET') throw new Error('METHOD_NOT_ALLOWED');
-          if (match[2] === 'preflight') { json(response, 200, await discoverProject(cwd)); return; }
-          if (match[2] === 'doctor') { credentials.managementOnly(principal); json(response, 200, await diagnose(project.cwd)); return; }
-          json(response, 200, await invoke(principal, match[2] === 'search' ? 'search_knowledge' : 'lookup_facts',
-            { projectId, query: url.searchParams.get('query') ?? '', mode: url.searchParams.get('mode') ?? 'default',
-              ...(match[2]==='search'?{scope:{paths:url.searchParams.getAll('paths'),tools:url.searchParams.getAll('tools'),...(url.searchParams.has('error')?{error:url.searchParams.get('error')!}:{})}}:{}) })); return;
-        }
         throw new Error('NOT_FOUND');
       })().catch((error: unknown) => requestError(response,error));
     });
     server.requestTimeout = 15000; server.headersTimeout = 10000;
-    server.on('upgrade', (request, socket, head) => {
-      try {
-        if (closing) throw new Error('DAEMON_UNAVAILABLE');
-        boundary(request, origin); if (request.url !== '/ws') throw new Error('FORBIDDEN');
-        const protocols = request.headers['sec-websocket-protocol']?.split(',').map(p=>p.trim()) ?? [];
-        const token = request.headers.authorization ? bearer(request) : protocols.find(p=>p.startsWith('vane-auth.'))?.slice(10) ?? '';
-        const principal = credentials.authenticate(token); if (principal.kind === 'session') checkScope(principal.scope);
-        ws.handleUpgrade(request, socket, head, connection => {
-          sockets.set(connection, { alive: true, management: principal.kind === 'management' }); lastActivity = Date.now();
-          connection.on('error', () => {}); connection.on('pong', () => { const state = sockets.get(connection); if(state) state.alive = true; });
-          connection.on('close', () => { sockets.delete(connection); lastActivity = Date.now(); });
-          connection.send(JSON.stringify({ type: 'connected', instanceId }));
-        });
-      } catch { socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'); }
-    });
-    const instanceId = randomUUID();
-    const timers: {heartbeat?:ReturnType<typeof setInterval>;idle?:ReturnType<typeof setInterval>} = {};
+    connections.attach(server);
+    const timers: {idle?:ReturnType<typeof setInterval>} = {};
     function close(explicit = false): Promise<void> {
       return closing ??= (async () => {
-        clearInterval(timers.heartbeat); clearInterval(timers.idle);
+        clearInterval(timers.idle);
         let markerError: unknown;
         try { if (explicit) writePrivate(dataDir, 'explicit_shutdown', { at: new Date().toISOString() }); }
         catch (error) { markerError = error; }
-        for (const socket of sockets.keys()) socket.terminate(); ws.close();
+        connections.close();
         try {
           await new Promise<void>(resolve => { server.close(()=>resolve()); server.closeAllConnections(); });
           try { await tasks.close(); } finally { try { projects.close(); } finally { ledger.close(); } }
@@ -243,9 +201,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const address = server.address(); if (!address || typeof address === 'string') throw new Error('DAEMON_LISTEN_FAILED');
     origin = `http://127.0.0.1:${address.port}`;
     writePrivate(dataDir, 'daemon.json', { origin, managementToken: credentials.management, instanceId, pid: process.pid });
-    timers.heartbeat = setInterval(() => { for (const [socket, state] of sockets) { if (!state.alive) { socket.terminate(); continue; } state.alive = false; socket.ping(); } }, 1000);
     timers.idle = setInterval(() => {
-      const active = tray || pending > 0 || [...sockets.values()].some(s=>s.management) || ledger.listRuns().some(run=>isExecutingRun(run.status));
+      const active = tray || pending > 0 || connections.managementCount()>0 || ledger.listRuns().some(run=>isExecutingRun(run.status));
       if (active) lastActivity = Date.now(); else if (Date.now()-lastActivity >= (options.idleMs ?? 900000)) void close();
     }, Math.min(1000, options.idleMs ?? 900000));
     lock.onLost(() => { void close(); });

@@ -12,6 +12,13 @@ bundle on its loopback origin. Use the management credential from the restricted
 `daemon.json` to connect; it stays in UI memory, never in a URL or storage.
 The desktop package re-exports the same `Workbench` component.
 
+Knowledge search and the Context Pill both accept paths/tools/error scope.
+Search defaults to current approved knowledge and offers an explicit inspection
+mode; both modes forward the same scope and recheck source freshness. Task,
+Runner, proposal and project HTTP routes are composed in `server.ts`; scoped
+authorization stays in each route, while `connections.ts` owns UI WebSocket
+authentication, heartbeats and connection cleanup.
+
 The ledger is `workspace.db` (WAL/FULL, plus macOS fullfsync); derived knowledge
 indices live under `cache/`, outside the project and mounted packs. Opening a
 project runs read-only discovery and never executes its scripts. Mount packs

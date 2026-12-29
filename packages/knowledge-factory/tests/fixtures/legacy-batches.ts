@@ -138,7 +138,7 @@ export function writeBatchApi(db: Database.Database, cacheDirectory: string, wri
           active(batch); update(inputs);
           return finish(batch, { status: 'committed', written: documents.map(d => d.path) }, reconcile);
         }).immediate();
-      } catch (error) {
+      } catch {
           const current = db.prepare('SELECT status FROM preserved.write_batches WHERE id=?').get(batch.id) as { status: string };
           if (current.status !== 'active') return freezeValue({ status: 'conflict' as const, written: [], error: 'Batch already settled by another caller' });
           const failures: string[] = [];
@@ -149,26 +149,26 @@ export function writeBatchApi(db: Database.Database, cacheDirectory: string, wri
                 if (port.read(batch.packId, path) !== null) port.remove(batch.packId, path);
               } else port.write(batch.packId, path, originals[i]!);
               if (hash(port.read(batch.packId, path)) !== hash(originals[i]!)) throw new Error('Restored bytes differ from original', { cause: error });
-            } catch (rollbackError) { failures.push(`${path}: ${String(rollbackError)}`); }
+            } catch { failures.push('LEGACY_ROLLBACK_FAILED'); }
           }
           const recovery = (detail: string): WriteBatchResult => {
             let result: WriteBatchResult = { status: 'recovery_required', written: [], error: detail, evidenceDirectory };
             try { writeFileSync(join(evidenceDirectory, 'recovery.json'), JSON.stringify(result, null, 2)); }
-            catch (evidenceError) { result = { ...result, error: `${detail}; recovery file failed: ${String(evidenceError)}; original staging manifest retained` }; }
+            catch { result = { ...result, error: `${detail}; LEGACY_RECOVERY_FILE_FAILED; original staging manifest retained` }; }
             db.transaction(() => {
               db.prepare('UPDATE preserved.write_batches SET status=?, result_json=? WHERE id=?').run(result.status, JSON.stringify(result), batch.id);
               applyUpdating(db); // Keep locks and updating until explicit external recovery; never silently override.
             }).immediate();
             return freezeValue(result);
           };
-          if (failures.length) return recovery(`${String(error)}; rollback failed: ${failures.join('; ')}`);
+          if (failures.length) return recovery(`LEGACY_BATCH_WRITE_FAILED; rollback failed: ${failures.join('; ')}`);
           try {
             const indexCurrent = prepareCurrent(), reconcile = prepareReconcile();
             return db.transaction(() => {
               indexCurrent(); return finish(batch, { status: attempted.length ? 'rolled_back' : 'conflict', written: [],
-                error: String(error), evidenceDirectory }, reconcile);
+                error: 'LEGACY_BATCH_WRITE_FAILED', evidenceDirectory }, reconcile);
             }).immediate();
-          } catch (metadataError) { return recovery(`${String(error)}; originals restored but metadata reconciliation failed: ${String(metadataError)}`); }
+          } catch { return recovery('LEGACY_BATCH_WRITE_FAILED; originals restored but metadata reconciliation failed: LEGACY_METADATA_RECONCILIATION_FAILED'); }
       }
     },
     abortWriteBatch: (batch: WriteBatch): WriteBatchResult => {

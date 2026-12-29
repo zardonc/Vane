@@ -131,15 +131,38 @@ function ProposalControls(){
         {conflicts[proposal.id]?<><pre>{conflicts[proposal.id]!.content??'(deleted)'}</pre><button onClick={()=>{void client.request(`/api/proposals/${proposal.id}/preserve`,{identity:proposal.identity,targetDigest:conflicts[proposal.id]!.targetDigest}).then(load).catch(report);}}>Keep reviewed external edit</button></>:null}</>:null}
       {proposal.status==='rejected'&&proposal.approvalRequestId?<button onClick={()=>{void client.request(`/api/proposals/${proposal.id}/rebase`,{identity:proposal.identity}).then(load).catch(report);}}>Create rebased Diff</button>:null}</article>)}</details>;
 }
+function useKnowledgeScope() {
+  const [paths,setPaths]=useState(''),[tools,setTools]=useState(''),[error,setError]=useState('');
+  const lines=(value:string)=>value.split('\n').map(line=>line.trim()).filter(Boolean);
+  const scope={...(paths.trim()?{paths:lines(paths)}:{}),...(tools.trim()?{tools:lines(tools)}:{}),...(error.trim()?{error:error.trim()}:{})};
+  return {scope,paths,setPaths,tools,setTools,error,setError};
+}
+function KnowledgeScopeInputs({label,inputs}:{label:string;inputs:ReturnType<typeof useKnowledgeScope>}) {
+  return <>
+    <label>{label} paths (one per line)<textarea value={inputs.paths} onChange={e=>inputs.setPaths(e.target.value)}/></label>
+    <label>{label} tools (one per line)<textarea value={inputs.tools} onChange={e=>inputs.setTools(e.target.value)}/></label>
+    <label>{label} error<input value={inputs.error} onChange={e=>inputs.setError(e.target.value)}/></label>
+  </>;
+}
 function KnowledgePanel() {
   const {client,selected,report} = useWorkbench();const [query,setQuery] = useState(''),[hits,setHits] = useState<readonly KnowledgeHit[]>([]);
   const [mounts,setMounts]=useState<readonly MountPreview[]>([]),[mode,setMode]=useState<'default'|'inspect'>('default');
+  const inputs=useKnowledgeScope();
   const loadMounts=()=>{if(selected)void client.request<MountPreview[]>(`/api/projects/${selected.id}/mounts`).then(setMounts).catch(report);};
   useEffect(()=>{loadMounts();},[client,selected]);
   useEffect(()=>setHits([]),[selected]);
-  return <Panel><h2>Knowledge</h2><form onSubmit={e=>{e.preventDefault();if(selected)void client.request<{hits:KnowledgeHit[]}>(`/api/projects/${selected.id}/search?mode=${mode}&query=${encodeURIComponent(query)}`).then(result=>setHits(result.hits)).catch(report);}}>
+  const search=()=>{
+    if(!selected)return;
+    const parameters=new URLSearchParams({mode,query});
+    for(const path of inputs.scope.paths??[])parameters.append('paths',path);
+    for(const tool of inputs.scope.tools??[])parameters.append('tools',tool);
+    if(inputs.scope.error!==undefined)parameters.set('error',inputs.scope.error);
+    void client.request<{hits:KnowledgeHit[]}>(`/api/projects/${selected.id}/search?${parameters}`).then(result=>setHits(result.hits)).catch(report);
+  };
+  return <Panel><h2>Knowledge</h2><form onSubmit={e=>{e.preventDefault();search();}}>
     <label>Search project knowledge<input value={query} onChange={e=>setQuery(e.target.value)} /></label>
-    <label>Knowledge search mode<select aria-label="Knowledge search mode" value={mode} onChange={e=>setMode(e.target.value as typeof mode)}><option value="default">Current approved knowledge</option><option value="inspect">Inspect all entries and exclusions</option></select></label><button disabled={!selected}>Search</button></form>
+    <label>Knowledge search mode<select aria-label="Knowledge search mode" value={mode} onChange={e=>setMode(e.target.value as typeof mode)}><option value="default">Current approved knowledge</option><option value="inspect">Inspect all entries and exclusions</option></select></label>
+    <KnowledgeScopeInputs label="Knowledge" inputs={inputs}/><button disabled={!selected}>Search</button></form>
     <ul>{hits.map(hit=><li key={JSON.stringify(hit.document.key)}><strong>{hit.document.key.join(':')}</strong> <span>{hit.freshness.state}</span><p>{hit.document.body}</p>
       <small>{hit.exclusionReasons.length?`Excluded: ${hit.exclusionReasons.join(', ')}`:`Selected by ${hit.match} match`}</small></li>)}</ul>
     <ProposalControls/>
@@ -153,9 +176,7 @@ function KnowledgePanel() {
 function ContextPanel() {
   const {client,selected,report}=useWorkbench();const [goal,setGoal]=useState(''),[query,setQuery]=useState(''),[preview,setPreview]=useState<ContextPreview>();
   const [pin,setPin]=useState<readonly (readonly [string,string])[]>([]),[mute,setMute]=useState<readonly (readonly [string,string])[]>([]);
-  const [paths,setPaths]=useState(''),[tools,setTools]=useState(''),[error,setError]=useState('');
-  const lines=(value:string)=>value.split('\n').map(line=>line.trim()).filter(Boolean);
-  const scope={...(paths.trim()?{paths:lines(paths)}:{}),...(tools.trim()?{tools:lines(tools)}:{}),...(error.trim()?{error:error.trim()}:{})};
+  const inputs=useKnowledgeScope(),{scope}=inputs;
   const [tier1Bytes,setTier1Bytes]=useState(32768),[tier2Bytes,setTier2Bytes]=useState(1536),[constraints,setConstraints]=useState('');
   const [verified,setVerified]=useState(''),[unresolved,setUnresolved]=useState(''),[next,setNext]=useState('');
   const generation=useRef(0);
@@ -166,9 +187,7 @@ function ContextPanel() {
   const toggle=(list:readonly (readonly [string,string])[],key:readonly [string,string])=>list.some(item=>JSON.stringify(item)===JSON.stringify(key))?list.filter(item=>JSON.stringify(item)!==JSON.stringify(key)):[...list,key];
   return <Panel><h2>Context Pill</h2><TaskControls knowledge={{query,scope,pin,mute}}/><form onSubmit={e=>{e.preventDefault();load();}}><label>Task goal<input value={goal} onChange={e=>setGoal(e.target.value)}/></label>
     <label>Module / knowledge query<input value={query} onChange={e=>setQuery(e.target.value)}/></label>
-    <label>Context paths (one per line)<textarea value={paths} onChange={e=>setPaths(e.target.value)}/></label>
-    <label>Context tools (one per line)<textarea value={tools} onChange={e=>setTools(e.target.value)}/></label>
-    <label>Context error<input value={error} onChange={e=>setError(e.target.value)}/></label>
+    <KnowledgeScopeInputs label="Context" inputs={inputs}/>
     <details><summary>Budgets, constraints & handoff</summary>
       <label>Tier 1 byte budget<input type="number" min={256} max={131072} value={tier1Bytes} onChange={e=>setTier1Bytes(e.target.valueAsNumber)}/></label>
       <label>Tier 2 byte budget<input type="number" min={128} max={32768} value={tier2Bytes} onChange={e=>setTier2Bytes(e.target.valueAsNumber)}/></label>

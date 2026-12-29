@@ -1,6 +1,16 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { Principal } from './auth.js';
+
+export interface RequestContext {
+  readonly request: IncomingMessage;
+  readonly response: ServerResponse;
+  readonly url: URL;
+  readonly method: string;
+  readonly principal: Principal;
+}
+export type RouteHandler = (context: RequestContext) => Promise<boolean>;
 
 export async function body(request: IncomingMessage): Promise<unknown> {
   let size = 0; const chunks: Buffer[] = [];
@@ -18,12 +28,12 @@ export function requestError(response:ServerResponse,error:unknown):void {
 }
 
 export function serveStatic(response:ServerResponse,url:URL,method:string,directory:string|undefined):boolean {
-        if (method === 'GET' && directory && (url.pathname === '/' || /^\/assets\/[a-zA-Z0-9_.-]+$/.test(url.pathname))) {
-          const file = join(directory, url.pathname === '/' ? 'index.html' : url.pathname.slice(1));
-          response.writeHead(200, { 'Content-Type': file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html',
-            'Content-Security-Policy': "default-src 'self'; connect-src 'self' ws://127.0.0.1:*; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'" });
-          response.end(readFileSync(file)); return true;
-        }
+  if (method === 'GET' && directory && (url.pathname === '/' || /^\/assets\/[a-zA-Z0-9_.-]+$/.test(url.pathname))) {
+    const file = join(directory, url.pathname === '/' ? 'index.html' : url.pathname.slice(1));
+    response.writeHead(200, { 'Content-Type': file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html',
+      'Content-Security-Policy': "default-src 'self'; connect-src 'self' ws://127.0.0.1:*; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'" });
+    response.end(readFileSync(file)); return true;
+  }
 
   return false;
 }

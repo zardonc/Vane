@@ -4,6 +4,17 @@ import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { executionBasis } from './execution-evidence.js';
 
+test('named class expressions bind their name only inside the class', () => {
+  const root = mkdtempSync(join(tmpdir(), 'vane-named-class-'));
+  try {
+    const local = "const Answer=class Local{static value(){return Local.answer;}static answer=42;};";
+    writeFileSync(join(root, 'test.cjs'), `${local}require('node:test')('named class',()=>require('node:assert/strict').equal(Answer.value(),42));`);
+    expect(executionBasis(root).reason).toBeUndefined();
+    writeFileSync(join(root, 'test.cjs'), `${local}require('node:test')('outer input',()=>require('node:assert/strict').equal(Local.answer,42));`);
+    expect(executionBasis(root).reason).toBe('OBSERVATION_DEPENDENCY_COVERAGE_UNKNOWN');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test.each([
   "// import this constructor arguments process require\nrequire('node:test')('ok',()=>require('node:assert/strict').equal(1,1));",
   "require('node:test')('import this constructor arguments process require',()=>require('node:assert/strict').equal('process','process'));",

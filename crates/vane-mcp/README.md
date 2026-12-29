@@ -118,8 +118,12 @@ missing identity for read-only recovery compatibility; they do not authorize dis
 Inspection/stop preserve previously observed member birth identities, including
 escaped members. Unknown enumeration, identity changes or live services cannot
 produce `writerStopped:true`. Release or stop errors retain the execution fence.
-Failed release checkpoints `unknown` with no stopped/takeover claim to both the
-record and sidecar after attempting to terminate the never-released child.
+Release checkpoints `starting` before releasing the child and `running` only
+after release succeeds. On failure it attempts termination and checkpoints
+`unknown` with no stopped/takeover claim to the record and sidecar. If that
+recovery write also fails, the original operation error is preserved and the
+last durable checkpoint requires reconciliation; failed release cannot have
+written `running`. Storage failures cannot guarantee a durable `unknown` state.
 The macOS stop loop checkpoints identities first observed during grace polling;
 failed stop checkpoints also merge the OS adapter's historical observations.
 
