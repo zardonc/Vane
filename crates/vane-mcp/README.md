@@ -115,6 +115,16 @@ filesystem search or automatic ownership migration.
 Inspection/stop preserve previously observed member birth identities, including
 escaped members. Unknown enumeration, identity changes or live services cannot
 produce `writerStopped:true`. Release or stop errors retain the execution fence.
+The macOS stop loop checkpoints identities first observed during grace polling;
+failed stop checkpoints also merge the OS adapter's historical observations.
+
+Explicit `discoveryRoots` are registered recovery roots with initialized `.meta`
+inventories. A missing, linked or non-directory inventory fails before creating
+new owner artifacts. An initialized empty inventory is valid; the implicit current
+workspace parent may initialize its first inventory. The TS authority must include
+prior registered roots and preserve expected workspace records. This boundary
+does not reconstruct lost individual records or prove arbitrary root replacement
+without the authority's corresponding identity/history evidence.
 
 `cliGitDependencies` explicitly declares the selected CLI's `gitAdd`, `gitCommit`
 and `indexLock` dependencies. Missing declarations report `cliCompatibility: unknown`;

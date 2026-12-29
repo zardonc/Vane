@@ -12,6 +12,8 @@ async function fixture(){const parent=resolve('target/issue-27/ts-fixtures');awa
 async function barrier(path:string){const end=Date.now()+5000;while(true){try{await access(path);return;}catch{if(Date.now()>=end)throw new Error('fixture_barrier_timeout');await new Promise(resolve=>setTimeout(resolve,10));}}}
 const providerScript=`
 const fs=require('node:fs'),net=require('node:net'),readline=require('node:readline');
+// The fixture completes its acknowledged protocol interrupt before exiting.
+process.on('SIGTERM',()=>{});
 const service=net.createServer();service.listen(0,'127.0.0.1',()=>fs.writeFileSync('provider-ready',JSON.stringify({pid:process.pid,port:service.address().port})));
 require('node:child_process').spawn(process.execPath,['-e',"const s=require('node:net').createServer();s.listen(0,'127.0.0.1',()=>require('node:fs').writeFileSync('descendant-ready',JSON.stringify({pid:process.pid,port:s.address().port})))"],{stdio:'ignore',detached:process.platform==='win32'});
 const send=value=>process.stdout.write(JSON.stringify(value)+'\\n');
@@ -90,6 +92,36 @@ test.skipIf(!supported)('public AgentDriver stop fences dispatch and late receip
     expect(controller.canDispatch(identity)).toBe(false);expect(controller.accept(late(f.turn))).toBe(false);expect(audited).toHaveLength(1);
     expect(await stopped).toMatchObject({writerStopped:true,takeoverAllowed:false});
     expect((await f.stream.next()).value).toMatchObject({type:'turn_completed',status:'interrupted'});
+  }finally{await f.driver.closeSession(f.session);}
+});
+
+test.skipIf(!supported)('a stop request immediately fences sibling controllers before interrupt acknowledgement',async()=>{
+  const f=await driverFixture();let stopping:Promise<unknown>|undefined;
+  try {
+    const original=new OwnedExecutionController(f.driver,f.turn,f.runtime,()=>{});
+    stopping=original.stop(identity,{graceMs:1000,deadlineMs:2000});
+    void stopping.catch(()=>{});
+    const audited:unknown[]=[];
+    const sibling=new OwnedExecutionController(f.driver,f.turn,f.runtime,event=>audited.push(event));
+    expect(sibling.canDispatch(identity)).toBe(false);
+    expect(sibling.accept(late(f.turn))).toBe(false);expect(audited).toHaveLength(1);
+    expect(await stopping).toMatchObject({writerStopped:true});
+    expect(sibling.canDispatch(identity)).toBe(false);
+  }finally{await stopping?.catch(()=>{});await f.driver.closeSession(f.session);}
+});
+
+test.skipIf(!supported)('a pending public inspection cannot restore dispatch after a conflicting stop fails',async()=>{
+  const f=await driverFixture();
+  try {
+    const pending=f.runtime.inspect();
+    const stopping=f.runtime.stop({graceMs:0,deadlineMs:2000});
+    await expect(stopping).rejects.toThrow('NATIVE_OPERATION_ACTIVE');
+    await pending;
+    expect(f.runtime.current).toMatchObject({phase:'unknown',writerStopped:false});
+    const audited:unknown[]=[];
+    const restored=new OwnedExecutionController(f.driver,f.turn,f.runtime,event=>audited.push(event));
+    expect(restored.canDispatch(identity)).toBe(false);expect(restored.accept(late(f.turn))).toBe(false);expect(audited).toHaveLength(1);
+    await expect(f.runtime.release()).rejects.toThrow('RELEASE_FENCED');
   }finally{await f.driver.closeSession(f.session);}
 });
 

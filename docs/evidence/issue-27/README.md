@@ -109,3 +109,59 @@ cases, but T07 still failed at 1419.122 ms. These observations do not establish
 the cause of all full-suite failures or replace full-suite acceptance. Complete
 failed logs and exact commands remain in `target/issue-27-review-fixes`; no
 deadline, assertion, identity check or physical-stop guarantee was relaxed.
+
+## Fresh engineering verification and remaining review repairs (2026-12-29)
+
+A clean verification checkout fast-forwarded from `00beb3c` to review repair
+`509a42a347d02b13a889fc5e9b3e8c28b1978bb58caeba76878ee3bdfd65d9ed`, tree
+`b88dbd17a5043950fb130b3334e2e492ebfb7585ea9afca9f95003b1be860d0c`.
+The latest local integration was merged before final validation. The separate
+Spec re-review (three findings) and Standards re-review (two findings), original
+eleven dispositions, complete earlier failed logs and new causal receipts remain
+separate inputs under ignored `target/issue-27-final-validation`.
+
+The shared runtime now fences all controllers synchronously before interruption.
+Response generations prevent an older inspection from restoring running after a
+failed stop. Real public Driver regressions fail against the reviewed behavior
+and pass after repair. Explicit registered roots require initialized `.meta`
+inventories; missing inventory is unknown before creating owner artifacts. A
+real relocated-workspace regression demonstrates the earlier unsafe admission;
+initialized empty roots and intact relocation remain covered. The implicit new
+current parent can still initialize its first inventory.
+
+macOS stop observations now merge historical birth identities into grace-period
+and failed-unknown checkpoints. A new public native fixture first creates a
+descendant during stop, then checks its durable history after escape/owner loss.
+The deterministic Driver provider explicitly handles SIGTERM so its acknowledged
+interrupt can finish within the original grace period. macOS fixtures have finish
+guards for their own processes. These macOS changes have static cross-target
+evidence only; their real-host red/green and runtime acceptance remain pending.
+
+The complete Windows TS command `pnpm exec vitest run --maxWorkers=2` passed:
+279 passed, 2 skipped; 26 files passed, 1 skipped; 406.49 seconds. T07 was
+471.624 ms for the unchanged 5,000-document path and 1,000 ms assertion. The
+earlier representative two-worker run passed 20 selected tests with T07 at
+776.175 ms. Windows native validation passed 27 tests (9 locks, 18 runtime).
+TS build/lint and Windows/macOS all-target Clippy passed. Exact commands, working
+source snapshots, binary hash and final head/tree are in the new receipt. After
+the full TS run only documentation and macOS-only native fixture finish guards
+changed; final native tests/static checks cover those fixture edits. Production
+native and TS source equivalence are checked separately. This is complete testing
+of the two-worker command, not default-concurrency or cross-platform acceptance.
+
+Historical failure causality remains qualified. The second reconstruction fixture
+created provider-ready at 5027.705 ms after directory creation, versus the 5000 ms
+RPC window; descendant-ready was absent and stopped identity evidence survived.
+The request timer includes owned launch/channel/provider startup. These artifacts
+support late readiness, but preserve no message trace proving the exact slow
+stage. The earlier identical CIM command really timed out at 2620 ms/2500 ms;
+the fresh direct probe passed at 1543 ms. Daemon startup separately performs
+whoami/icacls/ACL checks with three 3000 ms deadlines; fresh probes passed. The
+original 44 daemon failures do not retain their underlying sanitized exceptions,
+so their complete cause is still unknown. No cleanup rewrite or budget weakening
+was used to obtain the new complete pass.
+
+Root-list admission does not reconstruct lost individual sidecars or independently
+prove root replacement without the TS authority's expected identity/history. Real
+macOS, new-source independent review and hosted exact-head CI remain unverified.
+Human #26 T02/R09 remains deferred; production code_write, R11 and R14 stay closed.

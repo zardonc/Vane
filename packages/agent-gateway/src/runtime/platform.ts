@@ -1,5 +1,4 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { dirname } from 'node:path';
 import { sameExecutionIdentity, type AgentDriver, type ExecutionIdentity, type NormalizedAgentEvent, type TurnHandle } from '../driver/contracts.js';
 
 export interface ProcessIdentity { readonly pid:number; readonly birth:string; readonly bootId:string }
@@ -13,7 +12,7 @@ export interface RuntimeStart {
   readonly executionIdentity?:ExecutionIdentity;
   /** The selected CLI's declared staging dependencies; absence remains unknown. */
   readonly cliGitDependencies?:{readonly gitAdd:boolean;readonly gitCommit:boolean;readonly indexLock:boolean};
-  /** Registered managed roots supplied by the TS authority, including prior roots after relocation. */
+  /** Registered recovery roots with initialized .meta inventories, including prior roots after relocation. */
   readonly discoveryRoots?:readonly string[];
 }
 export interface RuntimeEvidence {
@@ -28,6 +27,8 @@ function validStopDeadline(deadline:StopDeadline):boolean {
 export interface OwnedRuntime {
   readonly request:RuntimeStart; readonly starting:RuntimeEvidence;
   readonly current:RuntimeEvidence;
+  /** Synchronously fence every observer before awaiting protocol interruption. */
+  fence():void;
   release():Promise<RuntimeEvidence>;
   inspect():Promise<RuntimeEvidence>;
   trackService(process:ProcessIdentity):Promise<RuntimeEvidence>;
@@ -106,7 +107,7 @@ export class NativeRuntimePlatform implements RuntimePlatformPort {
   private readonly knownWorkspaceRoots:readonly string[];
   constructor(private readonly binary:string,knownWorkspaceRoots:readonly string[]=[]) {this.knownWorkspaceRoots=Object.freeze([...knownWorkspaceRoots]);}
   async start(input:RuntimeStart):Promise<OwnedRuntime> {
-    const request=freezeRuntime(structuredClone({...input,discoveryRoots:[...this.knownWorkspaceRoots,...(input.discoveryRoots??[]),dirname(input.cwd)]}));
+    const request=freezeRuntime(structuredClone({...input,discoveryRoots:[...this.knownWorkspaceRoots,...(input.discoveryRoots??[])]}));
     if(request.purpose!=='engineering')throw new Error('CODE_WRITE_DISABLED');
     const {purpose,...native}=request;void purpose;
     const peer=new Peer(this.binary);
@@ -115,20 +116,29 @@ export class NativeRuntimePlatform implements RuntimePlatformPort {
       const starting=await peer.request({type:'start',...native});
       if(starting.type!=='starting'||starting.writerStopped!==false||starting.takeoverAllowed!==false||!starting.process)throw new Error('NATIVE_START_UNCONFIRMED');
       let current=starting;
+      let generation=0;
+      const fence=(phase:'stopping'|'unknown')=>{fenced=true;generation++;current=freezeRuntime({...current,phase,writerStopped:false});};
       const command=async(type:string,extra:object={},timeoutMs=5000)=>{
-        try {return current=await peer.request({type,operationId:request.operationId,ownerIncarnation:request.ownerIncarnation,...extra},timeoutMs);}
-        catch(error){fenced=true;current=Object.freeze({...current,phase:'unknown',writerStopped:false});throw error;}
+        const issuedGeneration=generation;
+        try {
+          const result=await peer.request({type,operationId:request.operationId,ownerIncarnation:request.ownerIncarnation,...extra},timeoutMs);
+          if(issuedGeneration===generation){
+            current=fenced&&['starting','running'].includes(String(result.phase))
+              ?freezeRuntime({...result,phase:current.phase==='stopping'?'stopping':'unknown',writerStopped:false}):result;
+          }
+          return result;
+        }catch(error){if(issuedGeneration===generation)fence('unknown');throw error;}
       };
       return Object.freeze({request:Object.freeze({...request}),starting,
         get current(){return peer.healthy?current:freezeRuntime({...current,phase:'unknown',writerStopped:false});},
+        fence:()=>fence('stopping'),
         release:()=>fenced?Promise.reject(new Error('RELEASE_FENCED')):command('release'),
         inspect:()=>command('inspect'),trackService:(process:ProcessIdentity)=>command('track_service',{process}),
         stop:(deadline:StopDeadline)=>{
-          fenced=true;
-          current=Object.freeze({...current,phase:'stopping',writerStopped:false});
+          fence('stopping');
           if(!validStopDeadline(deadline))return Promise.reject(new Error('INVALID_STOP_DEADLINE'));
           return command('stop',deadline,deadline.deadlineMs+1000);
-        },close:()=>{fenced=true;current=Object.freeze({...current,phase:'unknown',writerStopped:false});return peer.close();},
+        },close:()=>{fence('unknown');return peer.close();},
       });
     }catch(error){await peer.close().catch(()=>{});throw error;}
   }
@@ -160,7 +170,8 @@ export class OwnedExecutionController {
     if(!sameExecutionIdentity(this.turn.identity,identity))return Promise.reject(new Error('stale_identity'));
     if(!validStopDeadline(deadline))return Promise.reject(new Error('INVALID_STOP_DEADLINE'));
     this.fenced=true;
-    return this.stopping??=this.stopOwned(identity,deadline);
+    if(!this.stopping){this.runtime.fence();this.stopping=this.stopOwned(identity,deadline);}
+    return this.stopping;
   }
   private async stopOwned(identity:ExecutionIdentity,deadline:StopDeadline):Promise<RuntimeEvidence> {
     const start=performance.now();let timer:NodeJS.Timeout|undefined;

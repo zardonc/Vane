@@ -373,6 +373,9 @@ impl Owned {
     pub fn graceful(&self) -> io::Result<()> {
         self.signal(15)
     }
+    pub fn member_history(&self) -> Vec<ProcessIdentity> {
+        self.known.borrow().clone()
+    }
     pub fn terminate(&self) -> io::Result<()> {
         self.signal(9)
     }

@@ -269,6 +269,16 @@ fn preflight(request: &Start) -> io::Result<()> {
         if !root.is_absolute() || !root.is_dir() {
             return Err(invalid("discovery_root_unknown"));
         }
+        // Explicit roots are registered recovery inventories. Only the implicit
+        // current parent may initialize its first .meta directory below.
+        let known = root.join(".meta");
+        if !known.try_exists()? {
+            return Err(invalid("discovery_root_unknown"));
+        }
+        let metadata = std::fs::symlink_metadata(known)?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return Err(invalid("discovery_root_unknown"));
+        }
     }
     if request.mode == "os_sandbox"
         && request
@@ -412,7 +422,7 @@ fn start(request: Start) -> io::Result<Owned> {
     for root in &roots {
         let known = root.canonicalize()?.join(".meta");
         if !known.try_exists()? {
-            continue;
+            return Err(invalid("discovery_root_unknown"));
         }
         let metadata = std::fs::symlink_metadata(&known)?;
         if !metadata.is_dir() || metadata.file_type().is_symlink() {
@@ -497,6 +507,24 @@ fn start(request: Start) -> io::Result<Owned> {
     })
 }
 impl Owned {
+    fn remember_observed_members(&mut self) -> io::Result<bool> {
+        #[cfg(target_os = "macos")]
+        {
+            let mut changed = false;
+            for member in self.child.member_history() {
+                if !self.record.members.contains(&member) {
+                    self.record.members.push(member);
+                    changed = true;
+                }
+            }
+            if self.record.members.len() > 4096 {
+                return Err(invalid("member_history_limit"));
+            }
+            Ok(changed)
+        }
+        #[cfg(not(target_os = "macos"))]
+        Ok(false)
+    }
     fn remember_members(&mut self) -> io::Result<()> {
         for member in self.child.members()? {
             if !self.record.members.contains(&member) {
@@ -509,6 +537,9 @@ impl Owned {
         Ok(())
     }
     fn persist(&mut self) -> io::Result<()> {
+        // Also capture observations made inside the OS stop/signal paths, even
+        // when the operation subsequently fails and checkpoints unknown.
+        self.remember_observed_members()?;
         persist(&self.record_path, &self.record)?;
         if self.record_path != self.sidecar_path {
             persist(&self.sidecar_path, &self.record)?;
@@ -575,7 +606,14 @@ impl Owned {
         self.child.graceful()?;
         let end = Instant::now() + Duration::from_millis(deadline_ms);
         let grace = Instant::now() + Duration::from_millis(grace_ms);
-        while Instant::now() < grace && !self.child.stopped()? {
+        while Instant::now() < grace {
+            let stopped = self.child.stopped();
+            if self.remember_observed_members()? {
+                self.persist()?;
+            }
+            if stopped? {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
         if !self.child.stopped()? {
@@ -588,12 +626,16 @@ impl Owned {
                 .iter()
                 .try_fold(true, |all, p| Ok::<_, io::Error>(all && os::has_exited(p)?))?;
             self.remember_members()?;
+            let container_stopped = self.child.stopped();
+            if self.remember_observed_members()? {
+                self.persist()?;
+            }
             let all_members = self
                 .record
                 .members
                 .iter()
                 .try_fold(true, |all, p| Ok::<_, io::Error>(os::has_exited(p)? && all))?;
-            let stopped = self.child.stopped()? && all_services && all_members;
+            let stopped = container_stopped? && all_services && all_members;
             if stopped || Instant::now() >= end {
                 self.record.writer_stopped = stopped;
                 self.record.phase = if stopped { "stopped" } else { "unknown" }.into();
