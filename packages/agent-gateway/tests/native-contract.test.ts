@@ -30,9 +30,7 @@ test('Codex future notifications and old native turns remain audit-only during c
   const driver = new CodexAppServerDriver(command('codex', 'future'));
   const session = await driver.startSession(options);
   try {
-    const { expectedTurnId: _turn, ...withoutTurn } = identity;
-    void _turn;
-    const turn = await driver.startTurn(session, { identity: withoutTurn, prompt: 'Work' });
+    const turn = await driver.startTurn(session, { identity, prompt: 'Work' });
     const events = [];
     for await (const event of turn.events) events.push(event);
     expect(events).toContainEqual(expect.objectContaining({ type: 'provider_audit', reason: 'unknown_event' }));

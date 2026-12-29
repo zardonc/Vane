@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { directoryAnchorSource, directoryKnowledgeWriter, openKnowledgeIndex, type KnowledgeContentConfirmation, type KnowledgeMountConfirmation } from '../src/index.js';
+import { directoryAnchorSource, directoryKnowledgeWriter, type KnowledgeContentConfirmation, type KnowledgeMountConfirmation } from '../src/index.js';
+import { openLegacyIndexFixture as openKnowledgeIndex } from './fixtures/legacy-index.js';
 
 const HELLO = '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824';
 const context = { workspaceId: 'A', sourceVersion: 'revision-A', environmentDigest: 'profile-A' };

@@ -6,29 +6,30 @@ function isNode(value:unknown):value is Node {
 }
 function* syntaxNodes(node:Node,parent?:Node):Generator<readonly [Node,Node|undefined]> {
   yield [node,parent];
-  for(const value of Object.values(node as unknown as Record<string,unknown>)){
-    if(Array.isArray(value)){for(const child of value)if(isNode(child))yield* syntaxNodes(child,node);}
-    else if(isNode(value))yield* syntaxNodes(value,node);
-  }
+  for(const child of children(node))yield* syntaxNodes(child,node);
 }
 function closedRegistration(call:CallExpression):boolean {
   const callback=call.arguments.at(-1);
   return (callback?.type==='ArrowFunctionExpression'||callback?.type==='FunctionExpression')&&callback.params.length===0;
 }
 /** Only direct test registration with an opaque-context-free callback is covered. */
-function closedNodeTestCalls(root:Node):boolean {
-  const parents=new Map(syntaxNodes(root)),aliases=new Map<string,Identifier>();
+function closedNodeTestCalls(root:Node,scopes:Map<Node,Scope>,declarations:Set<Node>):boolean {
+  const parents=new Map(syntaxNodes(root)),aliases=new Map<Scope,Set<string>>();
   for(const [node,parent] of parents){
     if(node.type!=='CallExpression'||node.callee.type!=='Identifier'||node.callee.name!=='require'
+      ||resolveBinding(node.callee.name,scopes.get(node.callee))
       ||node.arguments.length!==1||node.arguments[0]?.type!=='Literal'||node.arguments[0].value!=='node:test')continue;
     if(parent?.type==='CallExpression'&&parent.callee===node){if(!closedRegistration(parent))return false;continue;}
     if(parent?.type!=='VariableDeclarator'||parent.init!==node||parent.id.type!=='Identifier')return false;
     const declaration=parents.get(parent);
-    if(declaration?.type!=='VariableDeclaration'||declaration.kind!=='const'||aliases.has(parent.id.name))return false;
-    aliases.set(parent.id.name,parent.id);
+    const binding=resolveBinding(parent.id.name,scopes.get(parent.id));
+    if(declaration?.type!=='VariableDeclaration'||declaration.kind!=='const'||!binding)return false;
+    const names=aliases.get(binding)??new Set<string>();names.add(parent.id.name);aliases.set(binding,names);
   }
   for(const [node,parent] of parents){
-    if(node.type!=='Identifier'||!aliases.has(node.name)||aliases.get(node.name)===node)continue;
+    if(node.type!=='Identifier'||!reference(node,parent,declarations))continue;
+    const binding=resolveBinding(node.name,scopes.get(node));
+    if(!binding||!aliases.get(binding)?.has(node.name))continue;
     if(parent?.type!=='CallExpression'||parent.callee!==node||!closedRegistration(parent))return false;
   }
   return true;
@@ -66,19 +67,20 @@ function lexicalScopes(root:Node):{scopes:Map<Node,Scope>;declarations:Set<Node>
       current=scope(parentScope,true);
       if(node.type==='FunctionExpression'&&node.id)bind(node.id,current);
       for(const parameter of node.params)bind(parameter,current);
-    }else if(node.type==='BlockStatement'||node.type==='CatchClause'){
+    }else if(node.type==='BlockStatement'||node.type==='CatchClause'||node.type==='ForStatement'
+      ||node.type==='ForInStatement'||node.type==='ForOfStatement'||node.type==='SwitchStatement'){
       current=scope(parentScope);if(node.type==='CatchClause'&&node.param)bind(node.param,current);
     }
     scopes.set(node,current);
     if(node.type==='VariableDeclaration')for(const declaration of node.declarations)bind(declaration.id,node.kind==='var'?current.functionScope??current:current);
     if(node.type==='ClassDeclaration'&&node.id)bind(node.id,current);
-    for(const child of children(node))walk(child,current);
+    for(const child of children(node))walk(child,node.type==='SwitchStatement'&&child===node.discriminant?parentScope:current);
   };
   walk(root,scope(null,true));return {scopes,declarations};
 }
-function isBound(name:string,current:Scope|undefined):boolean {
-  for(let binding=current;binding;binding=binding.parent??undefined)if(binding.bindings.has(name))return true;
-  return false;
+function resolveBinding(name:string,current:Scope|undefined):Scope|undefined {
+  for(let binding=current;binding;binding=binding.parent??undefined)if(binding.bindings.has(name))return binding;
+  return undefined;
 }
 function reference(node:Identifier,parent:Node|undefined,declarations:Set<Node>):boolean {
   if(declarations.has(node))return false;
@@ -94,14 +96,16 @@ export function executionSourceDependencies(source:string):{readonly covered:boo
   try{root=parse(source,{ecmaVersion:'latest',sourceType:'script'}) as unknown as Node;}
   catch{return {covered:false,requires:[]};}
   const {scopes,declarations}=lexicalScopes(root),requires:string[]=[];
-  let covered=closedNodeTestCalls(root);
+  // Root declarations can redeclare CommonJS wrapper parameters without replacing them.
+  const wrapperNames=['require','module','exports','__filename','__dirname'];
+  let covered=!wrapperNames.some(name=>scopes.get(root)?.bindings.has(name))&&closedNodeTestCalls(root,scopes,declarations);
   for(const [node,parent] of syntaxNodes(root)){
-    if(node.type==='ThisExpression'||node.type==='WithStatement'||node.type==='MetaProperty')covered=false;
+    if(node.type==='ThisExpression'||node.type==='WithStatement'||node.type==='MetaProperty'||node.type==='ImportExpression')covered=false;
     if(node.type==='MemberExpression'){
       const property=!node.computed&&node.property.type==='Identifier'?node.property.name:node.property.type==='Literal'?node.property.value:null;
       if(property===null||forbiddenMembers.has(String(property)))covered=false;
     }
-    if(node.type!=='Identifier'||!reference(node,parent,declarations)||isBound(node.name,scopes.get(node)))continue;
+    if(node.type!=='Identifier'||!reference(node,parent,declarations)||resolveBinding(node.name,scopes.get(node)))continue;
     if(node.name==='require'){
       if(parent?.type!=='CallExpression'||parent.callee!==node||parent.arguments.length!==1
         ||parent.arguments[0]?.type!=='Literal'||typeof parent.arguments[0].value!=='string')covered=false;

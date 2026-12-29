@@ -7,6 +7,7 @@ import { parseOkfDocument, type OkfDocumentInput } from '../../src/okf/index.js'
 import { normalizeDocumentPath } from '../../src/okf/paths.js';
 import { freezeValue } from '../../src/okf/values.js';
 import type { KnowledgeWritePort } from '../../src/freshness/writer.js';
+import { applyUpdating } from '../../src/freshness/batches.js';
 import { assertWithinCache } from '../../src/store/sources.js';
 
 export interface WriteBatch {

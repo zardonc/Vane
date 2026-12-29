@@ -18,6 +18,7 @@ export function openLegacyIndexFixture(options: Parameters<typeof openKnowledgeI
   const db = new Database(join(options.cacheDirectory, 'knowledge-index.db'));
   try {
     db.pragma('busy_timeout = 5000');
+    db.pragma('foreign_keys = ON');
     const preserved = attachPreservedState(db, options.cacheDirectory, options.sources.roots ?? []);
     const remove=(packId:string,path:string)=>{
       db.prepare('DELETE FROM nodes_fts WHERE rowid IN (SELECT id FROM nodes WHERE pack_id=? AND rel_path=?)').run(packId,path);

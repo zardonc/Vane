@@ -8,7 +8,7 @@ test('production knowledge index exposes no legacy batch mutation authority', ()
   const root = mkdtempSync(join(tmpdir(), 'vane-public-index-'));
   const index = openKnowledgeIndex({ cacheDirectory: root, sources: { read: () => [] } });
   try {
-    for (const name of ['beginWriteBatch', 'commitWriteBatch', 'rollbackWriteBatch']) {
+    for (const name of ['beginWriteBatch', 'commitWriteBatch', 'abortWriteBatch']) {
       expect(name in index, name).toBe(false);
     }
   } finally { index.close(); rmSync(root, { recursive: true, force: true }); }
