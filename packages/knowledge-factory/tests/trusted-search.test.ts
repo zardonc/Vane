@@ -2,7 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { directoryAnchorSource, directoryKnowledgeWriter, openKnowledgeIndex, type OkfDocumentInput } from '../src/index.js';
+import { directoryAnchorSource, directoryKnowledgeWriter, type OkfDocumentInput } from '../src/index.js';
+import { openLegacyIndexFixture as openKnowledgeIndex } from './fixtures/legacy-index.js';
 
 const HELLO = '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824';
 function fixture() {

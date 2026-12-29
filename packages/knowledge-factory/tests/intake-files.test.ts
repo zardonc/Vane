@@ -2,7 +2,8 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sym
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { directoryKnowledgeSource, directoryKnowledgeWriter, openKnowledgeIndex } from '../src/index.js';
+import { directoryKnowledgeSource, directoryKnowledgeWriter } from '../src/index.js';
+import { openLegacyIndexFixture as openKnowledgeIndex } from './fixtures/legacy-index.js';
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'vane-intake-files-'));

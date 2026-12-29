@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {openKnowledgeIndex,directoryKnowledgeSource,directoryKnowledgeWriter} from '@vane/knowledge-factory';
+import {directoryKnowledgeSource,directoryKnowledgeWriter} from '@vane/knowledge-factory';
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -151,7 +151,7 @@ test('Run command observations distinguish zero assertions and invalidate verifi
   }finally{if(daemon)await stop(daemon);f.cleanup();}
 });
 
-test.each(['external','external-read','ambient','computed-ambient','computed-loader','file-snapshot','package-scope','package-bound','directory-target','typescript','typescript-helper','directory','excluded','dependency','environment'] as const)('execution receipt coverage handles %s inputs without retaining false freshness',async kind=>{
+test.each(['inert-text','local-helper','external','external-read','ambient','computed-ambient','computed-loader','file-snapshot','package-scope','package-bound','directory-target','typescript','typescript-helper','directory','excluded','dependency','environment'] as const)('execution receipt coverage handles %s inputs without retaining false freshness',async kind=>{
   const f=fixture();let daemon:Started|undefined;
   try{
     const testPath=join(kind==='external'?f.root:f.cwd,kind==='typescript'?'coverage.test.cts':'coverage.test.cjs'),skip=join(f.cwd,'skip.test.cjs');
@@ -160,6 +160,8 @@ test.each(['external','external-read','ambient','computed-ambient','computed-loa
     if(kind==='excluded'){mkdirSync(join(f.cwd,'.vane'));writeFileSync(join(f.cwd,'.vane','answer.cjs'),'module.exports=42;');}
     writeFileSync(testPath,kind==='dependency'?"require('node:test')('dependency',()=>require('node:assert/strict').equal(require('./node_modules/answer.cjs'),42));":kind==='ambient'?"require('node:test')('ambient',()=>require('node:assert/strict').equal(process.getBuiltinModule('node:fs').readFileSync('../settings.txt','utf8'),'external'));":kind==='external-read'?"require('node:test')('external',()=>require('node:assert/strict').equal(require('node:fs').readFileSync('../settings.txt','utf8'),'external'));":kind==='excluded'?"require('node:test')('excluded',()=>require('node:assert/strict').equal(require('./.vane/answer.cjs'),42));":"require('node:test')('covered',()=>require('node:assert/strict').equal(42,42));");
     writeFileSync(skip,"require('node:test')('skip',{skip:true},()=>{});");
+    if(kind==='inert-text')writeFileSync(testPath,"// import this constructor arguments require process\nrequire('node:test')('inert text',()=>require('node:assert/strict').equal('require process','require process'));\n");
+    if(kind==='local-helper')writeFileSync(testPath,"const values=[1,2];function answer(){return values.map(x=>x+1).join(',');}require('node:test')('local helper',()=>require('node:assert/strict').equal(answer(),'2,3'));\n");
     if(kind==='computed-ambient')writeFileSync(testPath,"const host=(()=>{})['con'+'structor']('return pro'+'cess')();require('node:test')('computed ambient',()=>require('node:assert/strict').equal(host.getBuiltinModule('node:fs').readFileSync('../settings.txt','utf8'),'external'));");
     if(kind==='computed-loader')writeFileSync(testPath,"require('node:test')('computed loader',()=>require('node:assert/strict').equal(module['requ'+'ire']('node:fs').readFileSync('../settings.txt','utf8'),'external'));");
     if(kind==='file-snapshot'){writeFileSync(join(f.root,'settings.txt'),'42');writeFileSync(testPath,"require('node:test')('external snapshot',context=>context.assert.fileSnapshot(42,'../settings.txt'));");}
@@ -375,7 +377,8 @@ test.each(['project','legacy'])('new approval preserves legacy pending write sco
   const f=fixture();let daemon:Started|undefined;
   try{
     const cache=join(f.dataDir,'cache',createHash('sha256').update(JSON.stringify(['existing',f.cwd])).digest('hex'));
-    const packs=[{packId:legacyPackId,directory:f.pack}],legacy=openKnowledgeIndex({cacheDirectory:cache,sources:directoryKnowledgeSource(packs),writer:directoryKnowledgeWriter(packs)});
+    const {openLegacyIndexFixture}=await import(pathToFileURL(join(repo,'packages/knowledge-factory/tests/fixtures/legacy-index.ts')).href);
+    const packs=[{packId:legacyPackId,directory:f.pack}],legacy=openLegacyIndexFixture({cacheDirectory:cache,sources:directoryKnowledgeSource(packs),writer:directoryKnowledgeWriter(packs)});
     legacy.beginWriteBatch({packId:legacyPackId,paths:['rule.md']});legacy.close();
     daemon=await launch(f.dataDir);const projectId=await openProject(daemon,f);
     const identity={workspaceId:'workspace',ownerIncarnation:'owner',runId:'run',runEpoch:1,expectedTurnId:'turn',requirementRevision:1};
@@ -1054,6 +1057,60 @@ test('explicit shared source bindings admit only L3 knowledge and are checked ag
 });
 
 const browserChannel=process.env.VANE_UI_BROWSER ?? (process.platform==='win32'&&existsSync('C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe')?'msedge':undefined);
+test('task trigger metadata records only recognized bounded source descriptors',async()=>{
+  const f=fixture();let daemon:Started|undefined;
+  try{
+    daemon=await launch(f.dataDir);
+    for(const triggerMeta of [{source:'automatic-rule'},{source:'manual',rule:{execute:'anything'}},{unrestricted:['payload']}]){
+      expect((await request(daemon,'/api/tasks',{projectId:'existing',runnerId:'runner',goal:'Metadata only',triggerMeta})).status).toBe(400);
+    }
+    for(const source of ['manual','runbook','cron','hook']){
+      const response=await request(daemon,'/api/tasks',{projectId:'existing',runnerId:'runner',goal:'Metadata only',triggerMeta:{source}});
+      expect(response.status).toBe(201);
+      expect(await response.json()).toMatchObject({trigger_meta_json:{source}});
+    }
+  }finally{if(daemon)await stop(daemon);f.cleanup();}
+});
+test.skipIf(!browserChannel&&!existsSync(chromium.executablePath())).each(['scope','search','preempt'] as const)('workbench exposes %s through actual daemon requests',async kind=>{
+  const f=fixture();let daemon:Started|undefined,browser:Browser|undefined;
+  try{
+    daemon=await launch(f.dataDir,30000,true);browser=await chromium.launch({headless:true,...(browserChannel?{channel:browserChannel}:{})});
+    const page=await browser.newPage({viewport:{width:1440,height:1100}});page.setDefaultTimeout(3000);
+    await page.goto(daemon.origin);await page.getByLabel('Local management credential').fill(daemon.token);await page.getByRole('button',{name:'Connect',exact:true}).click();
+    await page.getByRole('button',{name:'Existing project',exact:true}).click();
+    if(kind==='scope'){
+      await page.getByLabel('Context paths (one per line)',{exact:true}).fill('code.txt\npackages/db/source.cjs');
+      await page.getByLabel('Context tools (one per line)',{exact:true}).fill('node:test');
+      await page.getByLabel('Context error',{exact:true}).fill('E_DATABASE_LOCKED');
+      await page.getByLabel('Task goal',{exact:true}).fill('Preview scoped advice');
+      const previewRequest=page.waitForRequest(r=>r.url().endsWith('/context')&&r.method()==='POST');
+      await page.getByRole('button',{name:'Preview context',exact:true}).click();
+      const scope={paths:['code.txt','packages/db/source.cjs'],tools:['node:test'],error:'E_DATABASE_LOCKED'};
+      expect((await previewRequest).postDataJSON()).toMatchObject({scope});
+      await page.getByLabel('Dispatch goal',{exact:true}).fill('Dispatch scoped advice');
+      const taskRequest=page.waitForRequest(r=>r.url().endsWith('/api/tasks')&&r.method()==='POST');
+      await page.getByRole('button',{name:'Create read-only task',exact:true}).click();
+      expect((await taskRequest).postDataJSON()).toMatchObject({knowledge:{scope}});
+    }else if(kind==='search'){
+      const mode=page.getByLabel('Knowledge search mode',{exact:true});expect(await mode.inputValue()).toBe('default');
+      for(const selection of ['default','inspect']){
+        await mode.selectOption(selection);await page.getByLabel('Search project knowledge').fill('safe');
+        const searchRequest=page.waitForRequest(r=>r.url().includes('/search?'));
+        await page.getByRole('button',{name:'Search',exact:true}).click();
+        expect(new URL((await searchRequest).url()).searchParams.get('mode')).toBe(selection);
+      }
+    }else{
+      await page.getByLabel('Dispatch mode',{exact:true}).selectOption('preempt');
+      await page.getByLabel('Dispatch goal',{exact:true}).fill('Cancelable preempt');
+      const response=page.waitForResponse(r=>r.url().endsWith('/api/tasks')&&r.request().method()==='POST');
+      await page.getByRole('button',{name:'Create read-only task',exact:true}).click();
+      const task=await(await response).json() as {id:string;dispatch:{dueAt:number}};
+      expect(task.dispatch.dueAt-Date.now()).toBeGreaterThan(3000);
+      await page.locator('li').filter({hasText:'Cancelable preempt'}).getByRole('button',{name:'Cancel dispatch',exact:true}).click();
+      expect(await(await request(daemon,`/api/tasks/${task.id}`)).json()).toMatchObject({state:'canceled'});
+    }
+  }finally{await browser?.close();if(daemon)await stop(daemon);f.cleanup();}
+});
 test.skipIf(!browserChannel&&!existsSync(chromium.executablePath()))('shared four-panel workbench opens, searches and previews through the real daemon',async()=>{
   const f=fixture();let daemon:Started|undefined,browser:Browser|undefined;
   try {

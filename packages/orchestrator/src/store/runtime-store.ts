@@ -1,11 +1,13 @@
 import Database from 'better-sqlite3';
-import { sameExecutionIdentity } from '@vane/agent-gateway';
+import { sameExecutionIdentity, type ExecutionIdentity } from '@vane/agent-gateway';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { RunRecord, RunnerConfig, SessionRecord } from '../session/types.js';
+import { isExecutingRun } from '../session/types.js';
 
 export interface ProjectRecord { readonly id: string; readonly name: string; readonly cwd: string }
-export interface TaskBinding { readonly id: string; readonly projectId: string; readonly kind: 'general' | 'kb_maintenance'; readonly cwd: string }
+export interface TaskBinding { readonly id: string; readonly projectId: string; readonly kind: 'general' | 'kb_maintenance'; readonly cwd: string;
+  readonly requirementRevision?: number; readonly dispatch?: { readonly identity: ExecutionIdentity } }
 /** Supporting ledger metadata is caller-owned until the downstream engine defines its semantics. */
 export interface SupportingRecord { readonly id: string; readonly taskId: string; readonly data: Readonly<Record<string, unknown>> }
 
@@ -156,7 +158,7 @@ export class RuntimeStore {
       if (!runner) throw new Error('unknown_runner');
       if (!this.getTask(input.taskId)) throw new Error('unknown_task');
       const busy = this.listRuns().some(run => run.id !== input.id && run.taskId === input.taskId
-        && ['starting', 'running', 'waiting_human'].includes(run.status));
+        && isExecutingRun(run.status));
       const blockedReason = !runner.enabled ? 'runner_disabled' : busy ? 'task_busy'
         : this.countSlots(runner.id) >= runner.maxConcurrency ? 'runner_full' : undefined;
       const run: RunRecord = blockedReason ? { ...input, status: 'queued', holdsSlot: false, blockedReason }
@@ -173,7 +175,7 @@ export class RuntimeStore {
     this.db.transaction(() => {
       this.putSession(session);
       for (const run of this.listRuns()) {
-        if (run.sessionId === session.id && ['starting', 'running', 'waiting_human'].includes(run.status)) {
+        if (run.sessionId === session.id && isExecutingRun(run.status)) {
           this.putRun({ ...run, status: 'interrupted', holdsSlot: false });
         }
       }
@@ -208,7 +210,7 @@ export class RuntimeStore {
     return this.db.transaction(() => {
       let recovered = 0;
       for (const run of this.listRuns()) {
-        if (['starting', 'running', 'waiting_human'].includes(run.status) && (!run.sessionId || !liveSessionIds.has(run.sessionId))) {
+        if (isExecutingRun(run.status) && (!run.sessionId || !liveSessionIds.has(run.sessionId))) {
           this.putRun({ ...run, status: 'failed', holdsSlot: false });
           recovered++;
         }

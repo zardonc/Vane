@@ -72,6 +72,7 @@ fn launch(root: &std::path::Path) -> Value {
         .unwrap();
     assert!(node.status.success());
     json!({"type":"start","operationId":"op","ownerIncarnation":"owner-a","workspaceId":"workspace-a",
+        "executionIdentity":{"workspaceId":"workspace-a","ownerIncarnation":"owner-a","runId":"op","runEpoch":1,"expectedTurnId":"turn-a","requirementRevision":1},
         "recordPath":root.join("owner.json"),"command":String::from_utf8(node.stdout).unwrap().trim(),
         "args":["-e","require('node:fs').writeFileSync('ran',String(process.pid)); setInterval(()=>{},1000)"],"cwd":root,
         "env":{"VANE_FIXTURE_ROOT":root},"mode":"cooperative","cliTemporaryPaths":[],"outputPath":root.join("child.log")})
@@ -110,6 +111,70 @@ fn starting_identity_is_durable_before_any_child_instruction() {
 }
 
 #[test]
+fn start_requires_complete_execution_identity() {
+    let root = root();
+    let mut peer = Peer::new();
+    let mut request = launch(&root);
+    request.as_object_mut().unwrap().remove("executionIdentity");
+    peer.send(request);
+    let denied = peer.read();
+    assert_eq!(denied["type"], "error", "{denied}");
+    assert!(!root.join("owner.json").exists());
+    assert!(!root.join("ran").exists());
+    for field in [
+        "workspaceId",
+        "ownerIncarnation",
+        "runId",
+        "runEpoch",
+        "expectedTurnId",
+        "requirementRevision",
+    ] {
+        let mut incomplete = launch(&root);
+        incomplete["executionIdentity"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        peer.send(incomplete);
+        let denied = peer.read();
+        assert_eq!(denied["type"], "error", "{field}: {denied}");
+        assert!(!root.join("owner.json").exists());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn failed_child_release_persists_unknown_in_record_and_sidecar() {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+    };
+    let root = root();
+    let mut peer = Peer::new();
+    peer.send(launch(&root));
+    let started = peer.read();
+    assert_eq!(started["type"], "starting", "{started}");
+    let pid = started["process"]["pid"].as_u64().unwrap() as u32;
+    unsafe {
+        let handle = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid);
+        assert!(!handle.is_null());
+        assert_ne!(TerminateProcess(handle, 1), 0);
+        assert_eq!(WaitForSingleObject(handle, 5000), 0);
+        CloseHandle(handle);
+    }
+    peer.send(json!({"type":"release","operationId":"op","ownerIncarnation":"owner-a"}));
+    assert_eq!(peer.read()["type"], "error");
+    let record: Value =
+        serde_json::from_slice(&std::fs::read(root.join("owner.json")).unwrap()).unwrap();
+    assert_eq!(record["phase"], "unknown");
+    let sidecar: Value =
+        serde_json::from_slice(&std::fs::read(record["sidecarPath"].as_str().unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(sidecar["phase"], "unknown");
+    assert_eq!(record["writerStopped"], false);
+    assert!(!root.join("ran").exists());
+}
+
+#[test]
 fn live_owner_rejects_same_physical_workspace_even_with_another_record() {
     let root = root();
     let mut first = Peer::new();
@@ -139,7 +204,8 @@ fn failed_record_preparation_does_not_poison_the_first_workspace_launch() {
     let started = peer.read();
     assert_eq!(started["type"], "starting", "{started}");
     peer.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":0,"deadlineMs":2000}));
-    assert_eq!(peer.read()["writerStopped"], true);
+    let stopped = peer.read();
+    assert_eq!(stopped["writerStopped"], true, "{stopped}");
 }
 
 #[test]

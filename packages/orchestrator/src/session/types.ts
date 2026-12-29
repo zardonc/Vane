@@ -43,6 +43,9 @@ export interface SessionRecord {
   readonly closedAt?: string;
 }
 export type RunStatus = 'queued' | 'starting' | 'running' | 'waiting_human' | 'completed' | 'pending_review_changes' | 'interrupted' | 'failed';
+export function isExecutingRun(status:RunStatus):boolean {
+  return status==='starting'||status==='running'||status==='waiting_human';
+}
 export interface RunRecord {
   readonly id: string;
   readonly taskId: string;

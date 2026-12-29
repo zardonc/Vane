@@ -1,11 +1,11 @@
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { existsSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import { WebSocketServer, WebSocket } from 'ws';
-import { RuntimeStore, RunnerRegistry, SessionManager, TaskService, ProposalService } from '@vane/orchestrator';
-import { CodexAppServerDriver, ReplayDriver,sameExecutionIdentity, type ReplayStep,type ExecutionIdentity } from '@vane/agent-gateway';
+import { RuntimeStore, RunnerRegistry, SessionManager, TaskService, ProposalService, isExecutingRun } from '@vane/orchestrator';
+import { CodexAppServerDriver, ReplayDriver,sameExecutionIdentity, type ReplayStep } from '@vane/agent-gateway';
 import { z } from 'zod';
 import { discoverProject } from '@vane/knowledge-factory';
 import { acquireDataDir, acquireTarget } from './native-lock.js';
@@ -15,11 +15,12 @@ import { Projects } from './projects.js';
 import { diagnose } from './doctor.js';
 import { mcpRequest } from './mcp.js';
 import { previewContext } from './context.js';
-import { taskKnowledgeSchema } from './context-input.js';
 import {selectMcpTransport} from './transport.js';
-import {identitySchema,proposalSchema,observationSchema,approvalSchema,knowledgeScopeSchema} from './request-schemas.js';
+import {proposalSchema,observationSchema,knowledgeScopeSchema} from './request-schemas.js';
 import {optionalExecutionBasis,recordObservation,executionObservations,type ExecutionBasis,type ExecutionObservation} from './execution-evidence.js';
-import {initializationSchema,initializationProposal} from './initialization.js';
+import { body,json,serveStatic,requestError } from './http.js';
+import { taskRoutes } from './task-routes.js';
+import { proposalRoutes } from './proposal-routes.js';
 
 export interface DaemonOptions {
   readonly dataDir: string; readonly nativeBinary: string; readonly port?: number;
@@ -33,24 +34,8 @@ const openSchema = z.object({ cwd: z.string().min(1), packs: z.array(z.object({ 
   anchorDirectory:z.string().min(1).optional(),sourceBinding:z.enum(['project','shared']).optional() }).strict()).max(32).default([]) }).strict();
 const scopeSchema = z.object({ projectId: z.string(), taskId: z.string(), runId: z.string(), workspaceId: z.string(),
   role: z.enum(['Worker', 'Librarian']), accessMode: z.literal('read_only') }).strict();
-const createTaskSchema = z.object({ projectId: z.string(), runnerId: z.string(), goal: z.string().min(1).max(16000),
-  knowledge:taskKnowledgeSchema.optional(),
-  acceptance: z.array(z.string().max(4000)).max(32).default([]), kind: z.enum(['general','kb_maintenance']).default('general'),
-  frozenPaths:z.array(z.string().min(1).max(512)).max(100).default([]),
-  workspaceMode: z.enum(['read_only','external_proposal']).default('read_only'),
-  completionPolicy: z.enum(['automatic','human_review']).default('automatic'),
-  quotas: z.object({ turns:z.number().int().min(1).max(1000).optional(),wallClockMs:z.number().int().min(1).max(86400000).optional(),
-    automaticContinuations:z.number().int().min(0).max(20).optional() }).strict().optional(),
-  triggerMeta:z.record(z.string(),z.unknown()).nullable().optional(),dispatch:z.boolean().default(false),
-  dispatchMode:z.enum(['single','batch','preempt']).default('single') }).strict();
-async function body(request: IncomingMessage): Promise<unknown> {
-  let size = 0; const chunks: Buffer[] = [];
-  for await (const chunk of request) { const bytes = Buffer.from(chunk as Uint8Array); size += bytes.length; if (size > 65536) throw new Error('REQUEST_TOO_LARGE'); chunks.push(bytes); }
-  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
-}
-function json(response: ServerResponse, status: number, value: unknown): void {
-  response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); response.end(JSON.stringify(value));
-}
+
+
 export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
   if (!Number.isFinite(options.idleMs ?? 900000) || (options.idleMs ?? 900000) < 100) throw new Error('INVALID_IDLE_TIMEOUT');
   await privateDirectory(options.dataDir);
@@ -78,8 +63,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       const task = ledger.getTask(scope.taskId), run = ledger.getRun(scope.runId);
       if (!task || !run || task.projectId !== scope.projectId || run.taskId !== task.id || run.identity.workspaceId !== scope.workspaceId
         || (scope.role === 'Librarian') !== (task.kind === 'kb_maintenance')) throw new Error('FORBIDDEN');
-      const managed=task as typeof task&{requirementRevision?:number;dispatch?:{identity:ExecutionIdentity}};
-      if(managed.requirementRevision!==undefined&&(!managed.dispatch||!sameExecutionIdentity(managed.dispatch.identity,run.identity)||managed.requirementRevision!==run.identity.requirementRevision))throw new Error('FORBIDDEN');
+      if(task.requirementRevision!==undefined&&(!task.dispatch||!sameExecutionIdentity(task.dispatch.identity,run.identity)||task.requirementRevision!==run.identity.requirementRevision))throw new Error('FORBIDDEN');
       projects.require(scope.projectId);
     };
     const projectAccess = (principal: Principal, projectId: string, args: Record<string, unknown> = {}): void => {
@@ -159,82 +143,12 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         if (closing) throw new Error('DAEMON_UNAVAILABLE');
         boundary(request, origin);
         const url = new URL(request.url ?? '/', origin), method = request.method ?? 'GET';
-        if (method === 'GET' && options.staticDirectory && (url.pathname === '/' || /^\/assets\/[a-zA-Z0-9_.-]+$/.test(url.pathname))) {
-          const file = join(options.staticDirectory, url.pathname === '/' ? 'index.html' : url.pathname.slice(1));
-          response.writeHead(200, { 'Content-Type': file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html',
-            'Content-Security-Policy': "default-src 'self'; connect-src 'self' ws://127.0.0.1:*; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'" });
-          response.end(readFileSync(file)); return;
-        }
+        if(serveStatic(response,url,method,options.staticDirectory))return;
         const principal = credentials.authenticate(bearer(request));
         if (principal.kind === 'session') checkScope(principal.scope);
         if (url.pathname === '/mcp') { await mcpRequest(request, response, (name, args) => invoke(principal, name, args), method === 'POST' ? await body(request) : undefined); return; }
-        if(url.pathname==='/api/tasks'){
-          credentials.managementOnly(principal);
-          if(method==='GET'){json(response,200,tasks.list().map(task=>tasks.view(task.id)));return;}
-          if(method!=='POST')throw new Error('METHOD_NOT_ALLOWED');
-          const input=createTaskSchema.parse(await body(request)),project=projects.require(input.projectId),sourceCwd=realpathSync(project.cwd);
-          const id=randomUUID(),cwd=input.workspaceMode==='read_only'?sourceCwd:join(dataDir,'proposals',id);
-          if(input.workspaceMode==='external_proposal')mkdirSync(cwd,{recursive:true});
-          const {knowledge,...taskInput}=input;
-          const task=tasks.create({...taskInput,...(knowledge?{knowledge}:{}),id,cwd,sourceCwd,triggerMeta:input.triggerMeta??null,
-            quotas:{turns:input.quotas?.turns??20,wallClockMs:input.quotas?.wallClockMs??300000,
-              automaticContinuations:input.quotas?.automaticContinuations??2}});
-          if(input.dispatch)tasks.dispatch(task.id,input.dispatchMode);
-          json(response,201,tasks.view(task.id));return;
-        }
-        if(url.pathname==='/api/runners'){
-          credentials.managementOnly(principal);
-          if(method==='GET'){json(response,200,registry.list());return;}
-          if(method!=='POST')throw new Error('METHOD_NOT_ALLOWED');
-          const input=z.object({id:z.string().min(1),name:z.string().min(1),driverType:z.enum(['replay','codex_app_server']),
-            command:z.array(z.string()).default([]),maxConcurrency:z.number().int().min(1).max(32).default(1),
-            contextPolicy:z.object({contextWindowTokens:z.number().int().min(1),maxSessionTurns:z.number().int().min(1).optional()}).strict()}).strict().parse(await body(request));
-          json(response,201,registry.create({...input,contextPolicy:{contextWindowTokens:input.contextPolicy.contextWindowTokens,
-            maxSessionTurns:input.contextPolicy.maxSessionTurns??20}}));return;
-        }
-        const taskRoute=/^\/api\/tasks\/([^/]+)(?:\/(dispatch|stop|answer|continue|review|budget|revise|reconcile))?$/.exec(url.pathname);
-        if(taskRoute){
-          credentials.managementOnly(principal);const id=decodeURIComponent(taskRoute[1]!);tasks.require(id);
-          if(!taskRoute[2]&&method==='GET'){json(response,200,tasks.view(id));return;}
-          if(method!=='POST')throw new Error('METHOD_NOT_ALLOWED');
-          if(taskRoute[2]==='dispatch'){const input=z.object({mode:z.enum(['single','batch','preempt']).default('single')}).strict().parse(await body(request));tasks.dispatch(id,input.mode);}
-          if(taskRoute[2]==='stop'){const input=z.object({identity:identitySchema.optional()}).strict().parse(await body(request));
-            if(tasks.require(id).dispatch?.phase!=='pending')identitySchema.parse(input.identity);await tasks.stop(id,input.identity);}
-          if(taskRoute[2]==='answer'){const input=z.object({identity:identitySchema,requestId:z.string().min(1),decision:z.enum(['allow','deny'])}).strict().parse(await body(request));tasks.answer(id,input.identity,input.requestId,input.decision);}
-          if(taskRoute[2]==='continue'){const input=z.object({identity:identitySchema,reason:z.string().min(1).max(4000),automatic:z.boolean().default(false)}).strict().parse(await body(request));tasks.continue(id,input.identity,input.reason,input.automatic);}
-          if(taskRoute[2]==='review'){const input=z.object({identity:identitySchema,decision:z.enum(['accept','revise']),note:z.string().min(1).max(4000),recordObservation:z.boolean().default(false)}).strict().parse(await body(request));tasks.review(id,input.identity,input.decision,input.note,input.recordObservation);}
-          if(taskRoute[2]==='budget'){const input=z.object({identity:identitySchema,reason:z.string().min(1).max(4000),turns:z.number().int().min(1).max(1000).optional(),
-            wallClockMs:z.number().int().min(1).max(86400000).optional(),automaticContinuations:z.number().int().min(0).max(20).optional()}).strict().parse(await body(request));
-            tasks.grantBudget(id,input.identity,input.reason,{...(input.turns===undefined?{}:{turns:input.turns}),
-              ...(input.wallClockMs===undefined?{}:{wallClockMs:input.wallClockMs}),...(input.automaticContinuations===undefined?{}:{automaticContinuations:input.automaticContinuations})});}
-          if(taskRoute[2]==='revise'){const input=z.object({identity:identitySchema,goal:z.string().min(1).max(16000),acceptance:z.array(z.string().max(4000)).max(32),runnerId:z.string().optional()}).strict().parse(await body(request));tasks.revise(id,input.identity,input.goal,input.acceptance,input.runnerId);}
-          if(taskRoute[2]==='reconcile'){const input=z.object({identity:identitySchema}).strict().parse(await body(request));await tasks.reconcile(id,input.identity);}
-          json(response,200,tasks.view(id));return;
-        }
-        const initialization=/^\/api\/projects\/([^/]+)\/initialization$/.exec(url.pathname);
-        if(initialization){credentials.managementOnly(principal);const projectId=decodeURIComponent(initialization[1]!);projects.require(projectId);
-          if(method==='GET'){json(response,200,{knowledgePack:false,fastCard:false,agentInstructions:false});return;}
-          if(method!=='POST')throw new Error('METHOD_NOT_ALLOWED');
-          json(response,201,initializationProposal(projectId,initializationSchema.parse(await body(request)),projects,ledger,proposals));return;}
-        const proposalProject=/^\/api\/projects\/([^/]+)\/(proposals|observations)$/.exec(url.pathname);
-        if(proposalProject){
-          const projectId=decodeURIComponent(proposalProject[1]!);projectAccess(principal,projectId);
-          if(method==='GET'){json(response,200,proposalProject[2]==='proposals'?proposals.list(projectId):proposals.observations(projectId));return;}
-          if(method!=='POST')throw new Error('METHOD_NOT_ALLOWED');
-          if(proposalProject[2]==='proposals'){const input=proposalSchema.parse(await body(request));projectAccess(principal,projectId,{taskId:input.taskId});proposalAccess(principal,input.identity);json(response,201,proposals.propose({projectId,...input}));}
-          else {const input=observationSchema.parse(await body(request));projectAccess(principal,projectId,{taskId:input.taskId});proposalAccess(principal,input.identity);json(response,201,proposals.observe(projectId,input.taskId,input.identity,input.note,input));}
-          return;
-        }
-        const proposalRoute=/^\/api\/proposals\/([^/]+)\/(approve|reject|conflict|preserve|rebase)$/.exec(url.pathname);
-        if(proposalRoute){
-          credentials.managementOnly(principal);const id=decodeURIComponent(proposalRoute[1]!);
-          if(proposalRoute[2]==='conflict'&&method==='GET'){json(response,200,proposals.conflict(id));return;}
-          if(method!=='POST')throw new Error('METHOD_NOT_ALLOWED');
-          if(proposalRoute[2]==='approve'){json(response,200,await proposals.approve(id,approvalSchema.parse(await body(request))));}
-          else if(proposalRoute[2]==='preserve'){const input=z.object({identity:identitySchema,targetDigest:z.string().regex(/^[a-f0-9]{64}$/)}).strict().parse(await body(request));json(response,200,await proposals.preserveExternal(id,input.identity,input.targetDigest));}
-          else if(proposalRoute[2]==='rebase'){const input=z.object({identity:identitySchema}).strict().parse(await body(request));json(response,201,proposals.rebase(id,input.identity));}
-          else {const input=z.object({identity:identitySchema,note:z.string().min(1).max(8000)}).strict().parse(await body(request));json(response,200,proposals.reject(id,input.identity,input.note));}return;
-        }
+        if(await taskRoutes({request,response,url,method,principal,credentials,dataDir,tasks,registry,projects}))return;
+        if(await proposalRoutes({request,response,url,method,principal,credentials,ledger,projects,proposals,projectAccess,proposalAccess}))return;
         if (url.pathname === '/api/status' && method === 'GET') {
           credentials.managementOnly(principal); json(response, 200, { instanceId, storage: ledger.diagnostics(), projects: ledger.listProjects(), lifecycle: { tray, activeUi: [...sockets.values()].filter(s=>s.management).length, idleMs: options.idleMs ?? 900000 } }); return;
         }
@@ -289,12 +203,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
               ...(match[2]==='search'?{scope:{paths:url.searchParams.getAll('paths'),tools:url.searchParams.getAll('tools'),...(url.searchParams.has('error')?{error:url.searchParams.get('error')!}:{})}}:{}) })); return;
         }
         throw new Error('NOT_FOUND');
-      })().catch((error: unknown) => {
-        if (response.headersSent) { response.end(); return; }
-        const code = error instanceof Error ? error.message : '';
-        const safe = /^(UNAUTHORIZED|FORBIDDEN(?:_ORIGIN)?|PROJECT_NOT_FOUND|NOT_FOUND|METHOD_NOT_ALLOWED|APPROVAL_UNAVAILABLE|REQUEST_TOO_LARGE|CONTEXT_CHANGED_RETRY|DAEMON_UNAVAILABLE|MOUNT_CHANGED_RETRY)$/.test(code) ? code : 'INVALID_REQUEST';
-        json(response, safe === 'UNAUTHORIZED' ? 401 : safe.startsWith('FORBIDDEN') ? 403 : safe.endsWith('NOT_FOUND') ? 404 : 400, { error: safe });
-      });
+      })().catch((error: unknown) => requestError(response,error));
     });
     server.requestTimeout = 15000; server.headersTimeout = 10000;
     server.on('upgrade', (request, socket, head) => {
@@ -336,7 +245,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     writePrivate(dataDir, 'daemon.json', { origin, managementToken: credentials.management, instanceId, pid: process.pid });
     timers.heartbeat = setInterval(() => { for (const [socket, state] of sockets) { if (!state.alive) { socket.terminate(); continue; } state.alive = false; socket.ping(); } }, 1000);
     timers.idle = setInterval(() => {
-      const active = tray || pending > 0 || [...sockets.values()].some(s=>s.management) || ledger.listRuns().some(run=>['starting','running','waiting_human'].includes(run.status));
+      const active = tray || pending > 0 || [...sockets.values()].some(s=>s.management) || ledger.listRuns().some(run=>isExecutingRun(run.status));
       if (active) lastActivity = Date.now(); else if (Date.now()-lastActivity >= (options.idleMs ?? 900000)) void close();
     }, Math.min(1000, options.idleMs ?? 900000));
     lock.onLost(() => { void close(); });

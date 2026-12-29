@@ -15,7 +15,6 @@ export type { KnowledgeContext, KnowledgeDependency, KnowledgeContentConfirmatio
   KnowledgeMountFile, KnowledgeMountSnapshot, KnowledgeMountConfirmation } from './evidence.js';
 export * from './anchors.js';
 export * from './writer.js';
-export type { WriteBatch, WriteBatchDocument, WriteBatchResult, WriteBatchPort } from './batches.js';
 
 export interface FreshnessReport {
   readonly state: FreshnessState;

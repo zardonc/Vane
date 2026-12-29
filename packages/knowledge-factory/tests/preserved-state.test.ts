@@ -4,7 +4,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { directoryKnowledgeSource, directoryKnowledgeWriter, openKnowledgeIndex } from '../src/index.js';
+import { directoryKnowledgeSource, openKnowledgeIndex } from '../src/index.js';
 
 test.each([false, true, 'conflict'] as const)('legacy recovery scopes and originals survive upgrade and disposable-cache deletion (interrupted copy: %s)', (interrupted) => {
   const root = mkdtempSync(join(tmpdir(), 'vane-preserved-upgrade-'));
@@ -33,8 +33,7 @@ test.each([false, true, 'conflict'] as const)('legacy recovery scopes and origin
     // Simulate a completed backup copy followed by interruption before the marker commits.
     cpSync(join(cacheDirectory, 'write-batches'), join(`${cacheDirectory}.preserved`, 'write-batches'), { recursive: true });
   }
-  const options = { cacheDirectory, sources: directoryKnowledgeSource([{ packId: 'p', directory: pack }]),
-    writer: directoryKnowledgeWriter([{ packId: 'p', directory: pack }]) };
+  const options = { cacheDirectory, sources: directoryKnowledgeSource([{ packId: 'p', directory: pack }]) };
   let index: ReturnType<typeof openKnowledgeIndex> | undefined;
   try {
     if (interrupted === 'conflict') {
@@ -55,7 +54,7 @@ test.each([false, true, 'conflict'] as const)('legacy recovery scopes and origin
     rmSync(cacheDirectory, { recursive: true });
     index = openKnowledgeIndex(options);
     expect(index.getWriteBatchResult('legacy')).toEqual({ ...legacyResult, evidenceDirectory });
-    expect(() => index!.beginWriteBatch({ packId: 'p', paths: ['note.md'] })).toThrow(/locked/);
+    expect(index.hasPendingWrite('p','note.md')).toBe(true);
     expect(index.getFreshness(['p', 'note'])?.state).toBe('updating');
     expect(readFileSync(join(evidenceDirectory, '0.original'), 'utf8')).toBe(original);
     expect(readFileSync(join(pack, 'note.md'), 'utf8')).toBe(current);

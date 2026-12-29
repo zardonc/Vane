@@ -4,6 +4,7 @@ import type { AgentDriver, ExecutionIdentity, NormalizedAgentEvent, SessionHandl
 import type { RuntimeStore,TaskBinding } from '../store/runtime-store.js';
 import type { RunnerRegistry } from './runner-registry.js';
 import type { RotationReason, RunRecord, RunnerConfig, SessionRecord } from './types.js';
+import { isExecutingRun } from './types.js';
 import { contextExceeded, contextLimit, estimateTokens } from './context-guard.js';
 
 export interface StartRunRequest extends Omit<TurnRequest, 'handoff'> {
@@ -49,11 +50,11 @@ export class SessionManager {
     if(!run||!sameIdentity(run.identity,identity))throw new Error('stale_identity');
     const session=run.sessionId?this.store.getSession(run.sessionId):undefined;
     if(run.driverType==='replay'&&(!session||!this.live.has(session.id))){
-      this.store.putRun({...run,status:['starting','running','waiting_human'].includes(run.status)?'interrupted':run.status,holdsSlot:false});
+      this.store.putRun({...run,status:isExecutingRun(run.status)?'interrupted':run.status,holdsSlot:false});
       if(session&&['active','idle'].includes(session.status)){const now=new Date().toISOString();this.store.putSession({...session,status:'closed',updatedAt:now,closedAt:now});}
       return true;
     }
-    if(['starting','running','waiting_human'].includes(run.status))return false;
+    if(isExecutingRun(run.status))return false;
     if(!session)return run.status==='queued';
     if(this.live.has(session.id)){await this.retire(session,'closed');return true;}
     // Replay owns no process. Lost native ownership is left for the platform gate.

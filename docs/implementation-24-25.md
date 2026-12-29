@@ -13,7 +13,9 @@ reconcile actions. The shared four-panel workbench includes these controls.
 Task creation accepts optional `knowledge` selection with `query`, `scope`
 (`paths`, `tools`, `error`), `pin` and `mute`. These conditions remain on the Task
 and are forwarded on every dispatch. The Context Pill supplies its current
-query/Pin/Mute choices. Eligible pitfall cards can match the Task goal or explicit
+query/Pin/Mute choices and explicit path/tool/error inputs. Knowledge search opens
+in the stable+fresh default mode and offers an explicit inspection mode. The task
+form offers immediate, batch and preempt dispatch. Eligible pitfall cards can match the Task goal or explicit
 scope without treating a natural-language goal as one bounded FTS query; freshness,
 ambiguity, mute and byte-budget exclusions still apply.
 
@@ -23,6 +25,9 @@ one primary action in that priority order. Read-only dispatch is immediate;
 batch/preemption intents have a five-second cancelable countdown. Uncertain sent
 work is never automatically replayed. Answers and controls bind exact execution
 identity; answers also bind request ID. Native command/file approvals are denied.
+Every identity field is required at the HTTP and public Driver boundaries.
+Optional trigger metadata is a bounded descriptor with `source` restricted to
+manual/runbook/cron/hook and an optional `sourceId`; it creates no trigger engine.
 
 Turn, wall-clock and automatic-continuation quotas stop further work. Budget
 grants retain consumed work and record the human reason. Denied automatic
@@ -39,9 +44,16 @@ observed. Facts lookup and Tier 2 context recheck these receipts. The safe
 environment scope is stated and does not claim complete environment isolation.
 Unavailable optional execution evidence remains unknown and does not block an
 otherwise safe read-only dispatch. Empty observation inventories do not scan sources.
+Dependency coverage inspects JavaScript syntax and lexical bindings, so comments,
+strings, array literals and closed local helpers do not invent dependencies.
+Actual ambient inputs, opaque loaders, escaped paths and uncovered package/module
+resolution still prevent verification.
 
-Failures retain source/environment/requirement scope. Unchanged failed-basis
-repetitions and necessary rechecks are counted separately. Frozen-path hints and
+Failures retain source/environment/requirement scope.
+Task exceptions persist fixed diagnostic categories and correlation IDs rather
+than raw exception text, including superseded preparation and stop failures.
+The same correlation identifies the ledger audit and task diagnostic.
+Unchanged failed-basis repetitions and necessary rechecks are counted separately. Frozen-path hints and
 read-only driver protection are distinguished. Idle turns release RunnerSlot;
 retained native services remain separately visible. Reconciliation retires a
 known live Session or confirms a Replay execution that owns no process. Lost

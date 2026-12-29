@@ -82,9 +82,8 @@ export class ProposalService {
   private identity(taskId:string,projectId:string,identity:ExecutionIdentity):void {
     const task=this.store.getTask(taskId),run=this.store.getRun(identity.runId);
     if(!task||task.projectId!==projectId||!run||run.taskId!==taskId||!sameExecutionIdentity(identity,run.identity))throw new Error('STALE_IDENTITY');
-    const managed=task as typeof task & {requirementRevision?:number;dispatch?:{identity:ExecutionIdentity}};
-    if(managed.requirementRevision!==undefined&&(managed.requirementRevision!==identity.requirementRevision
-      ||!managed.dispatch||!sameExecutionIdentity(identity,managed.dispatch.identity)))throw new Error('STALE_IDENTITY');
+    if(task.requirementRevision!==undefined&&(task.requirementRevision!==identity.requirementRevision
+      ||!task.dispatch||!sameExecutionIdentity(identity,task.dispatch.identity)))throw new Error('STALE_IDENTITY');
   }
   observe(projectId:string,taskId:string,identity:ExecutionIdentity,note:string,details?:{readonly kind:'note'|'pitfall';readonly appliesTo:readonly string[];
     readonly trap?:string|undefined;readonly fix?:string|undefined;readonly evidence:readonly string[];readonly invalidatedBy?:string|undefined}):{id:string;layer:'L1'} {

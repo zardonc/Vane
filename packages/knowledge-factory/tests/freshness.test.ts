@@ -2,7 +2,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
-import { openKnowledgeIndex, directoryKnowledgeSource, directoryAnchorSource, openGraphQueryPort, directoryKnowledgeWriter, hashAnchorLines } from '../src/index.js';
+import { directoryKnowledgeSource, directoryAnchorSource, openGraphQueryPort, directoryKnowledgeWriter, hashAnchorLines } from '../src/index.js';
+import { openLegacyIndexFixture as openKnowledgeIndex } from './fixtures/legacy-index.js';
 
 // Known SHA-256 of UTF-8 "hello", independently specified, with no final newline.
 const HELLO = '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824';

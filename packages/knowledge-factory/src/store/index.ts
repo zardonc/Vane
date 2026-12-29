@@ -14,8 +14,6 @@ import { assertExternalCache } from './sources.js';
 import { previewMount, type KnowledgeMountPreview } from './mounts.js';
 import { lookupFacts, refreshProjectFacts, type ProjectFactsPort, type FactLookupBudget, type FactLookupResult } from './facts.js';
 import { registerFreshness, refreshFreshness, readFreshness, type AnchorSourcePort, type FreshnessReport, type KnowledgeEvidencePort } from '../freshness/index.js';
-import { writeBatchApi, type WriteBatchPort } from '../freshness/batches.js';
-import type { KnowledgeWritePort } from '../freshness/writer.js';
 import { searchKnowledge, tokenize, KNOWLEDGE_TOKENIZER_VERSION, type SearchBudget, type KnowledgeSearchResult } from '../search/index.js';
 
 /** Complete authoritative snapshot; a read failure must throw, never return invented data. */
@@ -33,7 +31,10 @@ export interface IndexUpdate {
 export interface IndexOpening extends IndexUpdate {
   readonly rebuildReason: 'new' | 'icu' | 'tokenizer' | 'schema' | null;
 }
-export interface KnowledgeIndex extends WriteBatchPort {
+export interface KnowledgeIndex {
+  /** Read-only compatibility gate for preserved historical batches. */
+  readonly hasPendingWrite: (packId:string,path:string,physicalPath?:string) => boolean;
+  readonly getWriteBatchResult: (id:string) => Readonly<Record<string,unknown>> | null;
   readonly opening: IndexOpening;
   readonly refresh: () => IndexUpdate;
   readonly getConcept: (key: readonly [string, string]) => OkfDocument | null;
@@ -138,11 +139,10 @@ export function openKnowledgeIndex(options: {
   readonly cacheDirectory: string;
   readonly sources: KnowledgeSourcePort;
   readonly anchorSources?: AnchorSourcePort;
-  readonly writer?: KnowledgeWritePort;
   readonly evidence?: KnowledgeEvidencePort;
   readonly projectFacts?: ProjectFactsPort;
 }): KnowledgeIndex {
-  const roots = [...options.sources.roots ?? [], ...options.anchorSources?.roots ?? [], ...options.writer?.roots ?? [], ...options.projectFacts?.roots ?? []];
+  const roots = [...options.sources.roots ?? [], ...options.anchorSources?.roots ?? [], ...options.projectFacts?.roots ?? []];
   assertExternalCache(options.cacheDirectory, roots);
   assertExternalCache(join(options.cacheDirectory, 'knowledge-index.db'), roots);
   let inputs: ReturnType<typeof prepareSnapshot>;
@@ -154,7 +154,7 @@ export function openKnowledgeIndex(options: {
   } catch (error) { options.sources.close?.(); throw error; }
   try {
     initializeSchema(db);
-    const preservedDirectory = attachPreservedState(db, options.cacheDirectory, roots);
+    attachPreservedState(db, options.cacheDirectory, roots);
     const snapshot = captureRecheck(db, inputs, options.anchorSources, options.evidence, options.projectFacts);
     const opening = db.transaction(() => {
       const opening = reconcile(db, inputs);
@@ -162,18 +162,11 @@ export function openKnowledgeIndex(options: {
       refreshProjectFacts(db, snapshot.facts); return opening;
     })();
     return Object.freeze({
-      ...writeBatchApi(db, preservedDirectory, options.writer, (inputs, removed = []) => {
-        for (const [packId, path] of removed) removeDocument(db, packId, path);
-        for (const input of inputs) {
-          const document = parseOkfDocument(input);
-          removeDocument(db, input.packId, document.relPath); insertDocument(db, input.packId, document);
-          db.prepare('INSERT INTO file_hashes VALUES (?, ?, ?)').run(input.packId, document.relPath, document.sha256);
-        }
-      }, () => {
-        const inputs = prepareSnapshot(options.sources.read());
-        const snapshot = captureRecheck(db, inputs, options.anchorSources, options.evidence);
-        return () => refreshFreshness(db, snapshot.sources, snapshot.evidence, snapshot.configurations);
-      }),
+      hasPendingWrite:(packId:string,path:string,physicalPath?:string)=>!!db.prepare('SELECT 1 FROM preserved.write_scopes WHERE (pack_id=? AND rel_path=?) OR path_key=?').get(packId,path,physicalPath??''),
+      getWriteBatchResult:(id:string)=>{
+        const row=db.prepare('SELECT result_json FROM preserved.write_batches WHERE id=?').get(id) as {result_json:string|null}|undefined;
+        return row?.result_json?freezeValue(JSON.parse(row.result_json) as Readonly<Record<string,unknown>>):null;
+      },
       opening,
       refresh: () => { const inputs = prepareSnapshot(options.sources.read());
         const snapshot = captureRecheck(db, inputs, options.anchorSources, options.evidence, options.projectFacts);

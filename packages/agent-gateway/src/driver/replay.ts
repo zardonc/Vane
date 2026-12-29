@@ -1,5 +1,5 @@
 import type { AgentDriver, AgentEventPayload, ExecutionIdentity, NormalizedAgentEvent, SessionHandle, SessionRequest, SteerResult, TokenUsage, TurnHandle, TurnRequest } from './contracts.js';
-import { sameExecutionIdentity as sameIdentity } from './contracts.js';
+import { sameExecutionIdentity as sameIdentity,isExecutionIdentity } from './contracts.js';
 
 export type ReplayStep = Extract<AgentEventPayload, { type: 'text_delta' | 'permission_requested' | 'write_receipt' | 'usage' | 'provider_compaction' }>
   | { readonly type: 'disconnected'; readonly writeReceipt: 'lost' | 'none' };
@@ -114,6 +114,7 @@ export class ReplayDriver implements AgentDriver {
   async startTurn(handle: SessionHandle, input: TurnRequest): Promise<TurnHandle> {
     const session = this.session(handle);
     if (session.status !== 'idle') throw new Error('session_not_reusable');
+    if(!isExecutionIdentity(input.identity))throw new Error('EXECUTION_IDENTITY_REQUIRED');
     const identity = Object.freeze({ ...input.identity });
     const request = Object.freeze({ ...input, identity });
     const script = typeof this.script === 'function' ? snapshot(this.script(request, handle)) : this.script;

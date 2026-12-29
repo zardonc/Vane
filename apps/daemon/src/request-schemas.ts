@@ -3,10 +3,9 @@ export const knowledgeScopeSchema=z.object({paths:z.array(z.string().max(512)).m
   ...(input.paths?{paths:input.paths}:{}),...(input.tools?{tools:input.tools}:{}),...(input.error!==undefined?{error:input.error}:{}),
 }));
 
-export const identitySchema=z.object({workspaceId:z.string(),ownerIncarnation:z.string(),runId:z.string(),runEpoch:z.number().int().min(1),
-  expectedTurnId:z.string().optional(),requirementRevision:z.number().int().min(1)}).strict().transform(input=>{
-    const {expectedTurnId,...rest}=input;return expectedTurnId===undefined?rest:{...rest,expectedTurnId};
-  });
+export const identitySchema=z.object({workspaceId:z.string().min(1),ownerIncarnation:z.string().min(1),runId:z.string().min(1),runEpoch:z.number().int().min(1),
+  expectedTurnId:z.string().min(1),requirementRevision:z.number().int().min(1)}).strict();
+export const triggerMetaSchema=z.object({source:z.enum(['manual','runbook','cron','hook']),sourceId:z.string().min(1).max(128).optional()}).strict();
 export const proposalSchema=z.object({taskId:z.string(),identity:identitySchema,packId:z.string().min(1),path:z.string().min(1),
   content:z.string().min(1).max(48000),appliesTo:z.array(z.string().min(1)).max(32).default([]),
   evidence:z.array(z.string().min(1)).min(1).max(32)}).strict();

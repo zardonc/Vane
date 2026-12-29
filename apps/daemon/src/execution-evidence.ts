@@ -5,10 +5,9 @@ import type { NormalizedAgentEvent } from '@vane/agent-gateway';
 import type { ManagedTask, RuntimeStore } from '@vane/orchestrator';
 import {knowledgeFileSnapshot} from '@vane/knowledge-factory';
 import { readBaseline } from './baseline.js';
-import { hasClosedNodeTestCalls } from './execution-source.js';
+import { executionSourceDependencies } from './execution-source.js';
 
 const hash=(value:string|Uint8Array)=>createHash('sha256').update(value).digest('hex');
-const ambientGlobals=new Set(Object.getOwnPropertyNames(globalThis).filter(name=>!['require','module','exports','undefined','NaN','Infinity'].includes(name)));
 let executableCache:{identity:string;digest:string}|undefined;
 function executableDigest():string {
   const stat=lstatSync(process.execPath,{bigint:true}),identity=JSON.stringify([String(stat.dev),String(stat.ino),String(stat.size),String(stat.mtimeNs)]);
@@ -42,15 +41,10 @@ export function sourceSnapshot(cwd:string,excluded:readonly string[]=['.git','.v
         const relativePath=relative(root,path).replaceAll('\\','/'),snapshot=knowledgeFileSnapshot(root,relativePath);
         if(snapshot.bytes===null)throw new Error('OBSERVATION_SOURCE_CHANGED');entries.push([relativePath,hash(snapshot.bytes)]);
         if(!unboundDependencies&&/\.[cm]?js$/.test(name)){
-          const source=Buffer.from(snapshot.bytes).toString('utf8'),requires=[...source.matchAll(/\brequire\s*\(\s*(['"])([^'"]+)\1\s*\)/g)];
-          // Verification covers a deliberately closed source subset. Computed
-          // access, escaped names and ambient globals can hide external inputs.
-          const ambientAccess=[...source.matchAll(/[A-Za-z_$][\w$]*/g)].some(match=>ambientGlobals.has(match[0]));
+          const source=Buffer.from(snapshot.bytes).toString('utf8'),dependencies=executionSourceDependencies(source);
           if(name.endsWith('.js')&&!hasCoveredPackageScope(root,directory)
-            ||requires.length!==(source.match(/\brequire\b/g)?.length??0)||ambientAccess
-            ||/\[|\\[ux]|\bmodule\b(?!\s*\.\s*exports\b)|\b(?:import|this|constructor|arguments)\b/.test(source)
-            ||!hasClosedNodeTestCalls(source))unboundDependencies=true;
-          for(const match of requires){const specifier=match[2]!;
+            ||!dependencies.covered)unboundDependencies=true;
+          for(const specifier of dependencies.requires){
             if(['node:test','node:assert','node:assert/strict'].includes(specifier))continue;
             const modulePath=resolve(directory,specifier),target=relative(root,modulePath);
             if(!specifier.startsWith('.')||isAbsolute(target)||target==='..'||target.startsWith(`..${sep}`)||target.split(sep).some(part=>['.git','.vane'].includes(part)))unboundDependencies=true;
@@ -77,7 +71,7 @@ export function executionBasis(cwd:string,environment:NodeJS.ProcessEnv=process.
     ...(unboundDependencies?{reason:'OBSERVATION_DEPENDENCY_COVERAGE_UNKNOWN'}:{})};
 }
 export function optionalExecutionBasis(cwd:string,environment:NodeJS.ProcessEnv=process.env):ExecutionBasis {
-  try{return executionBasis(cwd,environment);}catch(error){return {cwd,sourceDigest:'unknown',sourceVersion:null,environmentDigest:'unknown',toolchain:'unknown',reason:String(error)};}
+  try{return executionBasis(cwd,environment);}catch{return {cwd,sourceDigest:'unknown',sourceVersion:null,environmentDigest:'unknown',toolchain:'unknown',reason:'OBSERVATION_BASIS_UNAVAILABLE'};}
 }
 function count(output:string,name:string):number|null {
   const matches=[...output.matchAll(new RegExp(`^# ${name} (\\d+)\\s*$`,'gm'))];

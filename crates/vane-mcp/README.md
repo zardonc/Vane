@@ -111,10 +111,15 @@ the registered inventory. Root/record read failures remain unknown. Callers must
 include prior registered roots when relocating a workspace; this is not a global
 filesystem search or automatic ownership migration.
 
-`executionIdentity` binds all six execution fields to the durable runtime record.
+`start` requires `executionIdentity` with all six execution fields; an omitted
+identity, missing field or zero revision is rejected before process creation.
+New durable records always retain that identity. Legacy records can retain a
+missing identity for read-only recovery compatibility; they do not authorize dispatch.
 Inspection/stop preserve previously observed member birth identities, including
 escaped members. Unknown enumeration, identity changes or live services cannot
 produce `writerStopped:true`. Release or stop errors retain the execution fence.
+Failed release checkpoints `unknown` with no stopped/takeover claim to both the
+record and sidecar after attempting to terminate the never-released child.
 The macOS stop loop checkpoints identities first observed during grace polling;
 failed stop checkpoints also merge the OS adapter's historical observations.
 

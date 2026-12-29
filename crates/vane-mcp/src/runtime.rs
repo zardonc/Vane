@@ -9,6 +9,8 @@ mod os;
 #[path = "runtime/unsupported.rs"]
 mod os;
 
+use crate::fault::error_code;
+pub use crate::fault::invalid;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -53,8 +55,7 @@ pub struct Start {
     pub discovery_roots: Vec<PathBuf>,
     #[serde(default)]
     pub cli_git_dependencies: Option<CliGitDependencies>,
-    #[serde(default)]
-    pub execution_identity: Option<ExecutionIdentity>,
+    pub execution_identity: ExecutionIdentity,
     pub operation_id: String,
     pub owner_incarnation: String,
     pub workspace_id: String,
@@ -144,32 +145,6 @@ struct Owned {
     directory: PathBuf,
     child: os::Owned,
     workspace_lock: Box<crate::locks::HeldLock>,
-}
-pub fn invalid(code: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, RuntimeFault(code))
-}
-#[derive(Debug)]
-struct RuntimeFault(&'static str);
-impl std::fmt::Display for RuntimeFault {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.0)
-    }
-}
-impl std::error::Error for RuntimeFault {}
-fn error_code(error: &io::Error) -> &'static str {
-    if let Some(fault) = error
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<RuntimeFault>())
-    {
-        return fault.0;
-    }
-    match error.kind() {
-        io::ErrorKind::PermissionDenied => "permission_denied",
-        io::ErrorKind::NotFound => "path_not_found",
-        io::ErrorKind::AlreadyExists => "already_exists",
-        io::ErrorKind::Unsupported => "platform_not_supported",
-        _ => "io_error",
-    }
 }
 fn safe_operation(bytes: &[u8]) -> Option<String> {
     let value: Value = serde_json::from_slice(bytes).ok()?;
@@ -261,6 +236,17 @@ fn capabilities() -> Value {
         "limits":["Job_or_process_group_is_not_a_sandbox","host_proxy_check_does_not_control_external_agents",
                   "cooperative_requires_content_and_metadata_drift_checks","macOS_escaped_services_require_explicit_identity_and_exit_checks"]})
 }
+fn registered_inventory(root: &Path) -> io::Result<PathBuf> {
+    let known = root.canonicalize()?.join(".meta");
+    if !known.try_exists()? {
+        return Err(invalid("discovery_root_unknown"));
+    }
+    let metadata = std::fs::symlink_metadata(&known)?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(invalid("discovery_root_unknown"));
+    }
+    Ok(known)
+}
 fn preflight(request: &Start) -> io::Result<()> {
     if request.discovery_roots.len() > 128 {
         return Err(invalid("discovery_root_limit"));
@@ -271,14 +257,7 @@ fn preflight(request: &Start) -> io::Result<()> {
         }
         // Explicit roots are registered recovery inventories. Only the implicit
         // current parent may initialize its first .meta directory below.
-        let known = root.join(".meta");
-        if !known.try_exists()? {
-            return Err(invalid("discovery_root_unknown"));
-        }
-        let metadata = std::fs::symlink_metadata(known)?;
-        if !metadata.is_dir() || metadata.file_type().is_symlink() {
-            return Err(invalid("discovery_root_unknown"));
-        }
+        registered_inventory(root)?;
     }
     if request.mode == "os_sandbox"
         && request
@@ -288,11 +267,13 @@ fn preflight(request: &Start) -> io::Result<()> {
     {
         return Err(invalid("cli_staging_requires_cooperative"));
     }
-    if let Some(identity) = &request.execution_identity
-        && (identity.workspace_id != request.workspace_id
-            || identity.owner_incarnation != request.owner_incarnation
-            || identity.run_id != request.operation_id
-            || identity.expected_turn_id.is_empty())
+    let identity = &request.execution_identity;
+    if identity.workspace_id != request.workspace_id
+        || identity.owner_incarnation != request.owner_incarnation
+        || identity.run_id != request.operation_id
+        || identity.expected_turn_id.is_empty()
+        || identity.run_epoch == 0
+        || identity.requirement_revision == 0
     {
         return Err(invalid("execution_identity_mismatch"));
     }
@@ -420,14 +401,7 @@ fn start(request: Start) -> io::Result<Owned> {
     roots.sort();
     roots.dedup();
     for root in &roots {
-        let known = root.canonicalize()?.join(".meta");
-        if !known.try_exists()? {
-            return Err(invalid("discovery_root_unknown"));
-        }
-        let metadata = std::fs::symlink_metadata(&known)?;
-        if !metadata.is_dir() || metadata.file_type().is_symlink() {
-            return Err(invalid("discovery_root_unknown"));
-        }
+        let known = registered_inventory(root)?;
         let mut count = 0;
         for entry in std::fs::read_dir(&known)? {
             count += 1;
@@ -468,7 +442,7 @@ fn start(request: Start) -> io::Result<Owned> {
         sidecar_directory_identity: Some(crate::platform::physical_identity(&control)?),
         cli_git_dependencies: request.cli_git_dependencies.clone(),
         record_path: Some(request.record_path.clone()),
-        execution_identity: request.execution_identity.clone(),
+        execution_identity: Some(request.execution_identity.clone()),
         version: 1,
         operation_id: request.operation_id.clone(),
         owner_incarnation: request.owner_incarnation.clone(),
@@ -749,6 +723,9 @@ pub fn run() -> io::Result<()> {
                     if let Err(error) = current.persist().and_then(|_| current.child.release()) {
                         let _ = current.child.terminate();
                         current.record.phase = "unknown".into();
+                        current.record.writer_stopped = false;
+                        current.record.takeover_allowed = false;
+                        current.persist()?;
                         return Err(error);
                     }
                     Ok(current.event("running"))

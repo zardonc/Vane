@@ -5,9 +5,27 @@ import type { SessionManager } from '../session/session-manager.js';
 import type { KnowledgeSearchScope } from '@vane/knowledge-factory';
 
 export type TaskState = 'draft' | 'queued' | 'active' | 'done' | 'canceled';
+/** Diagnostics crossing ledger/UI boundaries contain a category and correlation only. */
+function failure(code: 'TASK_EXECUTION_FAILED' | 'TASK_STOP_FAILED' | 'TASK_TURN_FAILED'): string {
+  return `${code} [error:${randomUUID()}]`;
+}
+function turnReason(reason: string | undefined, status: string): string {
+  return reason === undefined || ['failed','interrupted','wall_clock_quota','quota_exceeded'].includes(reason)
+    ? reason ?? status : failure('TASK_TURN_FAILED');
+}
 export interface TaskKnowledgeSelection {
   readonly query?:string;readonly scope?:KnowledgeSearchScope;
   readonly pin?:readonly (readonly [string,string])[];readonly mute?:readonly (readonly [string,string])[];
+}
+export interface TaskTriggerMetadata {
+  readonly source:'manual'|'runbook'|'cron'|'hook';readonly sourceId?:string|undefined;
+}
+function triggerMetadata(value:TaskTriggerMetadata|null|undefined):TaskTriggerMetadata|null {
+  if(value===null||value===undefined)return null;
+  if(typeof value!=='object'||Array.isArray(value)||!['manual','runbook','cron','hook'].includes(value.source)
+    ||Object.keys(value).some(key=>key!=='source'&&key!=='sourceId')
+    ||(value.sourceId!==undefined&&(typeof value.sourceId!=='string'||!value.sourceId.length||value.sourceId.length>128)))throw new Error('INVALID_TRIGGER_METADATA');
+  return {source:value.source,...(value.sourceId===undefined?{}:{sourceId:value.sourceId})};
 }
 export interface TaskHandoff {
   readonly verified: readonly unknown[];
@@ -25,7 +43,7 @@ export interface ManagedTask extends TaskBinding {
   readonly lastFailure?:{readonly scope:string;readonly reason:string};
   readonly workspace: { readonly id: string; readonly mode: 'read_only' | 'external_proposal'; readonly sourceCwd: string };
   readonly requirementRevision: number;
-  readonly trigger_meta_json: Readonly<Record<string, unknown>> | null;
+  readonly trigger_meta_json: TaskTriggerMetadata | null;
   readonly completionPolicy: 'automatic' | 'human_review';
   readonly quotas: { readonly turns: number; readonly wallClockMs: number; readonly automaticContinuations: number };
   readonly turns: number;
@@ -47,7 +65,7 @@ export interface CreateTaskInput {
   readonly acceptance?: readonly string[]; readonly kind?: TaskBinding['kind']; readonly cwd: string;
   readonly frozenPaths?:readonly string[];
   readonly workspaceMode?: 'read_only' | 'external_proposal'; readonly sourceCwd: string;
-  readonly completionPolicy?: ManagedTask['completionPolicy']; readonly triggerMeta?: Readonly<Record<string, unknown>> | null;
+  readonly completionPolicy?: ManagedTask['completionPolicy']; readonly triggerMeta?: TaskTriggerMetadata | null;
   readonly quotas?: Partial<ManagedTask['quotas']>;
 }
 
@@ -106,7 +124,7 @@ export class TaskService {
       state: 'draft', runnerId: input.runnerId, goal: input.goal,...(input.knowledge?{knowledge:structuredClone(input.knowledge)}:{}),
       acceptance: input.acceptance ?? [],frozenPaths:input.frozenPaths??[],repeatMetrics:{sameBasisRepeats:0,necessaryRechecks:0},
       workspace: { id: randomUUID(), mode: input.workspaceMode ?? 'read_only', sourceCwd: input.sourceCwd },
-      requirementRevision: 1, trigger_meta_json: input.triggerMeta ?? null, completionPolicy: input.completionPolicy ?? 'automatic',
+      requirementRevision: 1, trigger_meta_json: triggerMetadata(input.triggerMeta), completionPolicy: input.completionPolicy ?? 'automatic',
       quotas: { turns: 20, wallClockMs: 300_000, automaticContinuations: 2, ...input.quotas },
       turns: 0, elapsedMs: 0, automaticContinuations: 0, resource: { status: 'idle' }, handoff: { verified: [], claims: [], unresolved: [] } };
     this.save(task); return task;
@@ -155,7 +173,7 @@ export class TaskService {
       const start=Date.now(),deadlineAt=start+Math.max(0,task.quotas.wallClockMs-task.elapsedMs);
       this.save({ ...task,clock:{runId:identity.runId,startedAt:start,deadlineAt}, dispatch: { ...task.dispatch!, phase: 'sending' }, resource: { status: 'active' },
         handoff: { ...task.handoff, verified: [...task.handoff.verified, prepared.evidence] } });
-      deadline=setTimeout(()=>{void this.stop(id,identity,'wall_clock_quota').catch(error=>this.store.recordDriverAudit(identity.runId,{reason:String(error)}));},Math.max(1,deadlineAt-Date.now()));
+      deadline=setTimeout(()=>{void this.stop(id,identity,'wall_clock_quota').catch(()=>this.store.recordDriverAudit(identity.runId,{reason:failure('TASK_STOP_FAILED')}));},Math.max(1,deadlineAt-Date.now()));
       const result = await this.sessions.startRun({ taskId: id, runnerId: task.runnerId, identity, prompt: prepared.prompt,
         deadlineAt,canStart:()=>!this.closed&&this.currentExecution(id,identity)&&!this.require(id).stopStatus,
         handoffCard: JSON.stringify(this.currentHandoff(task)),
@@ -199,24 +217,27 @@ export class TaskService {
             task=this.settleClock(this.require(id),identity.runId);
             const { waitingHuman: _waiting,lastFailure:_failure, ...withoutWaiting } = task; void _waiting;void _failure;
             const unknown = task.resource.status === 'unknown'||(task.stopStatus==='requested'&&event.status==='completed');
+            const reason = turnReason(event.reason,event.status);
             if(task.stopStatus==='requested'&&event.status==='completed')this.store.recordDriverAudit(identity.runId,event);
             this.save({ ...withoutWaiting, state: event.status === 'completed' && task.completionPolicy === 'automatic' && !unknown ? 'done' : 'active',
-              ...(event.status==='failed'&&scope?{lastFailure:{scope,reason:event.reason??'failed'}}:{}),
+              ...(event.status==='failed'&&scope?{lastFailure:{scope,reason}}:{}),
               ...(task.stopStatus==='requested'?{stopStatus:unknown?'unknown' as const:'confirmed' as const}:{}),
               resource: unknown ? {status:'unknown',reason:'stop_or_receipt_requires_reconciliation'} : { status: 'idle' },
               ...(event.status === 'completed' && task.completionPolicy === 'human_review' ? { inReview: true } : {}),
-              ...(event.status !== 'completed' ? { pauseReason: task.pauseReason ?? event.reason ?? event.status } : {}),
+              ...(event.status !== 'completed' ? { pauseReason: task.pauseReason ?? reason } : {}),
               handoff: { ...task.handoff, verified: [...task.handoff.verified, { runId: identity.runId, identity, cwd: task.cwd,
                 status: event.status, verification: 'execution_receipt_only', protection: 'read_only_driver', frozenPathsProtection: 'prompt_only' }] } });
           }
         }
       } finally { if(this.permissions.get(id)?.identity.runId===identity.runId)this.permissions.delete(id); }
-    } catch (error) {
-      if(!this.currentExecution(id,identity)){this.store.recordDriverAudit(identity.runId,{reason:String(error)});return;}
+    } catch {
+      const reason = failure('TASK_EXECUTION_FAILED');
+      this.store.recordDriverAudit(identity.runId,{reason});
+      if(!this.currentExecution(id,identity))return;
       task = this.require(id);
       if(task.dispatch?.phase!=='pending')this.store.putAttentionItem({id:`dispatch:${id}`,taskId:id,data:{kind:'dispatch_reconciliation',unresolved:true,identity}});
-      this.save({ ...task, pauseReason: String(error), resource: task.dispatch?.phase === 'pending' ? { status: 'idle' } : { status: 'unknown', reason: 'execution_or_cleanup_failed' },
-        handoff: { ...task.handoff, unresolved: [...task.handoff.unresolved, String(error)] } });
+      this.save({ ...task, pauseReason: reason, resource: task.dispatch?.phase === 'pending' ? { status: 'idle' } : { status: 'unknown', reason: 'execution_or_cleanup_failed' },
+        handoff: { ...task.handoff, unresolved: [...task.handoff.unresolved, reason] } });
     } finally {
       if(deadline)clearTimeout(deadline);
       const permission=this.permissions.get(id);if(permission&&sameExecutionIdentity(permission.identity,identity)){this.permissions.delete(id);permission.resolve('deny');}
@@ -236,7 +257,8 @@ export class TaskService {
     this.save({ ...task, pauseReason: reason,stopStatus:'requested' });
     if (task.dispatch && task.resource.status === 'active') {
       try { await this.sessions.interruptRun(task.dispatch.identity.runId, task.dispatch.identity); }
-      catch (error) { this.save({ ...this.require(id),stopStatus:'unknown', resource: { status: 'unknown', reason: String(error) } }); }
+      catch { const reason=failure('TASK_STOP_FAILED');this.store.recordDriverAudit(identity.runId,{reason});
+        this.save({ ...this.require(id),stopStatus:'unknown', resource: { status: 'unknown', reason } }); }
     }
   }
   answer(id: string, identity: ExecutionIdentity, requestId:string, decision: PermissionDecision): void {

@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { directoryAnchorSource, directoryKnowledgeSource, directoryKnowledgeWriter, directoryProjectFacts,
-  openKnowledgeIndex, type KnowledgeContentConfirmation } from '../src/index.js';
+  type KnowledgeContentConfirmation } from '../src/index.js';
+import { openLegacyIndexFixture as openKnowledgeIndex } from './fixtures/legacy-index.js';
 
 test('external rechecks do not hold the index writer lock during refresh, search or batch transitions', () => {
   const root = mkdtempSync(join(tmpdir(), 'vane-recheck-locks-'));

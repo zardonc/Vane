@@ -1,3 +1,4 @@
+use crate::fault::invalid as fault;
 use crate::platform;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -48,9 +49,6 @@ pub enum Attempt {
 }
 fn digest(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
-}
-fn fault(code: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, code)
 }
 fn lock(file: &File, mode: &LockMode) -> io::Result<bool> {
     match if *mode == LockMode::Shared {

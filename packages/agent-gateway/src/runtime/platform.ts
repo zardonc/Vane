@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { sameExecutionIdentity, type AgentDriver, type ExecutionIdentity, type NormalizedAgentEvent, type TurnHandle } from '../driver/contracts.js';
+import { sameExecutionIdentity,isExecutionIdentity, type AgentDriver, type ExecutionIdentity, type NormalizedAgentEvent, type TurnHandle } from '../driver/contracts.js';
 
 export interface ProcessIdentity { readonly pid:number; readonly birth:string; readonly bootId:string }
 export interface RuntimeStart {
@@ -8,8 +8,8 @@ export interface RuntimeStart {
   readonly env?:Readonly<Record<string,string>>; readonly mode:'cooperative'|'os_sandbox';
   readonly cliTemporaryPaths?:readonly string[]; readonly gitMetadataPaths?:readonly string[]; readonly outputPath?:string;
   /** Engineering exercises system primitives; it never authorizes a production write task. */
-  readonly purpose:'engineering'|'code_write';
-  readonly executionIdentity?:ExecutionIdentity;
+  readonly purpose:'engineering';
+  readonly executionIdentity:ExecutionIdentity;
   /** The selected CLI's declared staging dependencies; absence remains unknown. */
   readonly cliGitDependencies?:{readonly gitAdd:boolean;readonly gitCommit:boolean;readonly indexLock:boolean};
   /** Registered recovery roots with initialized .meta inventories, including prior roots after relocation. */
@@ -40,9 +40,7 @@ export interface RuntimePlatformPort {
   capabilities():Promise<RuntimeEvidence>;
   reconcile(request:{readonly recordPath:string;readonly ownerIncarnation:string;readonly workspaceId:string}):Promise<RuntimeEvidence>;
 }
-function freezeRuntime<T>(value:T):T {
-  if(value&&typeof value==='object'){Object.values(value).forEach(freezeRuntime);Object.freeze(value);}return value;
-}
+import { freeze as freezeRuntime } from '../immutable.js';
 
 class Peer {
   get healthy():boolean{return !this.failed;}
@@ -109,6 +107,7 @@ export class NativeRuntimePlatform implements RuntimePlatformPort {
   async start(input:RuntimeStart):Promise<OwnedRuntime> {
     const request=freezeRuntime(structuredClone({...input,discoveryRoots:[...this.knownWorkspaceRoots,...(input.discoveryRoots??[])]}));
     if(request.purpose!=='engineering')throw new Error('CODE_WRITE_DISABLED');
+    if(!isExecutionIdentity(request.executionIdentity))throw new Error('EXECUTION_IDENTITY_REQUIRED');
     const {purpose,...native}=request;void purpose;
     const peer=new Peer(this.binary);
     let fenced=false;

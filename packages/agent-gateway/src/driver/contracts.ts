@@ -4,12 +4,20 @@ export interface ExecutionIdentity {
   readonly ownerIncarnation: string;
   readonly runId: string;
   readonly runEpoch: number;
-  readonly expectedTurnId?: string;
+  readonly expectedTurnId: string;
   readonly requirementRevision: number;
 }
 
+export function isExecutionIdentity(value:unknown):value is ExecutionIdentity {
+  if(!value||typeof value!=='object')return false;
+  const identity=value as Partial<ExecutionIdentity>;
+  return (['workspaceId','ownerIncarnation','runId','expectedTurnId'] as const).every(key=>typeof identity[key]==='string'&&identity[key].length>0)
+    &&typeof identity.runEpoch==='number'&&Number.isSafeInteger(identity.runEpoch)&&identity.runEpoch>0
+    &&typeof identity.requirementRevision==='number'&&Number.isSafeInteger(identity.requirementRevision)&&identity.requirementRevision>0;
+}
+
 export function sameExecutionIdentity(a: ExecutionIdentity, b: ExecutionIdentity): boolean {
-  return a.workspaceId === b.workspaceId && a.ownerIncarnation === b.ownerIncarnation
+  return isExecutionIdentity(a)&&isExecutionIdentity(b)&&a.workspaceId === b.workspaceId && a.ownerIncarnation === b.ownerIncarnation
     && a.runId === b.runId && a.runEpoch === b.runEpoch
     && a.expectedTurnId === b.expectedTurnId && a.requirementRevision === b.requirementRevision;
 }

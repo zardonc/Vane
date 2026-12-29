@@ -1,3 +1,4 @@
+mod fault;
 mod locks;
 mod platform;
 mod runtime;

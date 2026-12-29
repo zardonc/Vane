@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { sameExecutionIdentity as sameIdentity } from '../driver/contracts.js';
+import { sameExecutionIdentity as sameIdentity,isExecutionIdentity } from '../driver/contracts.js';
 import type { AgentDriver, AgentEventPayload, ExecutionIdentity, NormalizedAgentEvent, PermissionDecision, PermissionRequest, SessionHandle, SessionRequest, SteerResult, TurnHandle, TurnRequest } from '../driver/contracts.js';
+import { freeze } from '../immutable.js';
+export { freeze } from '../immutable.js';
 
 export function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('unexpected_response');
@@ -10,10 +12,6 @@ export interface VaneMcpOptions {
   readonly url: string;
   readonly bearerTokenEnvironment?:string;
   readonly bridge: { readonly command: string; readonly args?: readonly string[];readonly env?:Readonly<Record<string,string>> };
-}
-export function freeze<T>(value: T): T {
-  if (value && typeof value === 'object') { Object.values(value).forEach(freeze); Object.freeze(value); }
-  return value;
 }
 export class EventQueue implements AsyncIterable<NormalizedAgentEvent> {
   private values: NormalizedAgentEvent[] = [];
@@ -55,6 +53,7 @@ export class DriverTurn {
   private cancel!: () => void;
   readonly canceled: Promise<PermissionDecision>;
   constructor(session: SessionHandle, request: TurnRequest, abandon: () => Promise<void>, private readonly finish: (status: string) => void) {
+    if(!isExecutionIdentity(request.identity))throw new Error('EXECUTION_IDENTITY_REQUIRED');
     this.request = Object.freeze({ ...request, identity: Object.freeze({ ...request.identity }) });
     this.canceled = new Promise((resolve) => { this.cancel = () => resolve('deny'); });
     this.queue = new EventQueue(abandon);

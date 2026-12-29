@@ -18,16 +18,10 @@ const sources = directoryKnowledgeSource([{ packId: 'demo', directory: pack }]);
 const anchorSources = directoryAnchorSource([{ packId: 'demo', directory: source }]);
 const disk = directoryKnowledgeWriter([{ packId: 'demo', directory: pack }]);
 const replacement = '---\ntype: note\n---\nExplicit caller commit';
-const writer = { ...disk, write: (packId: string, path: string, bytes: Uint8Array) => {
-  if (path === 'n1.md' && Buffer.from(bytes).toString() === replacement) {
-    disk.write(packId, path, Buffer.from('controlled partial write')); throw new Error('Controlled demo filesystem failure');
-  }
-  disk.write(packId, path, bytes);
-} };
 let index: ReturnType<typeof openKnowledgeIndex> | undefined;
 let graph: ReturnType<typeof openGraphQueryPort> | undefined;
 try {
-  index = openKnowledgeIndex({ cacheDirectory, sources, anchorSources, writer });
+  index = openKnowledgeIndex({ cacheDirectory, sources, anchorSources });
   assert.equal(index.getFreshness(['demo', 'note'])?.state, 'fresh');
   writeFileSync(join(source, 'code.txt'), 'inserted\nbefore\nhello\nafter'); index.refresh();
   const relocated = index.getFreshness(['demo', 'note'])!;
@@ -38,22 +32,14 @@ try {
   graph = openGraphQueryPort({ cacheDirectory });
   const traversal = graph.traverse(['demo', 'note'], { direction: 'dependents' });
   assert.equal(traversal.truncated, true); assert.deepEqual(traversal.nodes.map(n => n.key[1]), ['note', 'n1', 'n2', 'n3', 'n4', 'n5']);
-  const firstBatch = index.beginWriteBatch({ packId: 'demo', paths: ['n6.md'] });
-  const updating = index.getFreshness(['demo', 'n6'])!.state; assert.equal(updating, 'updating');
-  const committed = index.commitWriteBatch(firstBatch, [{ path: 'n6.md', content: replacement,
-    base_sha256: index.getConcept(['demo', 'n6'])!.sha256 }]);
-  assert.equal(committed.status, 'committed'); assert.equal(readFileSync(join(pack, 'n6.md'), 'utf8'), replacement);
-  const n1 = readFileSync(join(pack, 'n1.md'), 'utf8');
-  const failedBatch = index.beginWriteBatch({ packId: 'demo', paths: ['note.md', 'n1.md'] });
-  const rollback = index.commitWriteBatch(failedBatch, ['note.md', 'n1.md'].map(path => ({ path, content: replacement,
-    base_sha256: index!.getConcept(['demo', path.slice(0, -3)])!.sha256 })));
-  assert.equal(rollback.status, 'rolled_back');
-  assert.equal(readFileSync(join(pack, 'note.md'), 'utf8'), note); assert.equal(readFileSync(join(pack, 'n1.md'), 'utf8'), n1);
+  // Owned demo files use the single-file primitive; approval/recovery belongs to the orchestrator.
+  disk.write('demo','n6.md',Buffer.from(replacement));index.refresh();
+  assert.equal(readFileSync(join(pack, 'n6.md'), 'utf8'), replacement);
   assert.equal(index.getConcept(['demo', 'note'])!.source, note);
   console.log(JSON.stringify({ ok: true, temporaryDataOnly: true, liveAgentCalls: 0,
     relocation: { state: relocated.state, lines: relocated.anchors[0]?.lines, markdownUnchanged: true },
-    stale, updating, truncation: { ids: traversal.nodes.map(n => n.key[1]), notices: traversal.notices },
-    commit: committed.status, rollback: rollback.status, originalsRestored: true, cacheConsistent: true,
-    guarantee: 'In-process all-or-restore on failure; rollback failure retains evidence and locks',
+    stale, truncation: { ids: traversal.nodes.map(n => n.key[1]), notices: traversal.notices },
+    singleFileWritten: true, cacheConsistent: true,
+    guarantee: 'Single-file atomic IO; no factory-level approval or batch authority',
     limit: 'No multi-file OS or power-loss atomicity' }, null, 2));
 } finally { graph?.close(); index?.close(); rmSync(root, { recursive: true, force: true }); }

@@ -32,8 +32,9 @@ for existing ledger Task/Run identities. Session credentials bind Project,
 Task, Run, role, access mode and Workspace. They cannot approve or manage the
 daemon. Only `accessMode: "read_only"` is admitted here. `external_proposal`
 is a Workspace mode and is not a permission; write admission belongs to later
-work. Approval execution belongs to the later ticket and currently reports
-unavailable even to management. `/mcp` uses the SDK's stateless Streamable HTTP
+work. Management can approve exact knowledge proposals through the shared
+identity-bound CAS, Target lock and recovery path. Session credentials can
+submit proposals and L1 observations but cannot approve them. `/mcp` uses the SDK's stateless Streamable HTTP
 transport; `bridge` supplies early stdio transport with `VANE_SESSION_TOKEN` in
 the environment. Bridge/CLI output contains no management credentials.
 Management posts observed host `streamableHttp`/`stdio` capability states to

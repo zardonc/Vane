@@ -53,9 +53,9 @@ test.skipIf(!supported)('a public native-bound Driver rejects a newer execution 
 
 test.skipIf(!supported)('public native port records ownership before release and rejects production code-write',async()=>{
   const port=new NativeRuntimePlatform(binary);const root=await fixture();
-  const request={operationId:identity.runId,ownerIncarnation:identity.ownerIncarnation,workspaceId:identity.workspaceId,
+  const request={operationId:identity.runId,ownerIncarnation:identity.ownerIncarnation,workspaceId:identity.workspaceId,executionIdentity:identity,
     recordPath:join(root,'owner.json'),command:process.execPath,args:['-e',"require('node:fs').writeFileSync('ran','yes');setInterval(()=>{},1000)"],cwd:root,mode:'cooperative' as const,purpose:'engineering' as const};
-  await expect(port.start({...request,purpose:'code_write'})).rejects.toThrow('CODE_WRITE_DISABLED');
+  await expect(port.start({...request,purpose:'code_write'} as unknown as Parameters<typeof port.start>[0])).rejects.toThrow('CODE_WRITE_DISABLED');
   const owned=await port.start(request);
   try {
     expect(JSON.parse(await readFile(request.recordPath,'utf8'))).toMatchObject({phase:'starting',workspaceId:identity.workspaceId,ownerIncarnation:identity.ownerIncarnation});

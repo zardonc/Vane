@@ -50,20 +50,21 @@ function TaskControls({knowledge}:{knowledge:NonNullable<TaskView['knowledge']>}
   const tasks=(taskList??[]).filter(task=>task.projectId===selected?.id);
   const [runners,setRunners]=useState<readonly {id:string;name:string}[]>([]);
   const [runnerId,setRunnerId]=useState(''),[goal,setGoal]=useState(''),[acceptance,setAcceptance]=useState(''),[reason,setReason]=useState('');
-  const [batch,setBatch]=useState(false),[review,setReview]=useState(false),[librarian,setLibrarian]=useState(false),[recordRejection,setRecordRejection]=useState(false);
+  const [dispatchMode,setDispatchMode]=useState<'single'|'batch'|'preempt'>('single'),[review,setReview]=useState(false),[librarian,setLibrarian]=useState(false),[recordRejection,setRecordRejection]=useState(false);
   useEffect(()=>{let active=true;
     void client.request<{id:string;name:string}[]>('/api/runners').then(list=>{if(active){setRunners(list);setRunnerId(current=>current||list[0]?.id||'');}}).catch(report);
     return()=>{active=false;};},[client,selected,projects,report]);
   const act=(task:TaskView,action:string,body:unknown={})=>{void client.request(`/api/tasks/${task.id}/${action}`,body).then(load).catch(report);};
   return <details open><summary>Tasks & handoff</summary><form onSubmit={event=>{event.preventDefault();if(selected)void client.request('/api/tasks',{
-    projectId:selected.id,runnerId,goal,knowledge,acceptance:acceptance.split('\n').filter(Boolean),dispatch:true,dispatchMode:batch?'batch':'single',
+    projectId:selected.id,runnerId,goal,knowledge,acceptance:acceptance.split('\n').filter(Boolean),dispatch:true,dispatchMode,
     kind:librarian?'kb_maintenance':'general',completionPolicy:review?'human_review':'automatic'}).then(load).catch(report);}}>
     <label>Dispatch goal<input required value={goal} onChange={event=>setGoal(event.target.value)}/></label>
     <label>Acceptance conditions<textarea value={acceptance} onChange={event=>setAcceptance(event.target.value)}/></label>
     <label>Runner<select value={runnerId} onChange={event=>setRunnerId(event.target.value)}>{runners.map(runner=><option key={runner.id} value={runner.id}>{runner.name}</option>)}</select></label>
     {!runners.length?<button type="button" onClick={()=>{void client.request('/api/runners',{id:crypto.randomUUID(),name:'Replay',driverType:'replay',contextPolicy:{contextWindowTokens:8192}})
       .then(()=>client.request<{id:string;name:string}[]>('/api/runners')).then(list=>{setRunners(list);setRunnerId(list[0]?.id??'');}).catch(report);}}>Add Replay runner</button>:null}
-    <label><input type="checkbox" checked={batch} onChange={event=>setBatch(event.target.checked)}/>Five-second cancelable batch</label>
+    <label>Dispatch mode<select aria-label="Dispatch mode" value={dispatchMode} onChange={event=>setDispatchMode(event.target.value as typeof dispatchMode)}>
+      <option value="single">Read-only · send immediately</option><option value="batch">Batch · five seconds to cancel</option><option value="preempt">Preempt · five seconds to cancel</option></select></label>
     <label><input type="checkbox" checked={review} onChange={event=>setReview(event.target.checked)}/>Require human review</label>
     <label><input type="checkbox" checked={librarian} onChange={event=>setLibrarian(event.target.checked)}/>Fresh Librarian session for a starter-card proposal</label>
     <button disabled={!selected||!runnerId}>Create read-only task</button></form>
@@ -132,12 +133,13 @@ function ProposalControls(){
 }
 function KnowledgePanel() {
   const {client,selected,report} = useWorkbench();const [query,setQuery] = useState(''),[hits,setHits] = useState<readonly KnowledgeHit[]>([]);
-  const [mounts,setMounts]=useState<readonly MountPreview[]>([]);
+  const [mounts,setMounts]=useState<readonly MountPreview[]>([]),[mode,setMode]=useState<'default'|'inspect'>('default');
   const loadMounts=()=>{if(selected)void client.request<MountPreview[]>(`/api/projects/${selected.id}/mounts`).then(setMounts).catch(report);};
   useEffect(()=>{loadMounts();},[client,selected]);
   useEffect(()=>setHits([]),[selected]);
-  return <Panel><h2>Knowledge</h2><form onSubmit={e=>{e.preventDefault();if(selected)void client.request<{hits:KnowledgeHit[]}>(`/api/projects/${selected.id}/search?mode=inspect&query=${encodeURIComponent(query)}`).then(result=>setHits(result.hits)).catch(report);}}>
-    <label>Search project knowledge<input value={query} onChange={e=>setQuery(e.target.value)} /></label><button disabled={!selected}>Search</button></form>
+  return <Panel><h2>Knowledge</h2><form onSubmit={e=>{e.preventDefault();if(selected)void client.request<{hits:KnowledgeHit[]}>(`/api/projects/${selected.id}/search?mode=${mode}&query=${encodeURIComponent(query)}`).then(result=>setHits(result.hits)).catch(report);}}>
+    <label>Search project knowledge<input value={query} onChange={e=>setQuery(e.target.value)} /></label>
+    <label>Knowledge search mode<select aria-label="Knowledge search mode" value={mode} onChange={e=>setMode(e.target.value as typeof mode)}><option value="default">Current approved knowledge</option><option value="inspect">Inspect all entries and exclusions</option></select></label><button disabled={!selected}>Search</button></form>
     <ul>{hits.map(hit=><li key={JSON.stringify(hit.document.key)}><strong>{hit.document.key.join(':')}</strong> <span>{hit.freshness.state}</span><p>{hit.document.body}</p>
       <small>{hit.exclusionReasons.length?`Excluded: ${hit.exclusionReasons.join(', ')}`:`Selected by ${hit.match} match`}</small></li>)}</ul>
     <ProposalControls/>
@@ -151,16 +153,22 @@ function KnowledgePanel() {
 function ContextPanel() {
   const {client,selected,report}=useWorkbench();const [goal,setGoal]=useState(''),[query,setQuery]=useState(''),[preview,setPreview]=useState<ContextPreview>();
   const [pin,setPin]=useState<readonly (readonly [string,string])[]>([]),[mute,setMute]=useState<readonly (readonly [string,string])[]>([]);
+  const [paths,setPaths]=useState(''),[tools,setTools]=useState(''),[error,setError]=useState('');
+  const lines=(value:string)=>value.split('\n').map(line=>line.trim()).filter(Boolean);
+  const scope={...(paths.trim()?{paths:lines(paths)}:{}),...(tools.trim()?{tools:lines(tools)}:{}),...(error.trim()?{error:error.trim()}:{})};
   const [tier1Bytes,setTier1Bytes]=useState(32768),[tier2Bytes,setTier2Bytes]=useState(1536),[constraints,setConstraints]=useState('');
   const [verified,setVerified]=useState(''),[unresolved,setUnresolved]=useState(''),[next,setNext]=useState('');
   const generation=useRef(0);
   useEffect(()=>{setPreview(undefined);setPin([]);setMute([]);},[selected]);
   const load=(nextPin=pin,nextMute=mute)=>{const current=++generation.current;if(selected)void client.request<ContextPreview>(`/api/projects/${selected.id}/context`,
-    {goal,query,pin:nextPin,mute:nextMute,tier1Bytes,tier2Bytes,constraints:constraints.split('\n').filter(Boolean),handoff:{verified,unresolved,next}})
+    {goal,query,scope,pin:nextPin,mute:nextMute,tier1Bytes,tier2Bytes,constraints:constraints.split('\n').filter(Boolean),handoff:{verified,unresolved,next}})
     .then(value=>{if(current===generation.current)setPreview(value);}).catch(report);};
   const toggle=(list:readonly (readonly [string,string])[],key:readonly [string,string])=>list.some(item=>JSON.stringify(item)===JSON.stringify(key))?list.filter(item=>JSON.stringify(item)!==JSON.stringify(key)):[...list,key];
-  return <Panel><h2>Context Pill</h2><TaskControls knowledge={{query,pin,mute}}/><form onSubmit={e=>{e.preventDefault();load();}}><label>Task goal<input value={goal} onChange={e=>setGoal(e.target.value)}/></label>
+  return <Panel><h2>Context Pill</h2><TaskControls knowledge={{query,scope,pin,mute}}/><form onSubmit={e=>{e.preventDefault();load();}}><label>Task goal<input value={goal} onChange={e=>setGoal(e.target.value)}/></label>
     <label>Module / knowledge query<input value={query} onChange={e=>setQuery(e.target.value)}/></label>
+    <label>Context paths (one per line)<textarea value={paths} onChange={e=>setPaths(e.target.value)}/></label>
+    <label>Context tools (one per line)<textarea value={tools} onChange={e=>setTools(e.target.value)}/></label>
+    <label>Context error<input value={error} onChange={e=>setError(e.target.value)}/></label>
     <details><summary>Budgets, constraints & handoff</summary>
       <label>Tier 1 byte budget<input type="number" min={256} max={131072} value={tier1Bytes} onChange={e=>setTier1Bytes(e.target.valueAsNumber)}/></label>
       <label>Tier 2 byte budget<input type="number" min={128} max={32768} value={tier2Bytes} onChange={e=>setTier2Bytes(e.target.valueAsNumber)}/></label>

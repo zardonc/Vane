@@ -9,7 +9,7 @@ export * from './okf/bundle.js';
 export * from './store/index.js';
 export { directoryAnchorSource, hashAnchorLines, validateAnchor, directoryKnowledgeWriter,
   type FreshnessState, type FreshnessReport, type AnchorSourcePort, type AnchorValidation,
-  type KnowledgeWritePort, type WriteBatch, type WriteBatchDocument, type WriteBatchResult, type WriteBatchPort,
+  type KnowledgeWritePort,
   type KnowledgeContext, type KnowledgeDependency, type KnowledgeContentConfirmation, type KnowledgeEvidencePort,
   type KnowledgeMountFile, type KnowledgeMountSnapshot, type KnowledgeMountConfirmation } from './freshness/index.js';
 export type { KnowledgeMountPreview } from './store/mounts.js';
