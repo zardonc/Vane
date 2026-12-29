@@ -65,6 +65,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   if (method === 'turn/start') {
     if (mode === 'early') { finish(); return reply(id, { turn: { id: 'native-turn-1', status: 'completed' } }); }
     reply(id, { turn: { id: 'native-turn-1', status: 'inProgress' } });
+    if(mode==='capture-context')return finish(params.input[0].text);
     if(mode.startsWith('mcp-propose-'))return void proposeOverMcp(params.input[0].text).then(()=>finish('Proposal submitted with scoped MCP')).catch(()=>finish('MCP unavailable'));
     if (mode === 'disconnect' || mode === 'orphan') return process.exit(1);
     if (mode === 'permission' || mode === 'stale-permission') return send({ id: 'permission-1', method: 'item/commandExecution/requestApproval', params: { threadId: 'thread-1', turnId: mode === 'stale-permission' ? 'old-turn' : 'native-turn-1', itemId: 'item-1', startedAtMs: 1, command: 'secret-command', cwd: 'secret-path' } });

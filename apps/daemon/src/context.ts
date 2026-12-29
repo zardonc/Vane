@@ -37,7 +37,8 @@ function previewFacts(index:KnowledgeIndex,query:string) {
 export async function previewContext(index:KnowledgeIndex,cwd:string,principal:Principal,value:unknown,observe?:()=>readonly ExecutionObservation[]):Promise<ContextPreview> {
   const input=previewSchema.parse(value), revision=readBaseline(cwd);
   index.refresh();
-  const budget={mode:'inspect' as const,limit:100,...(input.scope?{scope:input.scope as KnowledgeSearchScope}:{})};
+  const scope:KnowledgeSearchScope={...input.scope,error:[input.scope?.error,input.goal].filter(Boolean).join('\n')};
+  const budget={mode:'inspect' as const,limit:100,scope};
   const inventory=index.inspectKnowledge('',budget);
   const matches=input.query?index.search(input.query,budget).hits:[];
   const pinned=input.pin.length?index.inspectKnowledge(input.query,{...budget,keys:input.pin}).hits:[];
@@ -49,6 +50,7 @@ export async function previewContext(index:KnowledgeIndex,cwd:string,principal:P
   const candidates=merge(inventory.hits,matches,pinned);
   const stableIds=new Set([...inventory.hits,...pinned].filter(stableCore).map(entryId));
   const matched=new Set(matches.map(entryId)),pin=new Set(input.pin.map(k=>JSON.stringify(k))),mute=new Set(input.mute.map(k=>JSON.stringify(k)));
+  const scopeMatched=new Set(candidates.filter(hit=>hit.document.type?.toLowerCase()==='pitfall'&&!hit.exclusionReasons.length).map(entryId));
   const facts=previewFacts(index,input.query);
   const observations=observe?.()??[];
   const matchedFacts=new Set(facts.matchedIds);
@@ -60,7 +62,7 @@ export async function previewContext(index:KnowledgeIndex,cwd:string,principal:P
     const id=entryId(hit),stable=stableIds.has(id);
     const entry=knowledge(hit,stable?1:2),reasons=[...entry.reasons];
     if(mute.has(id))reasons.push('selection:muted');
-    if(!stable&&!matched.has(id)&&!pin.has(id))reasons.push('selection:not-matched');
+    if(!stable&&!matched.has(id)&&!scopeMatched.has(id)&&!pin.has(id))reasons.push('selection:not-matched');
     if(hit.document.console.entryNode&&!hit.document.console.defaultInlineEligible)reasons.push('entry:over-inline-budget');
     return {...entry,reasons};
   });
@@ -79,7 +81,8 @@ export async function previewContext(index:KnowledgeIndex,cwd:string,principal:P
   let tier1='',tier2='';
   const selected=entries.map(entry=>{
     if(entry.reasons.length)return entry;
-    const reason=entry.kind==='fact'?`match:${entry.level}-fact`:pin.has(entry.id)?'selection:pinned':entry.tier===1?'selection:stable-core':'match:query';
+    const reason=entry.kind==='fact'?`match:${entry.level}-fact`:pin.has(entry.id)?'selection:pinned':entry.tier===1?'selection:stable-core'
+      :scopeMatched.has(entry.id)?'match:scope':'match:query';
     const current=entry.tier===1?tier1:tier2,next=current?`${current}\n\n${entry.content}`:entry.content;
     if(Buffer.byteLength(next)>(entry.tier===1?input.tier1Bytes:input.tier2Bytes))return {...entry,reasons:['budget:excluded']};
     if(entry.tier===1)tier1=next;else tier2=next;return {...entry,selected:true,reasons:[reason]};

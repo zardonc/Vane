@@ -323,6 +323,36 @@ test('content-declared pitfall applicability is included in approved dependency 
   }finally{if(daemon)await stop(daemon);f.cleanup();}
 });
 
+test.each(['node:test','E_DATABASE_LOCKED','packages/db/**'])('actual task dispatch recalls approved scoped pitfall %s and excludes changed source',async selector=>{
+  const f=fixture();let daemon:Started|undefined;
+  try{
+    mkdirSync(join(f.cwd,'packages','db'),{recursive:true});writeFileSync(join(f.cwd,'packages','db','source.cjs'),'module.exports=42;');
+    daemon=await launch(f.dataDir);const projectId=await openProject(daemon,f);
+    const runner=await request(daemon,'/api/runners',{id:'capture',name:'Capture actual Driver input',driverType:'codex_app_server',
+      command:[process.execPath,'--import',pathToFileURL(join(repo,'node_modules/tsx/dist/loader.mjs')).href,
+        join(repo,'packages/agent-gateway/tests/native-peer.ts'),'codex','capture-context'],contextPolicy:{contextWindowTokens:8192}});
+    expect(runner.status).toBe(201);
+    const identity={workspaceId:'workspace',ownerIncarnation:'owner',runId:'run',runEpoch:1,expectedTurnId:'turn',requirementRevision:1};
+    const advice=`Selector advice ${selector}: preserve the verified source`;
+    const content=f.rule('L2',advice).replace('type: Rule','type: pitfall').replace('layer: L2',`layer: L2\n  applies_to: ["${selector}"]`);
+    const response=await request(daemon,`/api/projects/${projectId}/proposals`,{taskId:'task',identity,packId:'project',path:'recall.md',
+      content,appliesTo:[selector],evidence:['Reviewed actual source']});expect(response.status).toBe(201);
+    const proposal=await response.json() as {id:string;artifactDigest:string;targetDigest:string};
+    expect(await(await request(daemon,`/api/proposals/${proposal.id}/approve`,{identity,artifactDigest:proposal.artifactDigest,
+      targetDigest:proposal.targetDigest,approvalRequestId:'recall'})).json()).toMatchObject({status:'effective'});
+    const goal=`Inspect ${selector} without changing source. `+'Report the current evidence and constraints. '.repeat(50);
+    const knowledge=selector.includes('*')?{query:'Selector',scope:{paths:['packages/db/source.cjs']}}:undefined;
+    const dispatch=async()=>{
+      const response=await request(daemon!,'/api/tasks',{projectId,runnerId:'capture',goal,dispatch:true,...(knowledge?{knowledge}:{})});
+      expect(response.status).toBe(201);const created=await response.json() as {id:string};
+      const task=await waitForTask(daemon!,created.id,task=>task.state==='done');return task.handoff.claims.join('\n');
+    };
+    expect(await dispatch()).toContain(advice);
+    writeFileSync(join(f.cwd,'code.txt'),'before\nchanged\nafter');
+    expect(await dispatch()).not.toContain(advice);
+  }finally{if(daemon)await stop(daemon);f.cleanup();}
+});
+
 test.each(['packages/db/**','node:test','E_DATABASE_LOCKED'])('pitfall selector %s approves and rechecks scoped source inputs',async selector=>{
   const f=fixture();let daemon:Started|undefined;
   try{

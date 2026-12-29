@@ -1,5 +1,7 @@
 import { z } from 'zod';
-export const knowledgeScopeSchema=z.object({paths:z.array(z.string().max(512)).max(100).optional(),tools:z.array(z.string().max(512)).max(32).optional(),error:z.string().max(4000).optional()}).strict();
+export const knowledgeScopeSchema=z.object({paths:z.array(z.string().max(512)).max(100).optional(),tools:z.array(z.string().max(512)).max(32).optional(),error:z.string().max(4000).optional()}).strict().transform(input=>({
+  ...(input.paths?{paths:input.paths}:{}),...(input.tools?{tools:input.tools}:{}),...(input.error!==undefined?{error:input.error}:{}),
+}));
 
 export const identitySchema=z.object({workspaceId:z.string(),ownerIncarnation:z.string(),runId:z.string(),runEpoch:z.number().int().min(1),
   expectedTurnId:z.string().optional(),requirementRevision:z.number().int().min(1)}).strict().transform(input=>{

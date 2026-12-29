@@ -15,6 +15,7 @@ import { Projects } from './projects.js';
 import { diagnose } from './doctor.js';
 import { mcpRequest } from './mcp.js';
 import { previewContext } from './context.js';
+import { taskKnowledgeSchema } from './context-input.js';
 import {selectMcpTransport} from './transport.js';
 import {identitySchema,proposalSchema,observationSchema,approvalSchema,knowledgeScopeSchema} from './request-schemas.js';
 import {optionalExecutionBasis,recordObservation,executionObservations,type ExecutionBasis,type ExecutionObservation} from './execution-evidence.js';
@@ -33,6 +34,7 @@ const openSchema = z.object({ cwd: z.string().min(1), packs: z.array(z.object({ 
 const scopeSchema = z.object({ projectId: z.string(), taskId: z.string(), runId: z.string(), workspaceId: z.string(),
   role: z.enum(['Worker', 'Librarian']), accessMode: z.literal('read_only') }).strict();
 const createTaskSchema = z.object({ projectId: z.string(), runnerId: z.string(), goal: z.string().min(1).max(16000),
+  knowledge:taskKnowledgeSchema.optional(),
   acceptance: z.array(z.string().max(4000)).max(32).default([]), kind: z.enum(['general','kb_maintenance']).default('general'),
   frozenPaths:z.array(z.string().min(1).max(512)).max(100).default([]),
   workspaceMode: z.enum(['read_only','external_proposal']).default('read_only'),
@@ -129,7 +131,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         taskCredentials.set(task.id,{token,env:{VANE_DATA_DIR:dataDir,VANE_SESSION_TOKEN:token}});
       }else taskCredentials.delete(task.id);
       const context=await previewContext(projects.index(task.projectId,task.workspace.sourceCwd),task.workspace.sourceCwd,
-        {kind:'session',scope},{goal:task.goal},()=>observations(task.projectId,task.cwd));
+        {kind:'session',scope},{...task.knowledge,goal:task.goal},()=>observations(task.projectId,task.cwd));
       return {prompt:JSON.stringify({goal:task.goal,acceptance:task.acceptance,context:context.tiers,
         toolCallContext:{projectId:task.projectId,taskId:task.id,identity:task.dispatch!.identity},
         workspace:task.workspace,executionCwd:task.cwd,handoff:task.handoff,frozenPaths:task.frozenPaths??[],frozenPathsProtection:'prompt_only',
@@ -173,7 +175,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           const input=createTaskSchema.parse(await body(request)),project=projects.require(input.projectId),sourceCwd=realpathSync(project.cwd);
           const id=randomUUID(),cwd=input.workspaceMode==='read_only'?sourceCwd:join(dataDir,'proposals',id);
           if(input.workspaceMode==='external_proposal')mkdirSync(cwd,{recursive:true});
-          const task=tasks.create({...input,id,cwd,sourceCwd,triggerMeta:input.triggerMeta??null,
+          const {knowledge,...taskInput}=input;
+          const task=tasks.create({...taskInput,...(knowledge?{knowledge}:{}),id,cwd,sourceCwd,triggerMeta:input.triggerMeta??null,
             quotas:{turns:input.quotas?.turns??20,wallClockMs:input.quotas?.wallClockMs??300000,
               automaticContinuations:input.quotas?.automaticContinuations??2}});
           if(input.dispatch)tasks.dispatch(task.id,input.dispatchMode);

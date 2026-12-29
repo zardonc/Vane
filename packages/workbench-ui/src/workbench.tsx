@@ -44,7 +44,7 @@ function PreflightPanel() {
     <details open><summary>Read-only project inspection</summary><pre>{card?JSON.stringify(card,null,2):'Reading project…'}</pre></details>
     {doctor?<details open><summary>Doctor</summary><pre>{JSON.stringify(doctor,null,2)}</pre></details>:null}</>:<p>Open a project to inspect its environment.</p>}</Panel>;
 }
-function TaskControls(){
+function TaskControls({knowledge}:{knowledge:NonNullable<TaskView['knowledge']>}){
   const {client,selected,projects,report}=useWorkbench();
   const {value:taskList,load}=useProjectResource<readonly TaskView[]>('/api/tasks');
   const tasks=(taskList??[]).filter(task=>task.projectId===selected?.id);
@@ -56,7 +56,7 @@ function TaskControls(){
     return()=>{active=false;};},[client,selected,projects,report]);
   const act=(task:TaskView,action:string,body:unknown={})=>{void client.request(`/api/tasks/${task.id}/${action}`,body).then(load).catch(report);};
   return <details open><summary>Tasks & handoff</summary><form onSubmit={event=>{event.preventDefault();if(selected)void client.request('/api/tasks',{
-    projectId:selected.id,runnerId,goal,acceptance:acceptance.split('\n').filter(Boolean),dispatch:true,dispatchMode:batch?'batch':'single',
+    projectId:selected.id,runnerId,goal,knowledge,acceptance:acceptance.split('\n').filter(Boolean),dispatch:true,dispatchMode:batch?'batch':'single',
     kind:librarian?'kb_maintenance':'general',completionPolicy:review?'human_review':'automatic'}).then(load).catch(report);}}>
     <label>Dispatch goal<input required value={goal} onChange={event=>setGoal(event.target.value)}/></label>
     <label>Acceptance conditions<textarea value={acceptance} onChange={event=>setAcceptance(event.target.value)}/></label>
@@ -159,7 +159,7 @@ function ContextPanel() {
     {goal,query,pin:nextPin,mute:nextMute,tier1Bytes,tier2Bytes,constraints:constraints.split('\n').filter(Boolean),handoff:{verified,unresolved,next}})
     .then(value=>{if(current===generation.current)setPreview(value);}).catch(report);};
   const toggle=(list:readonly (readonly [string,string])[],key:readonly [string,string])=>list.some(item=>JSON.stringify(item)===JSON.stringify(key))?list.filter(item=>JSON.stringify(item)!==JSON.stringify(key)):[...list,key];
-  return <Panel><h2>Context Pill</h2><TaskControls/><form onSubmit={e=>{e.preventDefault();load();}}><label>Task goal<input value={goal} onChange={e=>setGoal(e.target.value)}/></label>
+  return <Panel><h2>Context Pill</h2><TaskControls knowledge={{query,pin,mute}}/><form onSubmit={e=>{e.preventDefault();load();}}><label>Task goal<input value={goal} onChange={e=>setGoal(e.target.value)}/></label>
     <label>Module / knowledge query<input value={query} onChange={e=>setQuery(e.target.value)}/></label>
     <details><summary>Budgets, constraints & handoff</summary>
       <label>Tier 1 byte budget<input type="number" min={256} max={131072} value={tier1Bytes} onChange={e=>setTier1Bytes(e.target.valueAsNumber)}/></label>

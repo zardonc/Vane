@@ -2,8 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { sameExecutionIdentity, type ExecutionIdentity, type PermissionDecision, type PermissionRequest, type NormalizedAgentEvent } from '@vane/agent-gateway';
 import type { RuntimeStore, TaskBinding } from '../store/runtime-store.js';
 import type { SessionManager } from '../session/session-manager.js';
+import type { KnowledgeSearchScope } from '@vane/knowledge-factory';
 
 export type TaskState = 'draft' | 'queued' | 'active' | 'done' | 'canceled';
+export interface TaskKnowledgeSelection {
+  readonly query?:string;readonly scope?:KnowledgeSearchScope;
+  readonly pin?:readonly (readonly [string,string])[];readonly mute?:readonly (readonly [string,string])[];
+}
 export interface TaskHandoff {
   readonly verified: readonly unknown[];
   readonly claims: readonly string[];
@@ -13,6 +18,7 @@ export interface ManagedTask extends TaskBinding {
   readonly state: TaskState;
   readonly runnerId: string;
   readonly goal: string;
+  readonly knowledge?:TaskKnowledgeSelection;
   readonly acceptance: readonly string[];
   readonly frozenPaths:readonly string[];
   readonly repeatMetrics:{readonly sameBasisRepeats:number;readonly necessaryRechecks:number};
@@ -37,6 +43,7 @@ export interface ManagedTask extends TaskBinding {
 export type TaskAction = 'recovery' | 'resend' | 'waiting_human' | 'in_review' | 'paused' | 'pending_dispatch';
 export interface CreateTaskInput {
   readonly id?: string; readonly projectId: string; readonly runnerId: string; readonly goal: string;
+  readonly knowledge?:TaskKnowledgeSelection;
   readonly acceptance?: readonly string[]; readonly kind?: TaskBinding['kind']; readonly cwd: string;
   readonly frozenPaths?:readonly string[];
   readonly workspaceMode?: 'read_only' | 'external_proposal'; readonly sourceCwd: string;
@@ -96,7 +103,8 @@ export class TaskService {
     const id = input.id ?? randomUUID();
     if (this.store.getTask(id)) throw new Error('TASK_EXISTS');
     const task: ManagedTask = { id, projectId: input.projectId, kind: input.kind ?? 'general', cwd: input.cwd,
-      state: 'draft', runnerId: input.runnerId, goal: input.goal, acceptance: input.acceptance ?? [],frozenPaths:input.frozenPaths??[],repeatMetrics:{sameBasisRepeats:0,necessaryRechecks:0},
+      state: 'draft', runnerId: input.runnerId, goal: input.goal,...(input.knowledge?{knowledge:structuredClone(input.knowledge)}:{}),
+      acceptance: input.acceptance ?? [],frozenPaths:input.frozenPaths??[],repeatMetrics:{sameBasisRepeats:0,necessaryRechecks:0},
       workspace: { id: randomUUID(), mode: input.workspaceMode ?? 'read_only', sourceCwd: input.sourceCwd },
       requirementRevision: 1, trigger_meta_json: input.triggerMeta ?? null, completionPolicy: input.completionPolicy ?? 'automatic',
       quotas: { turns: 20, wallClockMs: 300_000, automaticContinuations: 2, ...input.quotas },
