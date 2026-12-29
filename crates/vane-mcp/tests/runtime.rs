@@ -349,7 +349,8 @@ fn selected_cli_git_staging_dependencies_are_declared_without_a_false_read_only_
         assert_eq!(started["gitMetadataReadOnly"], false);
         assert_eq!(started["codeWriteAuthorized"], false);
         peer.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":0,"deadlineMs":2000}));
-        assert_eq!(peer.read()["writerStopped"], true);
+        let stopped = peer.read();
+        assert_eq!(stopped["writerStopped"], true, "{stopped}");
     }
 }
 
@@ -572,7 +573,8 @@ fn stale_birth_and_owner_never_kill_a_live_writer() {
     assert_eq!(peer.read()["type"], "running");
     wait_file(&root.join("ran"));
     peer.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":0,"deadlineMs":2000}));
-    assert_eq!(peer.read()["writerStopped"], true);
+    let stopped = peer.read();
+    assert_eq!(stopped["writerStopped"], true, "{stopped}");
 }
 
 #[test]

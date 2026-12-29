@@ -71,8 +71,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
       projects.require(projectId);
     };
-    const sourceCwd = (principal:Principal, projectId:string) => principal.kind==='management'
-      ? realpathSync(projects.require(projectId).cwd) : realpathSync(ledger.getTask(principal.scope.taskId)!.cwd);
+    const sourceCwd = (principal:Principal, projectId:string) => {
+      if(principal.kind==='management')return realpathSync(projects.require(projectId).cwd);
+      const task=ledger.getTask(principal.scope.taskId)!;
+      return realpathSync(task.workspace?.sourceCwd??task.cwd);
+    };
     const invoke = async (principal: Principal, name: string, args: Record<string, unknown>) => {
       const projectId = z.string().parse(args.projectId); projectAccess(principal, projectId, args);
       if(name==='propose_knowledge_patch'||name==='flag_observation'){

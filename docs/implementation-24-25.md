@@ -74,12 +74,16 @@ Effective intent/proposal finalization is one transaction.
 
 Recovery distinguishes old/new/conflicting states. Index failures remain
 not_effective and gate the target across projects sharing that physical pack.
-Retry can rebuild indexing without replaying a completed write. Historical
+Retry compares approval fields and execution identity independently of JSON
+property order, and can rebuild indexing without replaying a completed write. Historical
 factory batches and backups are preserved. New knowledge requires x_vane/L2;
-L3 targets remain read-only. Same-base different patches remain alternatives,
-and unapproved proposals never retire old cards. Matching-scope or same-concept
-pitfalls with different content are conservatively withheld together from
-automatic retrieval and remain inspectable; correctness is not inferred.
+L3 targets remain read-only. Knowledge keys are validated before proposal creation
+and again before approved replacement, including recovered historical proposals.
+Same-base different patches remain alternatives, and unapproved proposals never
+retire old cards. Different versions of one concept or candidates declaring the
+same override target remain inspectable alternatives. Independent complementary
+pitfalls sharing applicability scope can be retrieved and injected together;
+correctness is not inferred.
 
 Initialization reports all options off. Management clients manually request a
 pack in the selected project directory or a managed external directory, a

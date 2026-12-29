@@ -7,7 +7,8 @@ import { isExecutingRun } from '../session/types.js';
 
 export interface ProjectRecord { readonly id: string; readonly name: string; readonly cwd: string }
 export interface TaskBinding { readonly id: string; readonly projectId: string; readonly kind: 'general' | 'kb_maintenance'; readonly cwd: string;
-  readonly requirementRevision?: number; readonly dispatch?: { readonly identity: ExecutionIdentity } }
+  readonly requirementRevision?: number; readonly dispatch?: { readonly identity: ExecutionIdentity };
+  readonly workspace?: { readonly sourceCwd: string } }
 /** Supporting ledger metadata is caller-owned until the downstream engine defines its semantics. */
 export interface SupportingRecord { readonly id: string; readonly taskId: string; readonly data: Readonly<Record<string, unknown>> }
 

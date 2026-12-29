@@ -296,6 +296,59 @@ test('restarted waiting Replay runs reconcile using their recorded driver despit
   }finally{if(daemon)await stop(daemon);f.cleanup();}
 });
 
+test('complementary pitfall cards sharing scope are both recalled and injected',async()=>{
+  const f=fixture();let daemon:Started|undefined;
+  try{
+    daemon=await launch(f.dataDir);const projectId=await openProject(daemon,f);
+    const identity={workspaceId:'workspace',ownerIncarnation:'owner',runId:'run',runEpoch:1,expectedTurnId:'turn',requirementRevision:1};
+    for(const [name,advice] of [['validate','Complementary advice: validate input'],['cleanup','Complementary advice: release resources']]){
+      const content=f.rule('L2',advice).replace('type: Rule','type: pitfall').replace('layer: L2','layer: L2\n  applies_to: [code.txt]');
+      const response=await request(daemon,`/api/projects/${projectId}/proposals`,{taskId:'task',identity,packId:'project',path:`${name}.md`,content,appliesTo:['code.txt'],evidence:['Reviewed complementary source']});
+      expect(response.status).toBe(201);const proposal=await response.json() as {id:string;artifactDigest:string;targetDigest:string};
+      expect((await request(daemon,`/api/proposals/${proposal.id}/approve`,{identity,artifactDigest:proposal.artifactDigest,targetDigest:proposal.targetDigest,approvalRequestId:name})).status).toBe(200);
+    }
+    for(const mode of ['default','inspect']){
+      const response=await request(daemon,`/api/projects/${projectId}/search?query=Complementary&paths=code.txt&mode=${mode}`);
+      expect(response.status).toBe(200);const hits=(await response.json() as {hits:{document:{key:string[]};exclusionReasons:string[]}[]}).hits;
+      expect(hits.map(hit=>hit.document.key[1]).sort()).toEqual(['cleanup','validate']);
+      expect(hits.every(hit=>!hit.exclusionReasons.includes('pitfall:ambiguous_alternatives'))).toBe(true);
+    }
+    const response=await request(daemon,`/api/projects/${projectId}/context`,{goal:'Use complementary advice',query:'Complementary',scope:{paths:['code.txt']}});
+    expect(response.status).toBe(200);const context=JSON.stringify(await response.json());
+    expect(context).toContain('validate input');expect(context).toContain('release resources');
+  }finally{if(daemon)await stop(daemon);f.cleanup();}
+});
+
+test('external proposal sessions query the source baseline across HTTP and MCP',async()=>{
+  const f=fixture();let daemon:Started|undefined;const client=new Client({name:'external-source-review',version:'1'});
+  try{
+    daemon=await launch(f.dataDir);const projectId=await openProject(daemon,f);
+    const response=await request(daemon,'/api/tasks',{projectId,runnerId:'runner',goal:'Inspect source from proposal workspace',workspaceMode:'external_proposal',completionPolicy:'human_review',dispatch:true});
+    expect(response.status).toBe(201);const created=await response.json() as {id:string};
+    const task=await waitForTask(daemon,created.id,task=>!!task.inReview),identity=task.dispatch!.identity;
+    expect(task.cwd).not.toBe(f.cwd);writeFileSync(join(task.cwd,'code.txt'),'Unrelated output workspace');
+    const credential=await request(daemon,'/api/session-credentials',{projectId,taskId:task.id,runId:identity.runId,
+      workspaceId:identity.workspaceId,role:'Worker',accessMode:'read_only'});
+    expect(credential.status).toBe(201);const token=(await credential.json() as {token:string}).token;
+    for(const mode of ['default','inspect']){
+      const path=`/api/projects/${projectId}/search?query=safe&mode=${mode}`;
+      const management=await(await request(daemon,path)).json() as {hits:{freshness:{state:string}}[]};
+      const scoped=await(await request(daemon,path,undefined,token)).json() as typeof management;
+      expect(management.hits[0]?.freshness.state).toBe('fresh');expect(scoped).toEqual(management);
+    }
+    await client.connect(new StreamableHTTPClientTransport(new URL('/mcp',daemon.origin),{requestInit:{headers:{Authorization:`Bearer ${token}`}}}));
+    const search=async()=>{
+      const result=await client.callTool({name:'search_knowledge',arguments:{projectId,query:'safe',mode:'inspect'}});
+      const content=result.content as {type:string;text?:string}[];
+      return JSON.parse(content.find(item=>item.type==='text')!.text!) as {hits:{freshness:{state:string}}[]};
+    };
+    expect((await search()).hits[0]?.freshness.state).toBe('fresh');
+    writeFileSync(join(f.cwd,'code.txt'),'Source changed');
+    expect((await search()).hits[0]?.freshness.state).toBe('stale');
+    expect((await(await request(daemon,`/api/projects/${projectId}/search?query=safe`,undefined,token)).json() as {hits:unknown[]}).hits).toHaveLength(0);
+  }finally{await client.close();if(daemon)await stop(daemon);f.cleanup();}
+});
+
 test('same-concept pitfall alternatives remain inspectable but are not injected together',async()=>{
   const f=fixture();let daemon:Started|undefined;
   try{

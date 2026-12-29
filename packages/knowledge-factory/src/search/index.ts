@@ -130,11 +130,10 @@ function pitfallAlternatives(db:Database.Database,query:string,scope:KnowledgeSe
   for(const row of rows){
     const config=JSON.parse(row.config_json) as FreshnessConfig,key=JSON.stringify([row.pack_id,row.concept_id]),report=readFreshness(db,[row.pack_id,row.concept_id]);
     if(!report||overridden.has(key)||eligibilityReasons(config,report,query,scope).length)continue;
-    const domains=[`concept:${config.overrides??row.concept_id}`,
-      ...config.appliesTo.filter(pattern=>pitfallScopeMatches([pattern],query,scope)).map(pattern=>`scope:${pattern}`),
-      ...(scope?.paths??[]).filter(path=>pitfallScopeMatches(config.appliesTo,'',{paths:[path]})).map(path=>`path:${path}`),
-      ...(scope?.tools??[]).filter(tool=>pitfallScopeMatches(config.appliesTo,'',{tools:[tool]})).map(tool=>`tool:${tool}`)];
-    for(const group of domains){const items=groups.get(group)??[];items.push({key,sha256:config.sha256});groups.set(group,items);}
+    // Same-concept versions and declared overrides identify alternative advice.
+    // Independent concepts can share any applicability scope.
+    const group=`concept:${config.overrides??row.concept_id}`,items=groups.get(group)??[];
+    items.push({key,sha256:config.sha256});groups.set(group,items);
   }
   return new Set([...groups.values()].filter(items=>new Set(items.map(item=>item.sha256)).size>1).flatMap(items=>items.map(item=>item.key)));
 }

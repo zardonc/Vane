@@ -20,6 +20,18 @@ export interface KnowledgeProposal {
 export interface KnowledgeApproval {
   readonly identity:ExecutionIdentity;readonly artifactDigest:string;readonly targetDigest:string;readonly approvalRequestId:string;
 }
+function sameKnowledgeApproval(left:KnowledgeApproval,right:KnowledgeApproval):boolean {
+  return sameExecutionIdentity(left.identity,right.identity)&&left.artifactDigest===right.artifactDigest
+    &&left.targetDigest===right.targetDigest&&left.approvalRequestId===right.approvalRequestId;
+}
+function proposedDocument(input:Pick<KnowledgeProposal,'packId'|'path'|'content'|'targetKind'>) {
+  const document=parseOkfDocument({packId:input.packId,relPath:input.path,source:input.content});
+  if((input.targetKind??'knowledge')==='knowledge'){
+    if(document.key===null)throw new Error('INVALID_KNOWLEDGE_DOCUMENT');
+    if(!document.frontmatter.x_vane||document.console.layer!=='L2'||document.console.conflicted)throw new Error('NEW_KNOWLEDGE_REQUIRES_X_VANE_L2');
+  }
+  return document;
+}
 type KnowledgeWritePhase='prepared'|'written'|'not_effective'|'effective'|'conflict';
 interface KnowledgeWriteIntent extends Readonly<Record<string,unknown>> {
   readonly kind:'knowledge_write';readonly proposalId:string;readonly approval:KnowledgeApproval;readonly root:string;readonly path:string;
@@ -102,9 +114,8 @@ export class ProposalService {
     if(input.packId.startsWith('@')&&!(input.packId==='@instructions'&&input.targetKind==='agent_instructions'&&input.path==='AGENTS.md')
       &&!(['@pack-inside','@pack-outside'].includes(input.packId)&&input.targetKind==='pack_manifest'&&input.path==='okf-pack.yaml'))throw new Error('RESERVED_INITIALIZATION_TARGET');
     if(!input.path.endsWith('.md')&&input.targetKind!=='pack_manifest')throw new Error('KNOWLEDGE_PATH_REQUIRED');
-    const document=parseOkfDocument({packId:input.packId,relPath:input.path,source:input.content});
+    const document=proposedDocument(input);
     input={...input,appliesTo:[...new Set([...input.appliesTo,...document.console.appliesTo])]};
-    if((input.targetKind??'knowledge')==='knowledge'&&(!document.frontmatter.x_vane||document.console.layer!=='L2'||document.console.conflicted))throw new Error('NEW_KNOWLEDGE_REQUIRES_X_VANE_L2');
     const root=this.pack(input.projectId,input.packId).directory,rootIdentity=knowledgeDirectoryIdentity(root),target=knowledgeFileSnapshot(root,input.path);
     if(input.expectedTargetDigest&&input.expectedTargetDigest!==target.digest)throw new Error('TARGET_CHANGED');
     const before=target.bytes===null?null:new TextDecoder('utf8',{fatal:true,ignoreBOM:true}).decode(target.bytes);
@@ -163,10 +174,11 @@ export class ProposalService {
   }
   async approve(id:string,approval:KnowledgeApproval):Promise<KnowledgeProposal> {
     let proposal=this.require(id);this.identity(proposal.taskId,proposal.projectId,approval.identity);
+    proposedDocument(proposal);
     if(!sameExecutionIdentity(proposal.identity,approval.identity)||proposal.artifactDigest!==approval.artifactDigest
       ||proposal.targetDigest!==approval.targetDigest)throw new Error('APPROVAL_MISMATCH');
     const intentId=`knowledge-write:${approval.approvalRequestId}`;let existing=this.writeIntent(intentId);
-    if(existing&&(existing.data.proposalId!==id||JSON.stringify(existing.data.approval)!==JSON.stringify(approval)))throw new Error('APPROVAL_ID_REUSED');
+    if(existing&&(existing.data.proposalId!==id||!sameKnowledgeApproval(existing.data.approval,approval)))throw new Error('APPROVAL_ID_REUSED');
     if(existing?.data.phase==='conflict'&&!existing.data.unresolved)throw new Error('RECOVERY_ABANDONED');
     if(existing?.data.phase==='effective')return this.effective(proposal);
     if(!existing&&proposal.status!=='proposed')throw new Error('PROPOSAL_BLOCKED');
@@ -176,8 +188,9 @@ export class ProposalService {
     try {
       existing=this.writeIntent(intentId);proposal=this.require(id);
       this.identity(proposal.taskId,proposal.projectId,approval.identity);
+      proposedDocument(proposal);
       if(this.pack(proposal.projectId,proposal.packId).directory!==root)throw new Error('TARGET_REMOUNTED');
-      if(existing&&(existing.data.proposalId!==id||JSON.stringify(existing.data.approval)!==JSON.stringify(approval)))throw new Error('APPROVAL_ID_REUSED');
+      if(existing&&(existing.data.proposalId!==id||!sameKnowledgeApproval(existing.data.approval,approval)))throw new Error('APPROVAL_ID_REUSED');
       if(existing?.data.phase==='conflict'&&!existing.data.unresolved)throw new Error('RECOVERY_ABANDONED');
       if(existing?.data.phase==='effective')return this.effective(proposal);
       if(!existing&&proposal.status!=='proposed')throw new Error('PROPOSAL_BLOCKED');

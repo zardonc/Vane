@@ -46,10 +46,10 @@ export class CodexAppServerDriver extends ManagedDriver {
       const onMessage = (message: WireMessage) => {
         if (current?.active && !current.nativeId) { early.push(message); return; }
         if ('id' in message) {
-          const params = object(message.params);
           const command = message.method === 'item/commandExecution/requestApproval';
           const file = message.method === 'item/fileChange/requestApproval';
           if (!command && !file) { void rpc.transport.send({ id: message.id, error: { code: -32601, message: 'Unsupported server request' } }).catch(() => {}); return; }
+          const params = object(message.params);
           let response = approvals.get(message.id);
           if (!response) {
             const turn = current;

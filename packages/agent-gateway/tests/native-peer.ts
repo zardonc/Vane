@@ -38,6 +38,7 @@ const finish = (text = 'Hello') => {
 createInterface({ input: process.stdin }).on('line', (line) => {
   const message = JSON.parse(line);
   const { id, method, params } = message;
+  if (id === 'future-request' && message.error?.code === -32601) return finish();
   if (!method && id === 'permission-1') {
     const allowed = protocol === 'codex' ? message.result?.decision === 'accept' : message.result?.outcome?.optionId === 'allow-once';
     return finish(allowed ? 'Approved' : 'Denied');
@@ -65,6 +66,12 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   if (method === 'turn/start') {
     if (mode === 'early') { finish(); return reply(id, { turn: { id: 'native-turn-1', status: 'completed' } }); }
     reply(id, { turn: { id: 'native-turn-1', status: 'inProgress' } });
+    if (mode === 'malformed-approval') return send({id: 'bad-approval', method: 'item/commandExecution/requestApproval'});
+    if (mode.startsWith('future-request-')) {
+      const value = mode.slice('future-request-'.length);
+      return send({id: 'future-request', method: 'future/ping',
+        ...(value === 'missing' ? {} : {params: value === 'null' ? null : value === 'array' ? [] : 'opaque'})});
+    }
     if(mode==='capture-context')return finish(params.input[0].text);
     if(mode.startsWith('mcp-propose-'))return void proposeOverMcp(params.input[0].text).then(()=>finish('Proposal submitted with scoped MCP')).catch(()=>finish('MCP unavailable'));
     if (mode === 'disconnect' || mode === 'orphan') return process.exit(1);

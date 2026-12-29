@@ -12,6 +12,29 @@ const drivers: [string, () => AgentDriver][] = [
   ['ACP', () => new AcpDriver(command('acp'))],
 ];
 
+test.each(['missing', 'null', 'array', 'scalar'])('Codex ignores unknown requests with %s params before decoding them', async shape => {
+  const driver = new CodexAppServerDriver(command('codex', `future-request-${shape}`));
+  const session = await driver.startSession(options);
+  try {
+    const turn = await driver.startTurn(session, {identity, prompt: 'Continue after a future request'});
+    const events = [];
+    for await (const event of turn.events) events.push(event);
+    expect(events).toContainEqual(expect.objectContaining({type: 'text_delta', text: 'Hello'}));
+    expect(events).toContainEqual(expect.objectContaining({type: 'turn_completed', status: 'completed'}));
+    expect(events.some(event => event.type === 'turn_completed' && event.reason === 'invalid_provider_event')).toBe(false);
+  } finally { await driver.closeSession(session); }
+});
+
+test('Codex still rejects malformed parameters for a supported approval request', async () => {
+  const driver = new CodexAppServerDriver(command('codex', 'malformed-approval'));
+  const session = await driver.startSession(options);
+  try {
+    const turn = await driver.startTurn(session, {identity, prompt: 'Reject malformed approval'}), events = [];
+    for await (const event of turn.events) events.push(event);
+    expect(events).toContainEqual(expect.objectContaining({type: 'turn_completed', status: 'failed', reason: 'invalid_provider_event'}));
+  } finally { await driver.closeSession(session); }
+});
+
 test.each(['codex', 'acp'])('%s selects HTTP MCP only with advertised support and otherwise uses the thin bridge', async protocol => {
   for (const mode of ['mcp-http', 'mcp-stdio']) {
     const settings = { ...command(protocol, mode), vaneMcp: { url: 'http://127.0.0.1:1420/mcp', bridge: { command: process.execPath, args: [] } } };
