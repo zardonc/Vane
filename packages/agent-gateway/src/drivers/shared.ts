@@ -8,7 +8,8 @@ export function object(value: unknown): Record<string, unknown> {
 }
 export interface VaneMcpOptions {
   readonly url: string;
-  readonly bridge: { readonly command: string; readonly args?: readonly string[] };
+  readonly bearerTokenEnvironment?:string;
+  readonly bridge: { readonly command: string; readonly args?: readonly string[];readonly env?:Readonly<Record<string,string>> };
 }
 export function freeze<T>(value: T): T {
   if (value && typeof value === 'object') { Object.values(value).forEach(freeze); Object.freeze(value); }

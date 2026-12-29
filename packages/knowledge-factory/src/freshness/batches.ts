@@ -27,6 +27,7 @@ export interface WriteBatchResult {
   readonly evidenceDirectory?: string;
 }
 export interface WriteBatchPort {
+  readonly hasPendingWrite: (packId:string,path:string,physicalPath?:string) => boolean;
   readonly beginWriteBatch: (scope: { readonly packId: string; readonly paths: readonly string[] }) => WriteBatch;
   readonly commitWriteBatch: (batch: WriteBatch, documents: readonly WriteBatchDocument[]) => WriteBatchResult;
   readonly abortWriteBatch: (batch: WriteBatch) => WriteBatchResult;
@@ -61,6 +62,7 @@ export function writeBatchApi(db: Database.Database, cacheDirectory: string, wri
     return freezeValue(result);
   };
   return {
+    hasPendingWrite:(packId,path,physicalPath)=>!!db.prepare('SELECT 1 FROM preserved.write_scopes WHERE (pack_id=? AND rel_path=?) OR path_key=?').get(packId,path,physicalPath??''),
     beginWriteBatch: (scope: { readonly packId: string; readonly paths: readonly string[] }): WriteBatch => {
       const port = requireWriter();
       if (!scope.packId || !scope.paths.length) throw new Error('Write batch needs explicit nonempty pack/path scope');

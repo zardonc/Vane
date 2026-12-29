@@ -1,4 +1,5 @@
 export const PACKAGE_NAME = '@vane/knowledge-factory' as const;
+export * from './freshness/atomic-file.js';
 export * from './discovery/index.js';
 export * from './okf/index.js';
 export { resolveOkfReference, type OkfReference } from './okf/paths.js';

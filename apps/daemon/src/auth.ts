@@ -10,6 +10,7 @@ export class Credentials {
   readonly management = newToken();
   private readonly sessions = new Map<string, SessionScope>();
   issue(scope: SessionScope): string { const token = newToken(); this.sessions.set(token, Object.freeze({ ...scope })); return token; }
+  update(token:string,scope:SessionScope):void {if(!this.sessions.has(token))throw new Error('UNAUTHORIZED');this.sessions.set(token,Object.freeze({...scope}));}
   authenticate(token: string): Principal {
     const a = Buffer.from(token), b = Buffer.from(this.management);
     if (a.length === b.length && timingSafeEqual(a, b)) return { kind: 'management' };

@@ -21,6 +21,7 @@ import { searchKnowledge, tokenize, KNOWLEDGE_TOKENIZER_VERSION, type SearchBudg
 /** Complete authoritative snapshot; a read failure must throw, never return invented data. */
 export interface KnowledgeSourcePort {
   readonly read: () => readonly OkfDocumentInput[];
+  readonly close?: () => void;
   /** All on-disk source/project roots; caches are rejected inside them, including symlink aliases. */
   readonly roots?: readonly string[];
 }
@@ -144,9 +145,13 @@ export function openKnowledgeIndex(options: {
   const roots = [...options.sources.roots ?? [], ...options.anchorSources?.roots ?? [], ...options.writer?.roots ?? [], ...options.projectFacts?.roots ?? []];
   assertExternalCache(options.cacheDirectory, roots);
   assertExternalCache(join(options.cacheDirectory, 'knowledge-index.db'), roots);
-  const inputs = prepareSnapshot(options.sources.read());
-  mkdirSync(options.cacheDirectory, { recursive: true });
-  const db = new Database(join(options.cacheDirectory, 'knowledge-index.db'));
+  let inputs: ReturnType<typeof prepareSnapshot>;
+  let db: Database.Database;
+  try {
+    inputs = prepareSnapshot(options.sources.read());
+    mkdirSync(options.cacheDirectory, { recursive: true });
+    db = new Database(join(options.cacheDirectory, 'knowledge-index.db'));
+  } catch (error) { options.sources.close?.(); throw error; }
   try {
     initializeSchema(db);
     const preservedDirectory = attachPreservedState(db, options.cacheDirectory, roots);
@@ -200,7 +205,7 @@ export function openKnowledgeIndex(options: {
         return searchKnowledge(db, query, budget, true);
       },
       lookup_facts: (query?: string, budget?: FactLookupBudget) => lookupFacts(db, options.projectFacts, query, budget),
-      close: () => { db.close(); },
+      close: () => { try { db.close(); } finally { options.sources.close?.(); } },
     });
-  } catch (error) { db.close(); throw error; }
+  } catch (error) { db.close(); options.sources.close?.(); throw error; }
 }

@@ -10,6 +10,7 @@ export interface KnowledgeContext {
 }
 export type KnowledgeDependency =
   | { readonly kind: 'source'; readonly packId: string; readonly path: string; readonly sha256: string }
+  | { readonly kind: 'source_snapshot'; readonly sha256:string }
   | { readonly kind: 'environment'; readonly name: string; readonly sha256: string };
 export interface KnowledgeContentConfirmation {
   readonly approvalRef: string;
@@ -33,9 +34,11 @@ export interface KnowledgeMountConfirmation {
 /** Caller-owned approved evidence, outside the disposable index. No approval writes are exposed. */
 export interface KnowledgeEvidencePort {
   readonly context: KnowledgeContext;
-  readonly read: () => { readonly contents: readonly KnowledgeContentConfirmation[]; readonly mounts?: readonly KnowledgeMountConfirmation[] };
+  readonly read: () => { readonly contents: readonly KnowledgeContentConfirmation[]; readonly mounts?: readonly KnowledgeMountConfirmation[];
+    readonly updating?: readonly (readonly [string,string])[] };
   /** Current safe SHA-256 digest, never an environment value or secret. */
   readonly environment?: (name: string) => string | null;
+  readonly sourceSnapshot?: () => string | null;
 }
 export interface ContentEvidence {
   readonly state: Exclude<FreshnessState, 'updating'>;
@@ -89,12 +92,13 @@ export function contentEvidence(options: {
         options.sourceHashes.set(key, source === null ? null : createHash('sha256').update(source, 'utf8').digest('hex'));
       }
       actual = options.sourceHashes.get(key)!;
-    } else if (dependency.kind === 'environment' && typeof dependency.name === 'string' && dependency.name) actual = port.environment?.(dependency.name) ?? null;
+    } else if(dependency.kind==='source_snapshot')actual=port.sourceSnapshot?.()??null;
+    else if (dependency.kind === 'environment' && typeof dependency.name === 'string' && dependency.name) actual = port.environment?.(dependency.name) ?? null;
     else { unknown = true; notices.push('Unknown declared dependency'); continue; }
     if (actual === null || !isEvidenceHash(actual)) { unknown = true; notices.push('Declared dependency is missing or unknown'); }
     else if (actual.toLowerCase() !== dependency.sha256.toLowerCase()) { changed = true; notices.push('Declared dependency changed'); }
   }
-  if (options.pitfall && (!baseline.dependencies.some(value => value?.kind === 'source')
+  if (options.pitfall && (!baseline.dependencies.some(value => value?.kind === 'source'||value?.kind==='source_snapshot')
     || !baseline.dependencies.some(value => value?.kind === 'environment'))) {
     unknown = true; notices.push('Pitfall requires applicable source and environment evidence');
   }

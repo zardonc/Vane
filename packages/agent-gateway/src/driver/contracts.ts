@@ -30,6 +30,7 @@ export interface SessionRequest {
 export interface PermissionRequest {
   readonly requestId: string;
   readonly description: string;
+  readonly kind?: 'question' | 'command' | 'file_change' | 'unknown';
 }
 export type PermissionDecision = 'allow' | 'deny';
 
@@ -58,6 +59,7 @@ export type AgentEventPayload =
   | { readonly type: 'usage'; readonly lifetime?: TokenUsage; readonly lastCall?: TokenUsage; readonly cache?: CacheMetrics; readonly currentContextTokens?: number; /** Legacy reliable occupancy field, never cumulative usage. */ readonly contextTokens?: number; readonly contextWindowTokens?: number }
   | { readonly type: 'provider_compaction'; readonly reason: 'compaction' | 'truncation' }
   | { readonly type: 'write_receipt'; readonly operationId: string; readonly path: string }
+  | { readonly type: 'command_completed'; readonly commandId:string; readonly command:string; readonly cwd:string; readonly exitCode:number|null; readonly output:string }
   | { readonly type: 'disconnected'; readonly writeReceipt: 'lost' | 'none'; readonly retrySafe: false }
   | { readonly type: 'turn_completed'; readonly status: 'completed' | 'interrupted' | 'failed'; readonly reason?: string };
 

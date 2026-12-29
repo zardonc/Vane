@@ -47,6 +47,7 @@ export interface RunRecord {
   readonly id: string;
   readonly taskId: string;
   readonly runnerId: string;
+  readonly driverType?: RunnerConfig['driverType'];
   readonly identity: ExecutionIdentity;
   readonly status: RunStatus;
   readonly holdsSlot: boolean;

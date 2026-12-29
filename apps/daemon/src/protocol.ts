@@ -1,10 +1,14 @@
 /** Browser-safe daemon wire types. This module has no runtime imports. */
 import type { KnowledgeSearchHit, ProjectFactHit } from '@vane/knowledge-factory';
+import type { ManagedTask, TaskAction } from '@vane/orchestrator';
+export type { KnowledgeProposal } from '@vane/orchestrator';
+export type { ExecutionIdentity } from '@vane/agent-gateway';
+export type TaskView=ManagedTask & {readonly primaryAction:TaskAction|null;readonly occupancy?:{readonly executionSlot:boolean;readonly service:string;readonly sessionId:string|null}};
 
 export interface PreviewEntry {
   readonly id:string;readonly tier:1|2;readonly kind:'knowledge'|'fact';readonly selected:boolean;
   readonly reasons:readonly string[];readonly bytes:number;readonly tokens:null;readonly content:string;
-  readonly key?:readonly [string,string];readonly level?:'declared';
+  readonly key?:readonly [string,string];readonly level?:'declared'|'observed'|'verified';
   readonly anchors?:KnowledgeSearchHit['freshness']['anchors'];readonly layer?:string;
 }
 export interface ContextPreview {
@@ -16,5 +20,5 @@ export interface ContextPreview {
   readonly facts:readonly ProjectFactHit[];
   readonly visibility:{readonly driverInput:'unknown';readonly providerInput:'unknown';readonly cacheInputTokens:null;readonly cacheReadTokens:null;readonly prefixControlled:false};
   readonly warnings:readonly string[];
-  readonly runEvidenceContract:{readonly source:'L0 runs';readonly required:readonly string[];readonly executionGrading:'pending R06'};
+  readonly runEvidenceContract:{readonly source:'L0 runs';readonly required:readonly string[];readonly executionGrading:'declared_observed_verified'};
 }

@@ -1,6 +1,7 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {KnowledgeDiff} from './knowledge-diff.js';
 import { DockviewReact, DockviewDefaultTab, type IDockviewPanelHeaderProps, type DockviewReadyEvent } from 'dockview-react';
-import type { ContextPreview, KnowledgeHit, MountPreview, Project, WorkbenchClient } from './client.js';
+import type { ContextPreview, KnowledgeHit, MountPreview, Project, WorkbenchClient, TaskView, KnowledgeProposal } from './client.js';
 import 'dockview-react/dist/styles/dockview.css';
 import './workbench.css';
 
@@ -12,6 +13,20 @@ interface State {
 const WorkbenchState = createContext<State | null>(null);
 function useWorkbench() { const state = useContext(WorkbenchState); if (!state) throw new Error('Workbench context missing'); return state; }
 function Panel({ children }: {children: ReactNode}) { return <div className="vane-panel">{children}</div>; }
+function useProjectResource<T>(path:string|undefined){
+  const {client,selected,projects,report}=useWorkbench(),projectId=selected?.id;
+  const scope=useRef({projectId,path,projects,generation:0});
+  if(scope.current.projectId!==projectId||scope.current.path!==path||scope.current.projects!==projects)scope.current={projectId,path,projects,generation:scope.current.generation+1};
+  const generation=scope.current.generation;
+  const [result,setResult]=useState<{generation:number;value:T}>();
+  const load=useCallback(async()=>{
+    if(!path)return;
+    const value=await client.request<T>(path);
+    if(scope.current.generation===generation)setResult({generation,value});
+  },[client,path,generation]);
+  useEffect(()=>{void load().catch(report);},[load,report]);
+  return {value:result?.generation===generation?result.value:undefined,load};
+}
 function ProjectsPanel() {
   const {client,projects,selected,select,reload,report} = useWorkbench();
   const [cwd,setCwd] = useState(''), [pack,setPack] = useState('');
@@ -29,6 +44,92 @@ function PreflightPanel() {
     <details open><summary>Read-only project inspection</summary><pre>{card?JSON.stringify(card,null,2):'Reading project…'}</pre></details>
     {doctor?<details open><summary>Doctor</summary><pre>{JSON.stringify(doctor,null,2)}</pre></details>:null}</>:<p>Open a project to inspect its environment.</p>}</Panel>;
 }
+function TaskControls(){
+  const {client,selected,projects,report}=useWorkbench();
+  const {value:taskList,load}=useProjectResource<readonly TaskView[]>('/api/tasks');
+  const tasks=(taskList??[]).filter(task=>task.projectId===selected?.id);
+  const [runners,setRunners]=useState<readonly {id:string;name:string}[]>([]);
+  const [runnerId,setRunnerId]=useState(''),[goal,setGoal]=useState(''),[acceptance,setAcceptance]=useState(''),[reason,setReason]=useState('');
+  const [batch,setBatch]=useState(false),[review,setReview]=useState(false),[librarian,setLibrarian]=useState(false),[recordRejection,setRecordRejection]=useState(false);
+  useEffect(()=>{let active=true;
+    void client.request<{id:string;name:string}[]>('/api/runners').then(list=>{if(active){setRunners(list);setRunnerId(current=>current||list[0]?.id||'');}}).catch(report);
+    return()=>{active=false;};},[client,selected,projects,report]);
+  const act=(task:TaskView,action:string,body:unknown={})=>{void client.request(`/api/tasks/${task.id}/${action}`,body).then(load).catch(report);};
+  return <details open><summary>Tasks & handoff</summary><form onSubmit={event=>{event.preventDefault();if(selected)void client.request('/api/tasks',{
+    projectId:selected.id,runnerId,goal,acceptance:acceptance.split('\n').filter(Boolean),dispatch:true,dispatchMode:batch?'batch':'single',
+    kind:librarian?'kb_maintenance':'general',completionPolicy:review?'human_review':'automatic'}).then(load).catch(report);}}>
+    <label>Dispatch goal<input required value={goal} onChange={event=>setGoal(event.target.value)}/></label>
+    <label>Acceptance conditions<textarea value={acceptance} onChange={event=>setAcceptance(event.target.value)}/></label>
+    <label>Runner<select value={runnerId} onChange={event=>setRunnerId(event.target.value)}>{runners.map(runner=><option key={runner.id} value={runner.id}>{runner.name}</option>)}</select></label>
+    {!runners.length?<button type="button" onClick={()=>{void client.request('/api/runners',{id:crypto.randomUUID(),name:'Replay',driverType:'replay',contextPolicy:{contextWindowTokens:8192}})
+      .then(()=>client.request<{id:string;name:string}[]>('/api/runners')).then(list=>{setRunners(list);setRunnerId(list[0]?.id??'');}).catch(report);}}>Add Replay runner</button>:null}
+    <label><input type="checkbox" checked={batch} onChange={event=>setBatch(event.target.checked)}/>Five-second cancelable batch</label>
+    <label><input type="checkbox" checked={review} onChange={event=>setReview(event.target.checked)}/>Require human review</label>
+    <label><input type="checkbox" checked={librarian} onChange={event=>setLibrarian(event.target.checked)}/>Fresh Librarian session for a starter-card proposal</label>
+    <button disabled={!selected||!runnerId}>Create read-only task</button></form>
+    <label>New constraints or reason to continue<textarea value={reason} onChange={event=>setReason(event.target.value)}/></label>
+    <label><input type="checkbox" checked={recordRejection} onChange={event=>setRecordRejection(event.target.checked)}/>Record a requested change as an L1 note</label>
+    <ul>{tasks.map(task=><li key={task.id}><strong>{task.goal}</strong><span> · {task.state} · {task.primaryAction??'No pending action'}</span>
+      <small>{task.turns}/{task.quotas.turns} turns · {task.resource.status} · {task.pauseReason} · stop: {task.stopStatus??'not requested'} · service: {task.occupancy?.service??'unknown'}<br/>
+        Same failed basis: {task.repeatMetrics?.sameBasisRepeats??0} · Necessary rechecks: {task.repeatMetrics?.necessaryRechecks??0}</small>
+      {task.primaryAction==='pending_dispatch'?<button onClick={()=>act(task,'stop')}>Cancel dispatch</button>:null}
+      {task.primaryAction==='resend'?<button onClick={()=>act(task,'dispatch')}>Resend confirmed unsent task</button>:null}
+      {task.state==='queued'&&!task.dispatch&&task.resource.status==='idle'?<button onClick={()=>act(task,'dispatch')}>Dispatch revised task</button>:null}
+      {task.primaryAction==='waiting_human'?<><p>{task.waitingHuman?.description}</p><button onClick={()=>act(task,'answer',{identity:task.dispatch!.identity,requestId:task.waitingHuman!.requestId,decision:'allow'})}>Allow requested action</button>
+        <button onClick={()=>act(task,'answer',{identity:task.dispatch!.identity,requestId:task.waitingHuman!.requestId,decision:'deny'})}>Deny requested action</button></>:null}
+      {(task.primaryAction==='in_review'||task.primaryAction==='paused')?<button disabled={!reason.trim()||task.resource.status!=='idle'||!task.dispatch||task.turns>=task.quotas.turns||task.elapsedMs>=task.quotas.wallClockMs} onClick={()=>act(task,'continue',{identity:task.dispatch!.identity,reason})}>Continue with constraints</button>:null}
+      {task.primaryAction==='in_review'?<><button disabled={!reason.trim()} onClick={()=>act(task,'review',{identity:task.dispatch!.identity,decision:'accept',note:reason})}>Accept reviewed task</button>
+        <button disabled={!reason.trim()} onClick={()=>act(task,'review',{identity:task.dispatch!.identity,decision:'revise',note:reason,recordObservation:recordRejection})}>Request changes</button></>:null}
+      {task.dispatch&&task.resource.status==='idle'&&!['done','canceled'].includes(task.state)&&task.primaryAction!=='recovery'?<button disabled={!reason.trim()} onClick={()=>act(task,'budget',{
+        identity:task.dispatch!.identity,reason,turns:task.quotas.turns+1,wallClockMs:task.quotas.wallClockMs+60000,automaticContinuations:task.quotas.automaticContinuations+1})}>Grant one more round & minute</button>:null}
+      {task.primaryAction==='recovery'||task.resource.status==='unknown'?<button onClick={()=>act(task,'reconcile',{identity:task.dispatch!.identity})}>Reconcile execution resources</button>:null}
+      {task.dispatch&&task.resource.status==='idle'&&task.primaryAction!=='recovery'&&task.state!=='canceled'?<button disabled={!goal.trim()||!runnerId} onClick={()=>act(task,'revise',{
+        identity:task.dispatch!.identity,goal,acceptance:acceptance.split('\n').filter(Boolean),runnerId})}>Revise requirements / switch runner</button>:null}
+      {task.resource.status==='active'?<button onClick={()=>act(task,'stop',{identity:task.dispatch!.identity})}>Request stop</button>:null}
+      <div className="vane-handoff"><details><summary>Substrate evidence & verification levels</summary><pre>{JSON.stringify(task.handoff.verified,null,2)}</pre></details>
+        <details><summary>Unverified Agent claims</summary><pre>{task.handoff.claims.join('\n')}</pre></details>
+        <details><summary>Unresolved issues & new constraints</summary><pre>{task.handoff.unresolved.join('\n')}</pre></details></div></li>)}</ul></details>;
+}
+function InitializationControls({reload}:{reload:()=>Promise<void>}){
+  const {client,selected,projects,report}=useWorkbench();const [tasks,setTasks]=useState<readonly TaskView[]>([]),[taskId,setTaskId]=useState('');
+  const [pack,setPack]=useState(false),[starter,setStarter]=useState(false),[instructions,setInstructions]=useState(false),[location,setLocation]=useState('pack_outside');
+  const [packId,setPackId]=useState('project'),[text,setText]=useState('');
+  useEffect(()=>{setTaskId('');setPack(false);setStarter(false);setInstructions(false);},[selected?.id]);
+  useEffect(()=>{let active=true;void client.request<TaskView[]>('/api/tasks').then(list=>{if(active)setTasks(list.filter(task=>task.projectId===selected?.id&&task.dispatch&&task.resource.status==='idle'));}).catch(report);return()=>{active=false;};},[client,selected,projects,report]);
+  const task=tasks.find(task=>task.id===taskId);
+  return <details><summary>Manual initialization (all options start off)</summary><form onSubmit={event=>{event.preventDefault();if(!selected||!task?.dispatch)return;
+    void(async()=>{for(const action of [...(pack?[location]:[]),...(starter?['fast_card']:[]),...(instructions?['instructions']:[])])await client.request(`/api/projects/${selected.id}/initialization`,{
+      action,taskId,identity:task.dispatch!.identity,packId,...(action==='instructions'?{instructions:text}:{})});await reload();})().catch(report);}}>
+    <label>Evidence Run<select required value={taskId} onChange={event=>setTaskId(event.target.value)}><option value="">Choose completed Run</option>{tasks.map(task=><option key={task.id} value={task.id}>{task.goal}</option>)}</select></label>
+    <label><input type="checkbox" checked={pack} onChange={event=>setPack(event.target.checked)}/>Knowledge pack initialization</label>
+    <label>Pack location<select value={location} onChange={event=>setLocation(event.target.value)}><option value="pack_outside">Managed directory outside the repository</option><option value="pack_inside">Selected project directory</option></select></label>
+    <label><input type="checkbox" checked={starter} onChange={event=>setStarter(event.target.checked)}/>Starter-card proposal from a fresh Librarian Run</label>
+    <label>Mounted pack ID<input value={packId} onChange={event=>setPackId(event.target.value)}/></label>
+    <label><input type="checkbox" checked={instructions} onChange={event=>setInstructions(event.target.checked)}/>Non-destructive AGENTS.md managed block</label>
+    <label>Managed instructions<textarea value={text} onChange={event=>setText(event.target.value)}/></label>
+    <button disabled={!task||(!pack&&!starter&&!instructions)||(instructions&&!text.trim())}>Generate Diffs for review</button></form></details>;
+}
+function ProposalControls(){
+  const {client,selected,report}=useWorkbench();const [note,setNote]=useState('');
+  const {value:proposalList,load}=useProjectResource<readonly KnowledgeProposal[]>(selected?`/api/projects/${selected.id}/proposals`:undefined);
+  const proposals=proposalList??[];
+  const requests=useRef(new Map<string,string>());
+  const [conflicts,setConflicts]=useState<Record<string,{targetDigest:string;content:string|null}>>({});
+  const approve=(proposal:KnowledgeProposal)=>{const approvalRequestId=proposal.approvalRequestId??requests.current.get(proposal.id)??crypto.randomUUID();requests.current.set(proposal.id,approvalRequestId);
+    void client.request(`/api/proposals/${proposal.id}/approve`,{identity:proposal.identity,artifactDigest:proposal.artifactDigest,targetDigest:proposal.targetDigest,approvalRequestId}).then(load).catch(report);};
+  return <details open><summary>Knowledge proposals & Diff</summary><button disabled={!selected} onClick={()=>{void load().catch(report);}}>Refresh proposals</button>
+    <InitializationControls reload={load}/>
+    <label>Rejection note<textarea value={note} onChange={event=>setNote(event.target.value)}/></label>
+    {proposals.map(proposal=><article key={proposal.id}><strong>{proposal.packId}:{proposal.path}</strong><span> · {proposal.status}</span>
+      <small>Target: {proposal.targetDigest}<br/>Artifact: {proposal.artifactDigest}<br/>Scope: {proposal.appliesTo.join(', ')}</small>
+      <p>{proposal.evidence.join('\n')}</p><KnowledgeDiff before={proposal.diff.before} after={proposal.diff.after}/>
+      {proposal.status==='proposed'||proposal.status==='not_effective'||proposal.status==='writing'?<button onClick={()=>approve(proposal)}>{proposal.status==='proposed'?'Approve exact Diff':'Reconcile & rebuild index'}</button>:null}
+      {proposal.status==='proposed'?<button disabled={!note.trim()} onClick={()=>{void client.request(`/api/proposals/${proposal.id}/reject`,{identity:proposal.identity,note}).then(load).catch(report);}}>Reject to L1</button>:null}
+      {proposal.status==='conflict'?<><p>External changes are preserved. Review them before resolving recovery.</p><button onClick={()=>{void client.request<{targetDigest:string;content:string|null}>(`/api/proposals/${proposal.id}/conflict`)
+        .then(value=>setConflicts(current=>({...current,[proposal.id]:value}))).catch(report);}}>Review external edit</button>
+        {conflicts[proposal.id]?<><pre>{conflicts[proposal.id]!.content??'(deleted)'}</pre><button onClick={()=>{void client.request(`/api/proposals/${proposal.id}/preserve`,{identity:proposal.identity,targetDigest:conflicts[proposal.id]!.targetDigest}).then(load).catch(report);}}>Keep reviewed external edit</button></>:null}</>:null}
+      {proposal.status==='rejected'&&proposal.approvalRequestId?<button onClick={()=>{void client.request(`/api/proposals/${proposal.id}/rebase`,{identity:proposal.identity}).then(load).catch(report);}}>Create rebased Diff</button>:null}</article>)}</details>;
+}
 function KnowledgePanel() {
   const {client,selected,report} = useWorkbench();const [query,setQuery] = useState(''),[hits,setHits] = useState<readonly KnowledgeHit[]>([]);
   const [mounts,setMounts]=useState<readonly MountPreview[]>([]);
@@ -39,6 +140,7 @@ function KnowledgePanel() {
     <label>Search project knowledge<input value={query} onChange={e=>setQuery(e.target.value)} /></label><button disabled={!selected}>Search</button></form>
     <ul>{hits.map(hit=><li key={JSON.stringify(hit.document.key)}><strong>{hit.document.key.join(':')}</strong> <span>{hit.freshness.state}</span><p>{hit.document.body}</p>
       <small>{hit.exclusionReasons.length?`Excluded: ${hit.exclusionReasons.join(', ')}`:`Selected by ${hit.match} match`}</small></li>)}</ul>
+    <ProposalControls/>
     <details><summary>Shared pack snapshots</summary><p className="vane-muted">Review changes before confirming a shared pack. Changed L3 content stays excluded until confirmation.</p>
       {mounts.map(mount=><div key={mount.snapshot.packId}><strong>{mount.snapshot.packId}</strong><small>{mount.snapshot.sha256}</small>
         <pre>{JSON.stringify({added:mount.added,changed:mount.changed,removed:mount.removed,notices:mount.dependencyNotices},null,2)}</pre>
@@ -57,7 +159,7 @@ function ContextPanel() {
     {goal,query,pin:nextPin,mute:nextMute,tier1Bytes,tier2Bytes,constraints:constraints.split('\n').filter(Boolean),handoff:{verified,unresolved,next}})
     .then(value=>{if(current===generation.current)setPreview(value);}).catch(report);};
   const toggle=(list:readonly (readonly [string,string])[],key:readonly [string,string])=>list.some(item=>JSON.stringify(item)===JSON.stringify(key))?list.filter(item=>JSON.stringify(item)!==JSON.stringify(key)):[...list,key];
-  return <Panel><h2>Context Pill</h2><form onSubmit={e=>{e.preventDefault();load();}}><label>Task goal<input value={goal} onChange={e=>setGoal(e.target.value)}/></label>
+  return <Panel><h2>Context Pill</h2><TaskControls/><form onSubmit={e=>{e.preventDefault();load();}}><label>Task goal<input value={goal} onChange={e=>setGoal(e.target.value)}/></label>
     <label>Module / knowledge query<input value={query} onChange={e=>setQuery(e.target.value)}/></label>
     <details><summary>Budgets, constraints & handoff</summary>
       <label>Tier 1 byte budget<input type="number" min={256} max={131072} value={tier1Bytes} onChange={e=>setTier1Bytes(e.target.valueAsNumber)}/></label>

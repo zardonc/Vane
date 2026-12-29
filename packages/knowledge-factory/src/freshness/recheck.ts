@@ -16,6 +16,7 @@ export function captureRecheck(db: Database.Database, inputs: readonly (OkfDocum
   const approved = evidence ? freezeValue(structuredClone(evidence.read())) : undefined;
   const context = evidence ? freezeValue({ ...evidence.context }) : undefined;
   const sourceValues = new Map<string, string | null>(), environmentValues = new Map<string, string | null>();
+  let capturedSourceSnapshot:string|null|undefined;
   const key = (packId: string, path: string) => JSON.stringify([packId, path]);
   const readSource = (packId: string, path: string) => {
     const identity = key(packId, path);
@@ -24,6 +25,7 @@ export function captureRecheck(db: Database.Database, inputs: readonly (OkfDocum
   const dependencies = (values: readonly KnowledgeDependency[] | undefined) => {
     if (!Array.isArray(values)) return;
     for (const value of values) {
+      if(value?.kind==='source_snapshot'&&capturedSourceSnapshot===undefined)capturedSourceSnapshot=evidence?.sourceSnapshot?.()??null;
       if (value?.kind === 'source' && typeof value.packId === 'string' && typeof value.path === 'string') readSource(value.packId, value.path);
       if (value?.kind === 'environment' && typeof value.name === 'string' && !environmentValues.has(value.name)) {
         environmentValues.set(value.name, evidence?.environment?.(value.name) ?? null);
@@ -51,7 +53,7 @@ export function captureRecheck(db: Database.Database, inputs: readonly (OkfDocum
       if (!sourceValues.has(identity)) throw new Error('Uncaptured source evidence');
       return sourceValues.get(identity)!;
     } } } : {}),
-    ...(evidence ? { evidence: { context: context!, read: () => approved!, environment: (name: string) => environmentValues.get(name) ?? null } } : {}),
+    ...(evidence ? { evidence: { context: context!, read: () => approved!, environment: (name: string) => environmentValues.get(name) ?? null,sourceSnapshot:()=>capturedSourceSnapshot??null } } : {}),
     ...(facts ? { facts: { ...facts, read: () => declarationFiles! } } : {}),
   };
 }

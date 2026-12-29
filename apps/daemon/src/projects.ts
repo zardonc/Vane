@@ -1,11 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { discoverProject, directoryAnchorSource, directoryKnowledgeSource, directoryProjectFacts, openKnowledgeIndex,
-  parseOkfDocument,type KnowledgeIndex, type KnowledgePackDirectory, type KnowledgeMountConfirmation, type KnowledgeContext } from '@vane/knowledge-factory';
-import type { RuntimeStore } from '@vane/orchestrator';
+import { discoverProject, directoryAnchorSource, directoryKnowledgeSource, directoryKnowledgeWriter, directoryProjectFacts, openKnowledgeIndex,
+  parseOkfDocument,type KnowledgeIndex, type KnowledgePackDirectory, type KnowledgeMountConfirmation, type KnowledgeContext,
+  type KnowledgeContentConfirmation, type KnowledgeDependency } from '@vane/knowledge-factory';
+import type { RuntimeStore,KnowledgeProposal } from '@vane/orchestrator';
 import { writePrivate } from './private-files.js';
 import {readBaseline,UNVERSIONED_SOURCE} from './baseline.js';
+import {sourceSnapshot} from './execution-evidence.js';
 
 export interface ProjectPack extends KnowledgePackDirectory {
   readonly anchorDirectory?:string|undefined;readonly sourceBinding?:'project'|'shared'|undefined;
@@ -48,6 +50,43 @@ export class Projects {
     return { project, preflight };
   }
   require(id: string) { const project = this.store.getProject(id); if (!project) throw new Error('PROJECT_NOT_FOUND'); return project; }
+  writablePack(id:string,packId:string):ProjectPack {
+    if(packId==='@instructions'||packId==='@pack-inside')return {packId,directory:this.require(id).cwd,sourceBinding:'project'};
+    if(packId==='@pack-outside'){
+      this.require(id);const directory=join(this.dataDir,'managed-knowledge',id);mkdirSync(directory,{recursive:true,mode:0o700});
+      if(lstatSync(directory).isSymbolicLink())throw new Error('PACK_NOT_WRITABLE');return {packId,directory:realpathSync(directory),sourceBinding:'project'};
+    }
+    this.require(id);const pack=this.mounts.find(mount=>mount.projectId===id)?.packs.find(pack=>pack.packId===packId);
+    if(!pack || pack.sourceBinding==='shared')throw new Error('PACK_NOT_WRITABLE');
+    const stat=lstatSync(pack.directory);if(!stat.isDirectory()||stat.isSymbolicLink())throw new Error('PACK_NOT_WRITABLE');return pack;
+  }
+  hasPendingLegacyWrite(proposal:KnowledgeProposal):boolean {
+    if(!proposal.path.endsWith('.md'))return false;
+    const index=this.index(proposal.projectId);
+    const physicalPath=directoryKnowledgeWriter([{packId:proposal.packId,directory:proposal.root}]).pathKey(proposal.packId,proposal.path);
+    return index.hasPendingWrite(proposal.packId,proposal.path,physicalPath);
+  }
+  async indexInitialization(proposal:KnowledgeProposal):Promise<void> {
+    if(proposal.targetKind==='agent_instructions')return;
+    const project=this.require(proposal.projectId),packId=proposal.packId==='@pack-inside'?'local':'managed';
+    const packs=this.mounts.find(mount=>mount.projectId===project.id)?.packs??[];
+    await this.open(project.cwd,[...packs.filter(pack=>pack.packId!==packId),{packId,directory:proposal.root,sourceBinding:'project'}]);
+  }
+  approveKnowledge(projectId:string,taskId:string,packId:string,path:string,content:string,approvalRef:string,appliesTo:readonly string[]):void {
+    const cwd=this.require(projectId).cwd,context=this.context(projectId,cwd),document=parseOkfDocument({packId,relPath:path,source:content});
+    if(!document.key)throw new Error('KNOWLEDGE_CONCEPT_REQUIRED');
+    const source=directoryAnchorSource([{packId,directory:cwd}]);
+    const paths=[...new Set(document.console.anchors.map(anchor=>anchor.path))];
+    const dependencies:KnowledgeDependency[]=[{kind:'environment',name:'runtime',sha256:context.environmentDigest}];
+    for(const path of paths){const bytes=source.read(packId,path);if(bytes===null)throw new Error('KNOWLEDGE_DEPENDENCY_UNAVAILABLE');dependencies.push({kind:'source',packId,path,sha256:createHash('sha256').update(bytes).digest('hex')});}
+    const scopes=[...new Set([...document.console.appliesTo,...appliesTo])];
+    for(const scope of scopes){try{const bytes=source.read(packId,scope);if(bytes!==null&&!paths.includes(scope))dependencies.push({kind:'source',packId,path:scope,sha256:createHash('sha256').update(bytes).digest('hex')});}catch{/* Selectors are not necessarily literal filenames. */}}
+    if(scopes.length){let sha256='unknown';try{sha256=sourceSnapshot(cwd,['.git']).sha256;}catch{/* Unknown complete coverage remains labelled in the index. */}dependencies.push({kind:'source_snapshot',sha256});}
+    if(document.type?.toLowerCase()==='pitfall'&&(!document.console.appliesTo.length||!dependencies.some(dep=>dep.kind==='source'||dep.kind==='source_snapshot')))throw new Error('PITFALL_EVIDENCE_REQUIRED');
+    const confirmation:KnowledgeContentConfirmation={approvalRef,key:document.key,context,sha256:document.sha256,dependencies};
+    this.store.putAttentionItem({id:`knowledge-confirmation:${projectId}:${packId}:${document.conceptId}`,taskId,data:{kind:'knowledge_confirmation',projectId,confirmation}});
+    this.index(projectId).refresh();
+  }
   index(id: string, cwd?:string): KnowledgeIndex {
     const project = this.require(id), actual=realpathSync(cwd??project.cwd), context = this.context(id, actual), binding=JSON.stringify([id,actual]);
     const current = this.indices.get(binding); if (current && current.context === JSON.stringify(context)) return current.index;
@@ -75,6 +114,7 @@ export class Projects {
     return {workspaceId:id,sourceVersion,environmentDigest:createHash('sha256').update(JSON.stringify({node:process.versions.node,platform:process.platform,arch:process.arch})).digest('hex')};
   }
   private createIndex(id: string, cwd: string, packs: readonly ProjectPack[], context: KnowledgeContext) {
+    let currentSourceSnapshot:string|null|undefined;
     const source=directoryKnowledgeSource(packs),shared=new Set(packs.filter(pack=>pack.sourceBinding==='shared').map(pack=>pack.packId));
     return openKnowledgeIndex({cacheDirectory:this.cacheDirectory(JSON.stringify([id,cwd])),sources:{...source,read:()=>{
       const inputs=source.read();for(const input of inputs)if(shared.has(input.packId)){
@@ -82,7 +122,12 @@ export class Projects {
       }return inputs;
     }},
       anchorSources:directoryAnchorSource(packs.map(pack=>({packId:pack.packId,directory:pack.sourceBinding==='shared'?pack.anchorDirectory!:cwd}))),
-      projectFacts:directoryProjectFacts(id,cwd),evidence:{context,read:()=>({contents:[],mounts:this.confirmations.filter(record=>record.projectId===id).map(record=>record.confirmation)})}});
+      projectFacts:directoryProjectFacts(id,cwd),evidence:{context,environment:name=>name==='runtime'?context.environmentDigest:null,
+        sourceSnapshot:()=>{if(currentSourceSnapshot===undefined){try{currentSourceSnapshot=sourceSnapshot(cwd,['.git']).sha256;}catch{currentSourceSnapshot=null;}}return currentSourceSnapshot;},
+        read:()=>{currentSourceSnapshot=undefined;return {contents:this.store.listAttentionItems().filter(item=>item.data.kind==='knowledge_confirmation'&&item.data.projectId===id)
+          .map(item=>item.data.confirmation as unknown as KnowledgeContentConfirmation),mounts:this.confirmations.filter(record=>record.projectId===id).map(record=>record.confirmation),
+          updating:this.store.listAttentionItems().filter(item=>item.data.kind==='knowledge_write'&&item.data.unresolved===true)
+            .flatMap(item=>packs.filter(pack=>pack.directory===item.data.root).map(pack=>[pack.packId,String(item.data.path)] as const))};}}});
   }
   private cacheDirectory(id: string): string { return join(this.dataDir, 'cache', createHash('sha256').update(id).digest('hex')); }
 }

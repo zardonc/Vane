@@ -4,6 +4,12 @@ import { createInterface } from 'node:readline';
 
 /** The OS handle is held by the single native binary until explicit release/EOF. */
 export async function acquireDataDir(binary: string, path: string): Promise<{ release(): Promise<void>; onLost(listener: () => void): void }> {
+  return acquireNativeLock(binary,path,'data_dir');
+}
+export async function acquireTarget(binary:string,path:string) {
+  return acquireNativeLock(binary,path,'target');
+}
+async function acquireNativeLock(binary:string,path:string,kind:'data_dir'|'target'):Promise<{release():Promise<void>;onLost(listener:()=>void):void}> {
   const child = spawn(binary, ['lock'], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
   child.stdin.on('error', () => {});
   const operationId = randomUUID(), ownerIncarnation = randomUUID();
@@ -24,7 +30,7 @@ export async function acquireDataDir(binary: string, path: string): Promise<{ re
         } catch { clearTimeout(timer); reject(new Error('NATIVE_LOCK_PROTOCOL')); }
       });
       child.stdin.write(JSON.stringify({ type: 'acquire', operationId, ownerIncarnation, deadline: Date.now() + 3000,
-        kind: 'data_dir', path, mode: 'exclusive' }) + '\n');
+        kind, path, mode: 'exclusive' }) + '\n');
     });
   } catch (error) { child.stdin.end(); child.kill(); await completion; lines.close(); throw error; }
   return {

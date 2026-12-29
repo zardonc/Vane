@@ -1,4 +1,5 @@
 export type {ContextPreview} from '@vane/daemon/protocol';
+export type {TaskView,KnowledgeProposal,ExecutionIdentity} from '@vane/daemon/protocol';
 import {parseDaemonOrigin} from '@vane/daemon/origin';
 export interface Project { readonly id: string; readonly name: string; readonly cwd: string }
 export interface KnowledgeHit { readonly document: { readonly key: readonly [string,string]; readonly source: string; readonly body: string }; readonly match: string; readonly freshness: { readonly state: string }; readonly exclusionReasons: readonly string[] }

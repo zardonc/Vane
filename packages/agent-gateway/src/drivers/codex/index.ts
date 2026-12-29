@@ -29,7 +29,8 @@ export class CodexAppServerDriver extends ManagedDriver {
         const vane = this.options.vaneMcp;
         const capabilities = initialized.mcpCapabilities;
         mcpServers.vane = capabilities && typeof capabilities === 'object' && 'http' in capabilities && capabilities.http === true
-          ? { url: vane.url } : { command: vane.bridge.command, args: [...(vane.bridge.args ?? [])] };
+          ? { url: vane.url,...(vane.bearerTokenEnvironment?{bearer_token_env_var:vane.bearerTokenEnvironment}:{}) }
+          : { command: vane.bridge.command, args: [...(vane.bridge.args ?? [])],...(vane.bridge.env?{env:vane.bridge.env}:{}) };
       }
       const settings = { cwd: request.cwd, sandbox: this.options.sandbox ?? 'read-only', approvalPolicy: this.options.approvalPolicy ?? 'never',
         ...(this.options.model ? { model: this.options.model } : {}), ...(Object.keys(mcpServers).length ? { config: { mcp_servers: mcpServers } } : {}) };
@@ -58,7 +59,7 @@ export class CodexAppServerDriver extends ManagedDriver {
                 return { decision: 'decline' };
               }
               const allowAvailable = !Array.isArray(params.availableDecisions) || params.availableDecisions.includes('accept');
-              const decision = await turn.permission({ requestId: `permission-${++nextPermission}`, description: command ? 'Agent requests permission to execute a command.' : 'Agent requests permission to change files.' });
+              const decision = await turn.permission({ requestId: `permission-${++nextPermission}`,kind:command?'command':'file_change',description: command ? 'Agent requests permission to execute a command.' : 'Agent requests permission to change files.' });
               const allowed = decision === 'allow' && turn.active && current === turn && allowAvailable;
               if (!allowed) { turn.end('failed', 'permission_denied'); complete?.(); }
               return { decision: allowed ? 'accept' : 'decline' };
@@ -82,6 +83,14 @@ export class CodexAppServerDriver extends ManagedDriver {
           if (lifetime) { ledger.record(lifetime); current.emit({ type: 'usage', lifetime, ...(lastCall ? { lastCall } : {}), ...(contextWindowTokens !== undefined ? { contextWindowTokens } : {}) }); }
         }
         if (message.method === 'thread/compacted' || (message.method === 'item/completed' && object(params.item).type === 'contextCompaction')) current.emit({ type: 'provider_compaction', reason: 'compaction' });
+        if(message.method==='item/completed'&&object(params.item).type==='commandExecution'){
+          const item=object(params.item);
+          if(params.turnId!==current.nativeId||typeof item.id!=='string'||typeof item.command!=='string'||typeof item.cwd!=='string'
+            ||typeof item.aggregatedOutput!=='string'||!(item.exitCode===null||Number.isSafeInteger(item.exitCode))
+            ||item.command.length>16000||item.aggregatedOutput.length>64000||/password|secret|bearer|api[_-]?key|token\s*=/i.test(item.command)){
+            current.emit({type:'provider_audit',reason:'unknown_event',method:'command_observation_unusable'});
+          }else current.emit({type:'command_completed',commandId:item.id,command:item.command,cwd:item.cwd,exitCode:item.exitCode as number|null,output:item.aggregatedOutput});
+        }
         if (message.method === 'item/agentMessage/delta' && params.turnId === current.nativeId && typeof params.delta === 'string') current.emit({ type: 'text_delta', text: params.delta });
         if (message.method === 'turn/completed' && object(params.turn).id === current.nativeId) {
           const status = object(params.turn).status;

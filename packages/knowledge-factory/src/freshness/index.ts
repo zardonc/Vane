@@ -49,6 +49,8 @@ export function refreshFreshness(db: Database.Database, sources?: AnchorSourcePo
     ON s.pack_id=n.pack_id AND s.rel_path=n.rel_path`).all() as { id: number }[]).map(row => row.id));
   const contents = new Map<string, string | null>();
   const approved = evidence?.read();
+  const pendingKeys=new Set((approved?.updating??[]).map(([packId,path])=>identity(packId,path)));
+  for(const row of rows)if(pendingKeys.has(identity(row.pack_id,row.rel_path)))updating.add(row.id);
   const confirmations = approved?.contents ?? [];
   const confirmationsByKey = new Map<string, KnowledgeContentConfirmation[]>();
   for (const confirmation of confirmations) {

@@ -76,6 +76,7 @@ export class RuntimeStore {
     this.db.prepare('INSERT INTO tasks VALUES (?, ?, ?) ON CONFLICT(task_id) DO UPDATE SET project_id = excluded.project_id, data_json = excluded.data_json').run(task.id, task.projectId, JSON.stringify(task));
   }
   getTask(id: string): TaskBinding | undefined { return this.readJson<TaskBinding>('tasks', 'task_id', id); }
+  listTasks(): readonly TaskBinding[] { return this.listJson<TaskBinding>('tasks'); }
   addTaskEdge(taskId: string, dependsOn: string): void { this.db.prepare('INSERT OR IGNORE INTO task_edges VALUES (?, ?)').run(taskId, dependsOn); }
   listTaskEdges(): readonly { readonly taskId: string; readonly dependsOn: string }[] {
     return this.db.prepare('SELECT task_id AS taskId, depends_on AS dependsOn FROM task_edges ORDER BY task_id, depends_on').all() as { taskId: string; dependsOn: string }[];
@@ -83,7 +84,11 @@ export class RuntimeStore {
   putSchedule(record: SupportingRecord): void { this.putSupporting('schedules', 'schedule_id', record); }
   getSchedule(id: string): SupportingRecord | undefined { return this.readJson<SupportingRecord>('schedules', 'schedule_id', id); }
   putAttentionItem(record: SupportingRecord): void { this.putSupporting('attention_items', 'attention_id', record); }
+  putAttentionItems(records:readonly SupportingRecord[]):void {
+    this.db.transaction(()=>{for(const record of records)this.putSupporting('attention_items','attention_id',record);}).immediate();
+  }
   getAttentionItem(id: string): SupportingRecord | undefined { return this.readJson<SupportingRecord>('attention_items', 'attention_id', id); }
+  listAttentionItems(): readonly SupportingRecord[] { return this.listJson<SupportingRecord>('attention_items'); }
   private putSupporting(table: string, key: string, record: SupportingRecord): void {
     this.db.prepare(`INSERT INTO ${table} VALUES (?, ?, ?) ON CONFLICT(${key}) DO UPDATE SET task_id=excluded.task_id, data_json=excluded.data_json`)
       .run(record.id, record.taskId, JSON.stringify(record));

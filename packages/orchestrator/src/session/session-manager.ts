@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { sameExecutionIdentity as sameIdentity } from '@vane/agent-gateway';
 import type { AgentDriver, ExecutionIdentity, NormalizedAgentEvent, SessionHandle, SteerResult, TurnHandle, TurnRequest } from '@vane/agent-gateway';
-import type { RuntimeStore } from '../store/runtime-store.js';
+import type { RuntimeStore,TaskBinding } from '../store/runtime-store.js';
 import type { RunnerRegistry } from './runner-registry.js';
 import type { RotationReason, RunRecord, RunnerConfig, SessionRecord } from './types.js';
 import { contextExceeded, contextLimit, estimateTokens } from './context-guard.js';
@@ -13,9 +13,12 @@ export interface StartRunRequest extends Omit<TurnRequest, 'handoff'> {
   readonly handoffCard?: string;
   readonly completionStatus?: 'completed' | 'pending_review_changes';
   readonly resetSession?: boolean;
+  readonly deadlineAt?: number;
+  readonly canStart?: () => boolean;
 }
 export type StartRunResult =
   | { readonly status: 'existing'; readonly run: RunRecord }
+  | { readonly status: 'expired'; readonly run: RunRecord }
   | { readonly status: 'queued'; readonly run: RunRecord; readonly blockedReason: NonNullable<RunRecord['blockedReason']> }
   | { readonly status: 'started'; readonly run: RunRecord; readonly session: SessionRecord; readonly turn: TurnHandle };
 interface LiveSession { readonly driver: AgentDriver; handle: SessionHandle; turn?: TurnHandle; events?: AsyncGenerator<NormalizedAgentEvent> }
@@ -26,7 +29,7 @@ export class SessionManager {
   private readonly live = new Map<string, LiveSession>();
   private closed = false;
   constructor(private readonly store: RuntimeStore, private readonly registry: RunnerRegistry,
-    private readonly driverForRunner: (runner: RunnerConfig) => AgentDriver) {}
+    private readonly driverForRunner: (runner: RunnerConfig,task:TaskBinding) => AgentDriver) {}
 
   /** Call only after the former runtime owner has stopped. No live CLI restoration is inferred. */
   async recoverAfterRestart(): Promise<number> {
@@ -40,6 +43,21 @@ export class SessionManager {
     const live = run.sessionId ? this.live.get(run.sessionId) : undefined;
     if (!live?.turn || !['running', 'waiting_human'].includes(run.status)) throw new Error('turn_not_active');
     await live.driver.interruptTurn(live.turn, identity);
+  }
+  async reconcileRun(id:string,identity:ExecutionIdentity):Promise<boolean> {
+    const run=this.store.getRun(id);
+    if(!run||!sameIdentity(run.identity,identity))throw new Error('stale_identity');
+    const session=run.sessionId?this.store.getSession(run.sessionId):undefined;
+    if(run.driverType==='replay'&&(!session||!this.live.has(session.id))){
+      this.store.putRun({...run,status:['starting','running','waiting_human'].includes(run.status)?'interrupted':run.status,holdsSlot:false});
+      if(session&&['active','idle'].includes(session.status)){const now=new Date().toISOString();this.store.putSession({...session,status:'closed',updatedAt:now,closedAt:now});}
+      return true;
+    }
+    if(['starting','running','waiting_human'].includes(run.status))return false;
+    if(!session)return run.status==='queued';
+    if(this.live.has(session.id)){await this.retire(session,'closed');return true;}
+    // Replay owns no process. Lost native ownership is left for the platform gate.
+    return run.driverType==='replay';
   }
   async steerRun(id: string, identity: ExecutionIdentity, prompt: string): Promise<SteerResult> {
     const run = this.store.getRun(id);
@@ -61,8 +79,9 @@ export class SessionManager {
     const existing = this.store.getRun(request.identity.runId);
     if (existing && existing.status !== 'queued' && sameIdentity(existing.identity, request.identity)
       && existing.taskId === request.taskId && existing.runnerId === request.runnerId) return { status: 'existing', run: existing };
+    const configuredRunner=this.registry.get(request.runnerId);
     const reserved = this.store.reserveRun({ id: request.identity.runId, identity: { ...request.identity }, taskId: request.taskId,
-      runnerId: request.runnerId, status: 'starting', holdsSlot: true,
+      runnerId: request.runnerId,...(configuredRunner?{driverType:configuredRunner.driverType}:{}), status: 'starting', holdsSlot: true,
       ...(request.handoffCard === undefined ? {} : { handoffCard: request.handoffCard }) });
     if (reserved.status === 'queued') return { status: 'queued', run: reserved, blockedReason: reserved.blockedReason! };
     let session: SessionRecord | undefined;
@@ -103,9 +122,9 @@ export class SessionManager {
           live = undefined;
         }
       }
-      const handoff = rotationReason ? this.store.listRuns().filter(run => run.id !== reserved.id && run.taskId === task.id && run.handoffCard !== undefined).at(-1)?.handoffCard : undefined;
+      const handoff = rotationReason ? request.handoffCard??this.store.listRuns().filter(run => run.id !== reserved.id && run.taskId === task.id && run.handoffCard !== undefined).at(-1)?.handoffCard : undefined;
       if (!live) {
-        const driver = this.driverForRunner(runner);
+        const driver = this.driverForRunner(runner,task);
         const handle = await driver.startSession(sessionRequest);
         live = { driver, handle };
         const now = new Date().toISOString();
@@ -117,6 +136,11 @@ export class SessionManager {
       }
       if (!session) throw new Error('session_not_created');
       if (live.handle.taskId !== task.id || live.handle.runnerId !== runner.id) throw new Error('driver_session_binding_mismatch');
+      if((request.deadlineAt!==undefined&&Date.now()>=request.deadlineAt)||request.canStart?.()===false){
+        this.store.putSession(session);await this.retire(session,'closed');
+        const expired={...reserved,status:'interrupted' as const,holdsSlot:false,sessionId:session.id};this.store.putRun(expired);
+        return {status:'expired',run:expired};
+      }
       const { reportedTokens: _previousReport, ...withoutStaleReport } = session;
       void _previousReport;
       session = { ...withoutStaleReport, turnCount: session.turnCount + 1,

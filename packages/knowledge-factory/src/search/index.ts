@@ -123,6 +123,21 @@ function sharedOverrides(db: Database.Database, query: string, scope?: Knowledge
   }
   return result;
 }
+function pitfallAlternatives(db:Database.Database,query:string,scope:KnowledgeSearchScope|undefined,overridden:ReadonlyMap<string,string>):ReadonlySet<string> {
+  const rows=db.prepare(`SELECT n.pack_id,n.concept_id,f.config_json FROM nodes n JOIN node_freshness f ON n.id=f.node_id
+    WHERE json_extract(f.config_json,'$.pitfall')=1`).all() as {pack_id:string;concept_id:string;config_json:string}[];
+  const groups=new Map<string,{key:string;sha256:string}[]>();
+  for(const row of rows){
+    const config=JSON.parse(row.config_json) as FreshnessConfig,key=JSON.stringify([row.pack_id,row.concept_id]),report=readFreshness(db,[row.pack_id,row.concept_id]);
+    if(!report||overridden.has(key)||eligibilityReasons(config,report,query,scope).length)continue;
+    const domains=[`concept:${config.overrides??row.concept_id}`,
+      ...config.appliesTo.filter(pattern=>pitfallScopeMatches([pattern],query,scope)).map(pattern=>`scope:${pattern}`),
+      ...(scope?.paths??[]).filter(path=>pitfallScopeMatches(config.appliesTo,'',{paths:[path]})).map(path=>`path:${path}`),
+      ...(scope?.tools??[]).filter(tool=>pitfallScopeMatches(config.appliesTo,'',{tools:[tool]})).map(tool=>`tool:${tool}`)];
+    for(const group of domains){const items=groups.get(group)??[];items.push({key,sha256:config.sha256});groups.set(group,items);}
+  }
+  return new Set([...groups.values()].filter(items=>new Set(items.map(item=>item.sha256)).size>1).flatMap(items=>items.map(item=>item.key)));
+}
 export function searchKnowledge(db: Database.Database, text: string, budget: SearchBudget = {}, browse = false): KnowledgeSearchResult {
   if (budget.mode && budget.mode !== 'default' && budget.mode !== 'inspect') throw new Error('Unknown search mode');
   const limit = bounded(budget.limit, 20, 100);
@@ -138,6 +153,7 @@ export function searchKnowledge(db: Database.Database, text: string, budget: Sea
   const scanned = db.prepare(`SELECT * FROM nodes ${where} ORDER BY pack_id COLLATE BINARY, concept_id COLLATE BINARY LIMIT ?`)
     .all(...(budget.keys?.flatMap(key=>[...key])??[]), scanLimit + 1) as SearchRow[];
   const overridden = sharedOverrides(db, query, budget.scope);
+  const alternatives=pitfallAlternatives(db,query,budget.scope,overridden);
   const selected = browse ? scanned.slice(0, scanLimit).map(row => ({ document: parseOkfDocument({ packId: row.pack_id,
     relPath: row.rel_path, source: row.source }), match: 'browse' as const })) : mergeHits(fts.slice(0, scanLimit), scanned.slice(0, scanLimit), { query });
   const candidates = selected.map(hit => {
@@ -145,7 +161,8 @@ export function searchKnowledge(db: Database.Database, text: string, budget: Sea
     const freshness = readFreshness(db, document.key!)!;
     const override = overridden.get(JSON.stringify(document.key));
     return Object.freeze({ ...hit, document, freshness,
-      exclusionReasons: Object.freeze([...exclusionReasons(document, freshness, query, budget.scope), ...(override ? [override] : [])]) });
+      exclusionReasons: Object.freeze([...exclusionReasons(document, freshness, query, budget.scope), ...(override ? [override] : []),
+        ...(alternatives.has(JSON.stringify(document.key))?['pitfall:ambiguous_alternatives']:[])]) });
   });
   const hits = candidates.filter(hit => budget.mode === 'inspect' || !hit.exclusionReasons.length).slice(0, limit);
   return Object.freeze({ hits: Object.freeze(hits), literalScanTruncated: scanned.length > scanLimit,

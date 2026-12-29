@@ -54,7 +54,7 @@ export class AcpDriver extends ManagedDriver {
       }
       const allow = params.options.find((option) => option.kind === 'allow_once');
       const reject = params.options.find((option) => option.kind === 'reject_once');
-      const decision = await turn.permission({ requestId: `permission-${++nextPermission}`, description: 'Agent requests permission to execute a command.' });
+      const decision = await turn.permission({ requestId: `permission-${++nextPermission}`,kind:'unknown',description: 'Agent requests permission to execute a command.' });
       if (decision === 'allow' && allow && turn.active && current === turn) return { outcome: { outcome: 'selected', optionId: allow.optionId } };
       turn.end('failed', 'permission_denied');
       return reject ? { outcome: { outcome: 'selected', optionId: reject.optionId } } : { outcome: { outcome: 'cancelled' } };
