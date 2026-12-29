@@ -1,5 +1,6 @@
 mod locks;
 mod platform;
+mod runtime;
 
 use locks::{Acquire, Attempt, HeldLock};
 use serde::Deserialize;
@@ -62,6 +63,9 @@ fn acquired(lock: &HeldLock) -> io::Result<()> {
     )
 }
 fn run() -> io::Result<()> {
+    if std::env::args().skip(1).collect::<Vec<_>>() == ["runtime"] {
+        return runtime::run();
+    }
     if std::env::args().skip(1).collect::<Vec<_>>() != ["lock"] {
         return error("", "usage_vane_mcp_lock_stdin_json", None);
     }

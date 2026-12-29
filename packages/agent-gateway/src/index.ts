@@ -6,3 +6,4 @@ export * from './doctor/discovery.js';
 export * from './drivers/codex/index.js';
 export * from './drivers/acp/index.js';
 export * from './drivers/stdio/transport.js';
+export * from './runtime/platform.js';
