@@ -37,7 +37,10 @@ export class UiConnections {
           connection.on('close', () => { this.sockets.delete(connection); this.state.activity(); });
           connection.send(JSON.stringify({type: 'connected', instanceId: this.state.instanceId}));
         });
-      } catch { socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'); }
+      } catch (error) {
+        const status = error instanceof Error && error.message === 'DAEMON_UNAVAILABLE' ? '503 Service Unavailable' : '401 Unauthorized';
+        socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
+      }
     });
     this.heartbeat = setInterval(() => {
       for (const [socket, state] of this.sockets) {

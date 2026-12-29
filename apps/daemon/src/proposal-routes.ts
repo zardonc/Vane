@@ -68,10 +68,13 @@ export function createProposalRoutes({ledger, projects, proposals}: ProposalServ
         json(response, 201, proposals.rebase(id, input.identity));
         break;
       }
-      default: {
+      case 'reject': {
         const input = z.object({identity: identitySchema, note: z.string().min(1).max(8000)}).strict().parse(payload);
         json(response, 200, proposals.reject(id, input.identity, input.note));
+        break;
       }
+      default:
+        return false;
     }
     return true;
   };

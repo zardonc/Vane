@@ -138,7 +138,7 @@ export function writeBatchApi(db: Database.Database, cacheDirectory: string, wri
           active(batch); update(inputs);
           return finish(batch, { status: 'committed', written: documents.map(d => d.path) }, reconcile);
         }).immediate();
-      } catch {
+      } catch (error) {
           const current = db.prepare('SELECT status FROM preserved.write_batches WHERE id=?').get(batch.id) as { status: string };
           if (current.status !== 'active') return freezeValue({ status: 'conflict' as const, written: [], error: 'Batch already settled by another caller' });
           const failures: string[] = [];

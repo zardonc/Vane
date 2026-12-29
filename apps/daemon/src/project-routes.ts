@@ -61,6 +61,7 @@ export function createProjectRoutes(projects: Projects, proposals: ProposalServi
           json(response, 200, await previewContext(projects.index(projectId, cwd), cwd, principal, input, () => observations(projectId, cwd)));
           return true;
         }
+        throw new Error('METHOD_NOT_ALLOWED');
     }
     if (method !== 'GET') throw new Error('METHOD_NOT_ALLOWED');
     if (route[2] === 'preflight') { json(response, 200, await discoverProject(cwd)); return true; }
