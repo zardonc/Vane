@@ -10,6 +10,13 @@ Management clients create Tasks through `POST /api/tasks`, register Runners
 through `/api/runners`, and use dispatch/stop/answer/continue/review/budget/revise/
 reconcile actions. The shared four-panel workbench includes these controls.
 
+Task creation accepts optional `knowledge` selection with `query`, `scope`
+(`paths`, `tools`, `error`), `pin` and `mute`. These conditions remain on the Task
+and are forwarded on every dispatch. The Context Pill supplies its current
+query/Pin/Mute choices. Eligible pitfall cards can match the Task goal or explicit
+scope without treating a natural-language goal as one bounded FTS query; freshness,
+ambiguity, mute and byte-budget exclusions still apply.
+
 Only draft/queued/active/done/canceled are persisted. Recovery, confirmed unsent
 restart intents, human questions, review, pause and pending countdown derive
 one primary action in that priority order. Read-only dispatch is immediate;
