@@ -37,7 +37,9 @@ function closedNodeTestCalls(root:Node,scopes:Map<Node,Scope>,declarations:Set<N
 
 interface Scope { readonly parent:Scope|null;readonly bindings:Set<string>;functionScope?:Scope }
 const pureGlobals=new Set(['undefined','NaN','Infinity','Array','BigInt','Boolean','Number','Object','String','JSON','Math','RegExp']);
-const forbiddenMembers=new Set(['constructor','__proto__','prototype']);
+const forbiddenMembers=new Set(['constructor','__proto__','prototype','caller','callee','arguments',
+  'getPrototypeOf','setPrototypeOf','getOwnPropertyDescriptor','getOwnPropertyDescriptors',
+  '__defineGetter__','__defineSetter__','__lookupGetter__','__lookupSetter__']);
 function scope(parent:Scope|null,isFunction=false):Scope {
   const result:Scope={parent,bindings:new Set()};
   result.functionScope=isFunction||!parent?result:parent.functionScope??parent;return result;
@@ -62,11 +64,18 @@ function lexicalScopes(root:Node):{scopes:Map<Node,Scope>;declarations:Set<Node>
   };
   const walk=(node:Node,parentScope:Scope):void=>{
     let current=parentScope;
+    let functionBody:Node|undefined,bodyScope:Scope|undefined;
     if(node.type==='FunctionDeclaration'||node.type==='FunctionExpression'||node.type==='ArrowFunctionExpression'){
       if(node.type==='FunctionDeclaration'&&node.id)bind(node.id,parentScope);
       current=scope(parentScope,true);
       if(node.type==='FunctionExpression'&&node.id)bind(node.id,current);
       for(const parameter of node.params)bind(parameter,current);
+      // Parameter initializers cannot see var/function declarations in the body.
+      if(node.params.some(parameter=>parameter.type!=='Identifier')){
+        functionBody=node.body;bodyScope=scope(current,true);
+      }
+    }else if(node.type==='StaticBlock'){
+      current=scope(parentScope,true);
     }else if(node.type==='BlockStatement'||node.type==='CatchClause'||node.type==='ForStatement'
       ||node.type==='ForInStatement'||node.type==='ForOfStatement'||node.type==='SwitchStatement'){
       current=scope(parentScope);if(node.type==='CatchClause'&&node.param)bind(node.param,current);
@@ -74,7 +83,11 @@ function lexicalScopes(root:Node):{scopes:Map<Node,Scope>;declarations:Set<Node>
     scopes.set(node,current);
     if(node.type==='VariableDeclaration')for(const declaration of node.declarations)bind(declaration.id,node.kind==='var'?current.functionScope??current:current);
     if(node.type==='ClassDeclaration'&&node.id)bind(node.id,current);
-    for(const child of children(node))walk(child,node.type==='SwitchStatement'&&child===node.discriminant?parentScope:current);
+    for(const child of children(node)){
+      const childScope=child===functionBody&&bodyScope?bodyScope
+        :node.type==='SwitchStatement'&&child===node.discriminant?parentScope:current;
+      walk(child,childScope);
+    }
   };
   walk(root,scope(null,true));return {scopes,declarations};
 }

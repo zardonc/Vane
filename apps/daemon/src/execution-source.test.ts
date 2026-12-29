@@ -11,6 +11,7 @@ test.each([
   "const values=[1,2]; require('node:test')('array helper',()=>require('node:assert/strict').equal(values.map(x=>x+1).join(','),'2,3'));",
   "const test=require('node:test');function double(test){return test*2;}test('lexical helper',()=>require('node:assert/strict').equal(double(2),4));",
   "const test=require('node:test');{const test=()=>1;test();}test('lexical block',()=>require('node:assert/strict').equal(1,1));",
+  "function answer(value=1){var extra=1;return value+extra;}require('node:test')('default helper',()=>require('node:assert/strict').equal(answer()+Object.keys({a:1}).length,3));",
 ])('execution source coverage ignores inert text and accepts closed local helpers: %s', source => {
   const root = mkdtempSync(join(tmpdir(), 'vane-source-coverage-'));
   try {
@@ -32,6 +33,10 @@ test.each([
   "var require; require('node:test')('wrapper loader',()=>require('node:assert/strict').equal(require('node:fs').readFileSync('/outside/input.txt','utf8'),'ok'));",
   "var module; require('node:test')('wrapper module',()=>require('node:assert/strict').equal(module.require('node:fs').readFileSync('/outside/input.txt','utf8'),'ok'));",
   "require('node:test')('dynamic import',async()=>{const fs=await import('node:fs');require('node:assert/strict').equal(fs.readFileSync('/outside/input.txt','utf8'),'ok');});",
+  "function read(input=require('node:fs').readFileSync('/outside/input.txt','utf8')){var require=()=>{};return input;}require('node:test')('default parameter',()=>require('node:assert/strict').equal(read(),'ok'));",
+  "class Local{static{var process={};}}require('node:test')('static block',()=>require('node:assert/strict').ok(process.pid>0));",
+  "class Local{static{let process={};}}require('node:test')('static lexical block',()=>require('node:assert/strict').ok(process.pid>0));",
+  "const build=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(()=>{}),'constructor').value;const input=build('return process')();require('node:test')('reflection',()=>require('node:assert/strict').ok(input.pid>0));",
 ])('execution source coverage still excludes unbound inputs: %s', source => {
   const root = mkdtempSync(join(tmpdir(), 'vane-source-unbound-'));
   try {

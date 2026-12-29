@@ -42,7 +42,7 @@ those investigation tests intentionally launch controlled child processes.
   caller-generated `handoff`) and must be deterministic. ReplayDriver never
   summarizes via a model or performs the scripted filesystem writes.
 - `steerTask` always rejects unsupported steering with `requiresHandoff: true`;
-  stale values of any of the four ExecutionIdentity fields are rejected first.
+  stale values of any of the six ExecutionIdentity fields are rejected first.
   Stale/inactive commands return `requiresHandoff: false`; they must not trigger
   execution changes on a newer Turn.
 - Permission requests suspend output until the supplied callback resolves. Missing
