@@ -129,8 +129,14 @@ export class Projects {
         sourceSnapshot:()=>{if(currentSourceSnapshot===undefined){try{currentSourceSnapshot=sourceSnapshot(cwd,['.git']).sha256;}catch{currentSourceSnapshot=null;}}return currentSourceSnapshot;},
         read:()=>{currentSourceSnapshot=undefined;return {contents:this.store.listAttentionItems().filter(item=>item.data.kind==='knowledge_confirmation'&&item.data.projectId===id)
           .map(item=>item.data.confirmation as unknown as KnowledgeContentConfirmation),mounts:this.confirmations.filter(record=>record.projectId===id).map(record=>record.confirmation),
-          updating:this.store.listAttentionItems().filter(item=>item.data.kind==='knowledge_write'&&item.data.unresolved===true)
-            .flatMap(item=>packs.filter(pack=>pack.directory===item.data.root).map(pack=>[pack.packId,String(item.data.path)] as const))};}}});
+          updating:this.store.listAttentionItems().filter(item=>item.data.unresolved===true).flatMap(item=>{
+            if(item.data.kind==='knowledge_write')return packs.filter(pack=>pack.directory===item.data.root).map(pack=>[pack.packId,String(item.data.path)] as const);
+            if(item.data.kind!=='knowledge_replacement')return [];
+            const batch=item.data.batch as {items:readonly {proposalId:string}[]};return batch.items.flatMap(value=>{
+              const proposal=this.store.getAttentionItem(`proposal:${value.proposalId}`)?.data.proposal as {root:string;path:string}|undefined;
+              return proposal?packs.filter(pack=>pack.directory===proposal.root).map(pack=>[pack.packId,proposal.path] as const):[];
+            });
+          })};}}});
   }
   private cacheDirectory(id: string): string { return join(this.dataDir, 'cache', createHash('sha256').update(id).digest('hex')); }
 }

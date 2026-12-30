@@ -3,8 +3,8 @@ import { existsSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {fileURLToPath} from 'node:url';
-import { RuntimeStore, RunnerRegistry, SessionManager, TaskService, ProposalService, WorkspaceService, isExecutingRun, type SetupAuthorization, type SetupPlan, type WorkspaceRecord } from '@vane/orchestrator';
-import { CodexAppServerDriver, ReplayDriver, NativeRuntimePlatform, acquireEntityLock, sameExecutionIdentity, type ReplayStep } from '@vane/agent-gateway';
+import { RuntimeStore, RunnerRegistry, SessionManager, TaskService, ProposalService, WorkspaceService, RunbookService, isExecutingRun, type SetupAuthorization, type SetupPlan, type WorkspaceRecord } from '@vane/orchestrator';
+import { AcpDriver, CodexAppServerDriver, ReplayDriver, NativeRuntimePlatform, acquireEntityLock, sameExecutionIdentity, type ReplayStep } from '@vane/agent-gateway';
 import { z } from 'zod';
 import { acquireDataDir, acquireTarget } from './native-lock.js';
 import { privateDirectory, requireRegularFile, writePrivate } from './private-files.js';
@@ -20,6 +20,7 @@ import { createTaskRoutes } from './task-routes.js';
 import { createProposalRoutes } from './proposal-routes.js';
 import { createRunnerRoutes } from './runner-routes.js';
 import { createProjectRoutes } from './project-routes.js';
+import { createRunbookRoutes } from './runbook-routes.js';
 import { UiConnections } from './connections.js';
 import { createWorkspaceRoutes } from './workspace-routes.js';
 
@@ -115,11 +116,15 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
           args:import.meta.url.endsWith('.ts')?['--import',new URL('../../../node_modules/tsx/dist/loader.mjs',import.meta.url).href,fileURLToPath(new URL('./bridge.ts',import.meta.url))]:[fileURLToPath(new URL('./bridge.js',import.meta.url))],
           env:taskCredentials.get(task.id)?.env??{}}},
         ...(runner.defaultModel?{model:runner.defaultModel}:{})});
+      if(runner.driverType==='acp')return new AcpDriver({command:runner.command[0]??'agent',args:runner.command.slice(1),env:taskCredentials.get(task.id)?.env??{},
+        vaneMcp:{url:`${origin}/mcp`,bearerTokenEnvironment:'VANE_SESSION_TOKEN',bridge:{command:process.execPath,
+          args:import.meta.url.endsWith('.ts')?['--import',new URL('../../../node_modules/tsx/dist/loader.mjs',import.meta.url).href,fileURLToPath(new URL('./bridge.ts',import.meta.url))]:[fileURLToPath(new URL('./bridge.js',import.meta.url))],
+          env:taskCredentials.get(task.id)?.env??{}}}});
       throw new Error('DRIVER_UNAVAILABLE');
     });
     const tasks=new TaskService(ledger,sessions,randomUUID(),async task=>{
       const scope:SessionScope={projectId:task.projectId,taskId:task.id,runId:task.dispatch!.identity.runId,workspaceId:task.workspace.id,role:task.kind==='kb_maintenance'?'Librarian':'Worker',accessMode:'read_only'};
-      if(ledger.getRunner(task.runnerId)?.driverType==='codex_app_server'){
+      if(['codex_app_server','acp'].includes(ledger.getRunner(task.runnerId)?.driverType??'')){
         const previous=taskCredentials.get(task.id),token=previous?.token??credentials.issue(scope);if(previous)credentials.update(token,scope);
         taskCredentials.set(task.id,{token,env:{VANE_DATA_DIR:dataDir,VANE_SESSION_TOKEN:token}});
       }else taskCredentials.delete(task.id);
@@ -143,11 +148,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         if(proposal.targetKind&&proposal.targetKind!=='knowledge'){await projects.indexInitialization(proposal);return;}
         projects.approveKnowledge(proposal.projectId,proposal.taskId,proposal.packId,proposal.path,proposal.content,approval.approvalRequestId,proposal.appliesTo);
       },notify,proposal=>projects.hasPendingLegacyWrite(proposal));
+    const runbooks=new RunbookService(ledger,tasks,join(dataDir,'runbooks'),notify);
     const proposalAccess=(principal:Principal,identity:{runId:string;workspaceId:string})=>{
       if(principal.kind==='session'&&(identity.runId!==principal.scope.runId||identity.workspaceId!==principal.scope.workspaceId))throw new Error('FORBIDDEN');
     };
     const routes = [
       createWorkspaceRoutes(ledger,workspaces,credentials,()=>notify(),options.openWorkspaceIde),
+      createRunbookRoutes(runbooks,projects,proposals,credentials),
       createTaskRoutes({dataDir,tasks,projects},credentials),
       createRunnerRoutes(registry,credentials),
       createProposalRoutes({ledger,projects,proposals},{credentials,projectAccess,proposalAccess}),
@@ -200,7 +207,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         connections.close();
         try {
           await new Promise<void>(resolve => { server.close(()=>resolve()); server.closeAllConnections(); });
-          await tasks.close();await workspaces.close();projects.close();ledger.close();
+          try { await runbooks.close();await tasks.close();await runbooks.settle(); } finally { try { await workspaces.close(); } finally { try { projects.close(); } finally { ledger.close(); } } }
           if (origin) rmSync(join(dataDir, 'daemon.json'), { force: true });
         } finally { try { await lock.release(); } finally { resolveClosed(); } }
         if (markerError) throw new Error('SHUTDOWN_MARKER_FAILED');

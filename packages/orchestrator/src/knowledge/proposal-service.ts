@@ -20,6 +20,16 @@ export interface KnowledgeProposal {
 export interface KnowledgeApproval {
   readonly identity:ExecutionIdentity;readonly artifactDigest:string;readonly targetDigest:string;readonly approvalRequestId:string;
 }
+export interface KnowledgeReplacementItem {
+  readonly proposalId:string;readonly state:'old'|'new'|'conflict';readonly indexed:boolean;
+  readonly oldDigest:string;readonly newDigest:string;readonly oldBytes:string|null;
+}
+export interface KnowledgeReplacementBatch {
+  readonly id:string;readonly projectId:string;readonly taskId:string;readonly identity:ExecutionIdentity;readonly packId:string;
+  readonly digest:string;readonly status:'proposed'|'writing'|'not_effective'|'effective'|'conflict';
+  readonly items:readonly KnowledgeReplacementItem[];readonly approvalRequestId?:string;
+}
+export interface ReplacementApproval {readonly identity:ExecutionIdentity;readonly batchDigest:string;readonly approvalRequestId:string}
 function sameKnowledgeApproval(left:KnowledgeApproval,right:KnowledgeApproval):boolean {
   return sameExecutionIdentity(left.identity,right.identity)&&left.artifactDigest===right.artifactDigest
     &&left.targetDigest===right.targetDigest&&left.approvalRequestId===right.approvalRequestId;
@@ -52,7 +62,8 @@ export class ProposalService {
     private readonly lock:(root:string)=>Promise<{release():Promise<void>;onLost(listener:()=>void):void}>,
     private readonly indexApproved:(proposal:KnowledgeProposal,approval:KnowledgeApproval)=>Promise<void>,
     private readonly changed:()=>void,
-    private readonly pendingLegacyWrite:(proposal:KnowledgeProposal)=>boolean=()=>false) {
+    private readonly pendingLegacyWrite:(proposal:KnowledgeProposal)=>boolean=()=>false,
+    private readonly replacementCheckpoint:(batch:KnowledgeReplacementBatch)=>Promise<void>=async()=>{}) {
     mkdirSync(artifactsDirectory,{recursive:true,mode:0o700});
     // Repair the older intent-first crash window without inventing an approval.
     for(const record of store.listAttentionItems().filter(item=>item.data.kind==='knowledge_write')){
@@ -63,6 +74,91 @@ export class ProposalService {
       const status=intent.data.phase==='effective'?'effective':intent.data.phase==='conflict'?intent.data.unresolved?'conflict':'rejected':intent.data.phase==='not_effective'?'not_effective':'writing';
       this.save({...proposal,status,approvalRequestId:approval.approvalRequestId});
     }
+  }
+  listReplacements(projectId:string):readonly KnowledgeReplacementBatch[]{return this.store.listAttentionItems().filter(item=>item.data.kind==='knowledge_replacement')
+    .map(item=>item.data.batch as unknown as KnowledgeReplacementBatch).filter(batch=>batch.projectId===projectId);}
+  requireReplacement(id:string):KnowledgeReplacementBatch{const record=this.store.getAttentionItem(`replacement:${id}`);
+    if(!record||record.data.kind!=='knowledge_replacement')throw new Error('REPLACEMENT_NOT_FOUND');return record.data.batch as unknown as KnowledgeReplacementBatch;}
+  private saveReplacement(batch:KnowledgeReplacementBatch):KnowledgeReplacementBatch{this.store.putAttentionItem({id:`replacement:${batch.id}`,taskId:batch.taskId,
+    data:{kind:'knowledge_replacement',batch,unresolved:!!batch.approvalRequestId&&batch.status!=='effective'}});this.changed();return batch;}
+  proposeReplacement(input:{projectId:string;taskId:string;identity:ExecutionIdentity;packId:string;newPath:string;newContent:string;oldPath:string;oldContent:string;appliesTo:readonly string[];evidence:readonly string[]}):KnowledgeReplacementBatch{
+    this.identity(input.taskId,input.projectId,input.identity);
+    const task=this.store.getTask(input.taskId);if(task?.kind!=='kb_maintenance')throw new Error('LIBRARIAN_REQUIRED');
+    const next=proposedDocument({packId:input.packId,path:input.newPath,content:input.newContent}),old=proposedDocument({packId:input.packId,path:input.oldPath,content:input.oldContent});
+    if(!next.key||!old.key||next.key[1]===old.key[1]||next.status!=='stable'||next.supersededBy||old.status!=='deprecated'
+      ||old.supersededBy?.kind!=='concept'||old.supersededBy.conceptId.normalize('NFC')!==next.key[1])throw new Error('INVALID_REPLACEMENT_PAIR');
+    const root=this.pack(input.projectId,input.packId).directory,prior=knowledgeFileSnapshot(root,input.oldPath),newTarget=knowledgeFileSnapshot(root,input.newPath);
+    if(prior.bytes===null)throw new Error('REPLACEMENT_OLD_TARGET_MISSING');
+    const priorDocument=parseOkfDocument({packId:input.packId,relPath:input.oldPath,source:prior.bytes});
+    if(priorDocument.status!=='stable'||priorDocument.supersededBy||priorDocument.console.layer!=='L2'||priorDocument.console.conflicted)throw new Error('INVALID_REPLACEMENT_PAIR');
+    if(newTarget.type!=='absent')throw new Error('REPLACEMENT_NEW_TARGET_EXISTS');
+    const propose=(path:string,content:string)=>this.propose({projectId:input.projectId,taskId:input.taskId,identity:input.identity,packId:input.packId,path,content,appliesTo:input.appliesTo,evidence:input.evidence});
+    const proposals=[propose(input.newPath,input.newContent),propose(input.oldPath,input.oldContent)];
+    if(proposals.some(proposal=>proposal.rootIdentity!==proposals[0]!.rootIdentity||proposal.root!==root))throw new Error('TARGET_REMOUNTED');
+    const digest=sha(JSON.stringify(proposals.map(proposal=>[proposal.id,proposal.artifactDigest,proposal.targetDigest])));
+    const duplicate=this.listReplacements(input.projectId).find(batch=>batch.digest===digest&&batch.status==='proposed');if(duplicate)return duplicate;
+    return this.saveReplacement({id:randomUUID(),projectId:input.projectId,taskId:input.taskId,identity:input.identity,packId:input.packId,digest,status:'proposed',items:proposals.map(proposal=>{
+      const target=knowledgeFileSnapshot(root,proposal.path);if(target.digest!==proposal.targetDigest)throw new Error('TARGET_CHANGED');
+      return {proposalId:proposal.id,state:'old',indexed:false,oldDigest:target.digest,newDigest:knowledgeFileDigest(Buffer.from(proposal.content),target.mode,'regular'),oldBytes:target.bytes===null?null:Buffer.from(target.bytes).toString('base64')};})});
+  }
+  /** One native Target lock, durable approval and per-item old/new reconciliation; no global atomicity claim. */
+  async approveReplacement(id:string,approval:ReplacementApproval):Promise<KnowledgeReplacementBatch>{
+    let batch=this.requireReplacement(id);this.identity(batch.taskId,batch.projectId,approval.identity);
+    if(!sameExecutionIdentity(batch.identity,approval.identity)||batch.digest!==approval.batchDigest||!approval.approvalRequestId.trim())throw new Error('APPROVAL_MISMATCH');
+    if(batch.approvalRequestId&&batch.approvalRequestId!==approval.approvalRequestId)throw new Error('APPROVAL_ID_REUSED');
+    if(this.store.getAttentionItem(`knowledge-write:${approval.approvalRequestId}`)||this.store.listAttentionItems().some(record=>record.data.kind==='knowledge_replacement'
+      &&record.id!==`replacement:${id}`&&(record.data.batch as unknown as KnowledgeReplacementBatch).approvalRequestId===approval.approvalRequestId))throw new Error('APPROVAL_ID_REUSED');
+    if(batch.status==='effective')return batch;
+    const first=this.require(batch.items[0]!.proposalId),root=this.pack(batch.projectId,batch.packId).directory;
+    if(root!==first.root||knowledgeDirectoryIdentity(root)!==first.rootIdentity)throw new Error('TARGET_REMOUNTED');
+    const held=await this.lock(root);let lost=false;held.onLost(()=>{lost=true;});
+    try{
+      batch=this.requireReplacement(id);this.identity(batch.taskId,batch.projectId,approval.identity);
+      if(batch.approvalRequestId&&batch.approvalRequestId!==approval.approvalRequestId)throw new Error('APPROVAL_ID_REUSED');
+      if(batch.status==='effective')return batch;
+      const proposals=batch.items.map(item=>this.require(item.proposalId));
+      if(!batch.approvalRequestId&&proposals.some(proposal=>proposal.status!=='proposed'))throw new Error('PROPOSAL_BLOCKED');
+      const expected=sha(JSON.stringify(proposals.map(proposal=>[proposal.id,proposal.artifactDigest,proposal.targetDigest])));
+      if(expected!==batch.digest)throw new Error('ARTIFACT_CHANGED');
+      const verify=()=>{
+        if(lost)throw new Error('TARGET_LOCK_LOST');
+        if(this.pack(batch.projectId,batch.packId).directory!==root||knowledgeDirectoryIdentity(root)!==first.rootIdentity)throw new Error('TARGET_REMOUNTED');
+        for(const proposal of proposals){this.identity(proposal.taskId,proposal.projectId,approval.identity);proposedDocument(proposal);
+          if(proposal.root!==root||proposal.rootIdentity!==first.rootIdentity||proposal.packId!==batch.packId||!sameExecutionIdentity(proposal.identity,approval.identity))throw new Error('APPROVAL_MISMATCH');
+          const artifact=knowledgeFileSnapshot(this.artifactsDirectory,`${proposal.id}.md`);
+          if(artifact.bytes===null||sha(artifact.bytes)!==sha(proposal.content)||artifactDigest(proposal)!==proposal.artifactDigest)throw new Error('ARTIFACT_CHANGED');
+          if(this.pendingLegacyWrite(proposal))throw new Error('TARGET_RECOVERY_REQUIRED');
+          if(this.store.listAttentionItems().some(record=>record.data.kind==='knowledge_write'&&record.data.unresolved===true&&record.data.root===root&&record.data.path===proposal.path))throw new Error('TARGET_RECOVERY_REQUIRED');
+          if(this.listReplacements(batch.projectId).some(other=>other.id!==id&&other.approvalRequestId&&other.status!=='effective'&&other.items.some(item=>{
+            const otherProposal=this.require(item.proposalId);return otherProposal.root===root&&otherProposal.path===proposal.path;})))throw new Error('TARGET_RECOVERY_REQUIRED');
+        }
+      };
+      verify();
+      const classify=()=>{
+        const items=batch.items.map((item,index)=>{const proposal=proposals[index]!,target=knowledgeFileSnapshot(root,proposal.path);
+          return {...item,state:target.digest===item.oldDigest?'old' as const:batch.approvalRequestId&&target.digest===item.newDigest?'new' as const:'conflict' as const};});
+        if(items.some(item=>item.state==='conflict')){batch=this.saveReplacement({...batch,items,status:'conflict'});throw new Error(batch.approvalRequestId?'RECOVERY_CONFLICT':'TARGET_CHANGED');}
+        return items;
+      };
+      const items=classify();batch=this.saveReplacement({...batch,items,status:'writing',approvalRequestId:approval.approvalRequestId});
+      // This durable record contains both backups before the first file can change.
+      await this.replacementCheckpoint(batch);
+      for(let index=0;index<batch.items.length;index++){
+        verify();batch=this.saveReplacement({...batch,items:classify()});const item=batch.items[index]!,proposal=proposals[index]!;
+        if(item.state==='old')atomicKnowledgeReplace(root,proposal.path,Buffer.from(proposal.content),item.oldDigest,proposal.rootIdentity);
+        batch=this.saveReplacement({...batch,items:batch.items.map((value,i)=>i===index?{...value,state:'new'}:value)});
+        await this.replacementCheckpoint(batch);
+      }
+      verify();classify();
+      for(let index=0;index<batch.items.length;index++){
+        if(batch.items[index]!.indexed)continue;verify();classify();const proposal=proposals[index]!;
+        try{await this.indexApproved(proposal,{identity:approval.identity,artifactDigest:proposal.artifactDigest,targetDigest:proposal.targetDigest,approvalRequestId:`${approval.approvalRequestId}:${index}`});}
+        catch{return this.saveReplacement({...batch,status:'not_effective'});}
+        verify();classify();batch=this.saveReplacement({...batch,items:batch.items.map((value,i)=>i===index?{...value,indexed:true}:value)});
+      }
+      for(const proposal of proposals)this.save({...proposal,status:'effective',approvalRequestId:approval.approvalRequestId});
+      return this.saveReplacement({...batch,status:'effective'});
+    }finally{await held.release();}
   }
   list(projectId:string):readonly KnowledgeProposal[] {
     return this.store.listAttentionItems().filter(item=>item.data.kind==='knowledge_proposal')
@@ -173,6 +269,8 @@ export class ProposalService {
       content,expectedTargetDigest:target.digest,appliesTo:proposal.appliesTo,evidence:proposal.evidence,...(proposal.targetKind?{targetKind:proposal.targetKind}:{})});
   }
   async approve(id:string,approval:KnowledgeApproval):Promise<KnowledgeProposal> {
+    if(this.store.listAttentionItems().some(record=>record.data.kind==='knowledge_replacement'
+      &&(record.data.batch as unknown as KnowledgeReplacementBatch).items.some(item=>item.proposalId===id)))throw new Error('REPLACEMENT_BATCH_APPROVAL_REQUIRED');
     let proposal=this.require(id);this.identity(proposal.taskId,proposal.projectId,approval.identity);
     proposedDocument(proposal);
     if(!sameExecutionIdentity(proposal.identity,approval.identity)||proposal.artifactDigest!==approval.artifactDigest

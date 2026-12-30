@@ -45,6 +45,7 @@ export interface ManagedTask extends TaskBinding {
   readonly requirementRevision: number;
   readonly trigger_meta_json: TaskTriggerMetadata | null;
   readonly completionPolicy: 'automatic' | 'human_review';
+  readonly completionMode?:'auto_on_receipt'|'requires_human_review'|'structured_gate';
   readonly quotas: { readonly turns: number; readonly wallClockMs: number; readonly automaticContinuations: number };
   readonly turns: number;
   readonly automaticContinuations: number;
@@ -66,11 +67,13 @@ export interface CreateTaskInput {
   readonly frozenPaths?:readonly string[];
   readonly workspaceMode?: 'read_only' | 'external_proposal'; readonly sourceCwd: string;
   readonly completionPolicy?: ManagedTask['completionPolicy']; readonly triggerMeta?: TaskTriggerMetadata | null;
+  readonly completionMode?:ManagedTask['completionMode'];
   readonly quotas?: Partial<ManagedTask['quotas']>;
 }
 
 /** Durable dispatch intent and task policy around the existing Session/Run ledger. */
 export class TaskService {
+  private readonly settlement = new Map<string, Set<(task: ManagedTask) => void>>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly executions = new Map<string, Promise<void>>();
   private readonly permissions = new Map<string, {readonly identity:ExecutionIdentity;readonly requestId:string;readonly resolve:(decision: PermissionDecision) => void}>();
@@ -125,6 +128,7 @@ export class TaskService {
       acceptance: input.acceptance ?? [],frozenPaths:input.frozenPaths??[],repeatMetrics:{sameBasisRepeats:0,necessaryRechecks:0},
       workspace: { id: randomUUID(), mode: input.workspaceMode ?? 'read_only', sourceCwd: input.sourceCwd },
       requirementRevision: 1, trigger_meta_json: triggerMetadata(input.triggerMeta), completionPolicy: input.completionPolicy ?? 'automatic',
+      completionMode:input.completionMode??(input.completionPolicy==='human_review'?'requires_human_review':'auto_on_receipt'),
       quotas: { turns: 20, wallClockMs: 300_000, automaticContinuations: 2, ...input.quotas },
       turns: 0, elapsedMs: 0, automaticContinuations: 0, resource: { status: 'idle' }, handoff: { verified: [], claims: [], unresolved: [] } };
     this.save(task); return task;
@@ -143,9 +147,24 @@ export class TaskService {
     this.save({ ...task, state: 'queued', dispatch: { phase: 'pending', dueAt: Date.now() + delay, identity } });
     this.timers.set(id, setTimeout(() => {
       this.timers.delete(id);
-      const execution = this.execute(id).finally(() => { if(this.executions.get(id)===execution)this.executions.delete(id); });
+      const execution = this.execute(id).finally(() => { if(this.executions.get(id)===execution)this.executions.delete(id);
+        for(const resolve of this.settlement.get(id)??[])resolve(this.require(id));this.settlement.delete(id); });
       this.executions.set(id, execution);
     }, delay));
+  }
+  /** Observes one dispatch through the public task boundary, without holding a Runner. */
+  waitForSettlement(id: string): Promise<ManagedTask> {
+    const task=this.require(id);
+    if(!this.timers.has(id)&&!this.executions.has(id)&&task.dispatch?.phase!=='pending')return Promise.resolve(task);
+    return new Promise(resolve=>{const listeners=this.settlement.get(id)??new Set();listeners.add(resolve);this.settlement.set(id,listeners);});
+  }
+  /** A frozen dependency requires a completed receipt and closed physical driver ownership. */
+  async closeForArtifact(id:string):Promise<ManagedTask> {
+    const task=this.require(id),identity=task.dispatch?.identity,run=identity?this.store.getRun(identity.runId):undefined;
+    if(!identity||!run||run.status!=='completed'||run.holdsSlot||task.state!=='done'||task.resource.status!=='idle'||task.stopStatus
+      ||this.primaryAction(task)!==null)throw new Error('TASK_ARTIFACT_NOT_READY');
+    if(!await this.sessions.reconcileRun(run.id,identity))throw new Error('PHYSICAL_STOP_UNCONFIRMED');
+    return this.require(id);
   }
   private save(task: ManagedTask): void { this.store.putTask(task); this.changed(); }
   private settleClock(task:ManagedTask,runId?:string):ManagedTask {
@@ -251,7 +270,8 @@ export class TaskService {
     if (timer || task.dispatch?.phase === 'pending') {
       if (timer) clearTimeout(timer); this.timers.delete(id);
       const { dispatch: _dispatch, ...rest } = task; void _dispatch;
-      this.save({ ...rest, state: 'canceled', resource: { status: 'idle' } }); return;
+      this.save({ ...rest, state: 'canceled', resource: { status: 'idle' } });
+      if(!this.executions.has(id)){for(const resolve of this.settlement.get(id)??[])resolve(this.require(id));this.settlement.delete(id);}return;
     }
     if(!identity)throw new Error('EXECUTION_IDENTITY_REQUIRED');
     this.save({ ...task, pauseReason: reason,stopStatus:'requested' });
@@ -335,5 +355,6 @@ export class TaskService {
     for (const timer of this.timers.values()) clearTimeout(timer); this.timers.clear();
     for (const pending of this.permissions.values()) pending.resolve('deny'); this.permissions.clear();
     await this.sessions.close(); await Promise.allSettled(this.executions.values());
+    for(const [id,listeners] of this.settlement)for(const resolve of listeners)resolve(this.require(id));this.settlement.clear();
   }
 }
