@@ -39,6 +39,7 @@ export interface TaskHandoff {
   readonly unresolved: readonly string[];
 }
 export interface ManagedTask extends TaskBinding {
+  readonly deliveryContract?:'branch'|'baseline_patch';
   readonly state: TaskState;
   readonly runnerId: string;
   readonly goal: string;
@@ -67,6 +68,7 @@ export interface ManagedTask extends TaskBinding {
 }
 export type TaskAction = 'recovery' | 'resend' | 'waiting_human' | 'in_review' | 'paused' | 'pending_dispatch';
 export interface CreateTaskInput {
+  readonly deliveryContract?:'branch'|'baseline_patch';
   readonly id?: string; readonly projectId: string; readonly runnerId: string; readonly goal: string;
   readonly knowledge?:TaskKnowledgeSelection;
   readonly acceptance?: readonly string[]; readonly kind?: TaskBinding['kind']; readonly cwd: string;
@@ -132,11 +134,11 @@ export class TaskService {
     const id = input.id ?? randomUUID();
     if (this.store.getTask(id)) throw new Error('TASK_EXISTS');
     const task: ManagedTask = { id, projectId: input.projectId, kind: input.kind ?? 'general', cwd: input.cwd,
-      state: 'draft', runnerId: input.runnerId, goal: input.goal,...(input.knowledge?{knowledge:structuredClone(input.knowledge)}:{}),
+      state: 'draft', runnerId: input.runnerId, goal: input.goal,deliveryContract:input.deliveryContract??'branch',...(input.knowledge?{knowledge:structuredClone(input.knowledge)}:{}),
       acceptance: input.acceptance ?? [],frozenPaths:input.frozenPaths??[],repeatMetrics:{sameBasisRepeats:0,necessaryRechecks:0},
       workspace: { id: randomUUID(), mode: input.workspaceMode ?? 'read_only', sourceCwd: input.sourceCwd },
       requirementRevision: 1, trigger_meta_json: triggerMetadata(input.triggerMeta), completionPolicy: input.completionPolicy ?? 'automatic',
-      completionMode:input.completionMode??(input.completionPolicy==='human_review'?'requires_human_review':'auto_on_receipt'),
+      completionMode:input.completionMode??(input.workspaceMode==='worktree'||input.completionPolicy==='human_review'?'requires_human_review':'auto_on_receipt'),
       quotas: { turns: 20, wallClockMs: 300_000, automaticContinuations: 2, ...input.quotas },
       turns: 0, elapsedMs: 0, automaticContinuations: 0, resource: { status: 'idle' }, handoff: { verified: [], claims: [], unresolved: [] } };
     this.save(task); return task;
@@ -294,9 +296,9 @@ export class TaskService {
             this.require(id).resource.status==='idle';
           await this.executionGate.finish({...this.require(id),dispatch:{phase:'sent',dueAt:0,identity}},stopped);
           const latest=this.require(id);
-          if(latest.workspace.mode==='worktree'&&stopped&&this.currentExecution(id,identity))this.save({...this.settleClock(latest,identity.runId),resource:{status:'idle',
+          if(latest.workspace.mode==='worktree'&&stopped&&this.currentExecution(id,identity))this.save({...this.settleClock(latest,identity.runId),stopStatus:'confirmed',resource:{status:'idle',
             ...(latest.dispatch?.phase==='pending'&&latest.resource.reason?{reason:latest.resource.reason}:{})},
-            state:run?.status==='completed'&&latest.completionPolicy==='automatic'&&!latest.pauseReason?'done':latest.state});
+            state:latest.state,inReview:run?.status==='completed'?true:latest.inReview??false});
         }catch{
           const latest=this.require(id);if(this.currentExecution(id,identity)){
             this.store.putAttentionItem({id:`dispatch:${id}`,taskId:id,data:{kind:'dispatch_reconciliation',unresolved:true,identity}});
@@ -358,6 +360,7 @@ export class TaskService {
   }
   review(id:string,identity:ExecutionIdentity,decision:'accept'|'revise',note:string,recordObservation=false):void {
     const task=this.control(id,identity);
+    if(task.workspace.mode==='worktree'&&decision==='accept')throw new Error('DELIVERY_APPROVAL_REQUIRED');
     if(this.primaryAction(task)!=='in_review'||task.resource.status!=='idle')throw new Error('TASK_BLOCKED');
     const {inReview:_review,...rest}=task;void _review;
     this.store.putAttentionItem({id:`human-review:${randomUUID()}`,taskId:id,data:{kind:'human_review',identity,decision,note}});

@@ -23,6 +23,8 @@ import { createProjectRoutes } from './project-routes.js';
 import { createRunbookRoutes } from './runbook-routes.js';
 import { UiConnections } from './connections.js';
 import { createWorkspaceRoutes } from './workspace-routes.js';
+import { createDeliveryRoutes } from './delivery-routes.js';
+import { DeliveryService, type VerifyRequest, type ArtifactManifest } from '@vane/orchestrator';
 
 export interface DaemonOptions {
   readonly dataDir: string; readonly nativeBinary: string; readonly port?: number;
@@ -33,6 +35,7 @@ export interface DaemonOptions {
   readonly nativeImplementationVersion?:string;
   readonly authorizeCodeWrite?:(task:ManagedTask,workspace:WorkspaceRecord,runner:RunnerConfig)=>Promise<(SetupAuthorization&{readonly nativeBinarySha256:string})|undefined>;
   readonly openWorkspaceIde?:(cwd:string)=>Promise<void>;
+  readonly authorizeDeliveryVerification?:(request:VerifyRequest,manifest:ArtifactManifest)=>Promise<(SetupAuthorization&{readonly nativeBinarySha256:string})|undefined>;
 }
 export interface Daemon {
   readonly origin: string; readonly managementToken: string; readonly closed: Promise<void>;
@@ -120,6 +123,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       const approval=await options.authorizeCodeWrite?.(task,workspace,runner);
       return approval&&approval.nativeBinarySha256===nativeBinarySha256&&approval.implementationVersion===options.nativeImplementationVersion?approval:undefined;
     });
+    const delivery=new DeliveryService(ledger,workspaces,resources,{runtime:new NativeRuntimePlatform(options.nativeBinary,options.workspaceRoots??[]),
+      authorizeVerification:async(request,manifest)=>{const approval=await options.authorizeDeliveryVerification?.(request,manifest);
+        return !!approval&&approval.nativeBinarySha256===nativeBinarySha256&&approval.implementationVersion===options.nativeImplementationVersion
+          &&approval.platform===process.platform&&!!approval.approvalId&&!!approval.evidenceId&&approval.controlledStart&&approval.ownership&&approval.physicalStop
+          &&approval.command===request.command&&JSON.stringify(approval.args)===JSON.stringify(request.args);}});
     const codeRuntime=new NativeRuntimePlatform(options.nativeBinary,options.workspaceRoots??[],async request=>dispatcher.isAuthorized(request));
     const sessions=new SessionManager(ledger,registry,(runner,task)=>{
       const managed=task as ManagedTask,ownedRequest=dispatcher.runtimeRequest(managed);
@@ -171,6 +179,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if(principal.kind==='session'&&(identity.runId!==principal.scope.runId||identity.workspaceId!==principal.scope.workspaceId))throw new Error('FORBIDDEN');
     };
     const routes:RouteHandler[] = [
+      createDeliveryRoutes(delivery,credentials,()=>notify()),
       createWorkspaceRoutes(ledger,workspaces,credentials,()=>notify(),options.openWorkspaceIde),
       createRunbookRoutes(runbooks,projects,proposals,credentials),
       async({url,principal,response,method})=>{if(url.pathname!=='/api/resources')return false;credentials.managementOnly(principal);if(method!=='GET')throw new Error('METHOD_NOT_ALLOWED');json(response,200,resources.snapshot());return true;},
@@ -226,7 +235,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         connections.close();
         try {
           await new Promise<void>(resolve => { server.close(()=>resolve()); server.closeAllConnections(); });
-          try { await runbooks.close();await tasks.close();await runbooks.settle(); } finally { resources.close();try { await workspaces.close(); } finally { try { projects.close(); } finally { ledger.close(); } } }
+          try { await runbooks.close();await tasks.close();await runbooks.settle();await delivery.close(); } finally { resources.close();try { await workspaces.close(); } finally { try { projects.close(); } finally { ledger.close(); } } }
           if (origin) rmSync(join(dataDir, 'daemon.json'), { force: true });
         } finally { try { await lock.release(); } finally { resolveClosed(); } }
         if (markerError) throw new Error('SHUTDOWN_MARKER_FAILED');

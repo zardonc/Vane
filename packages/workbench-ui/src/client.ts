@@ -21,7 +21,7 @@ export function createWorkbenchClient(inputOrigin: string, token: string): Workb
     async request<T>(path: string, body?: unknown): Promise<T> {
       const target=new URL(path,address);if(target.origin!==address.origin)throw new Error('Loopback daemon required');
       const response = await fetch(target, { headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }), signal: AbortSignal.timeout(15000) });
+        ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }), signal: AbortSignal.timeout(/\/(freeze|verify|recycle)$/.test(path)?60000:15000) });
       if (!response.ok) { const value = await response.json() as { error?: string }; throw new Error(value.error ?? 'Daemon request failed'); }
       return response.json() as Promise<T>;
     },

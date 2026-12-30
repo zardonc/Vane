@@ -1,6 +1,7 @@
 import type { ExecutionIdentity, RuntimeEvidence } from '@vane/agent-gateway';
+import type { DeliveryRecord } from './delivery-types.js';
 
-export type WorkspacePhase='intent'|'occupied'|'registered'|'materialized'|'setup_running'|'prepared'|'ready'|'preserved';
+export type WorkspacePhase='intent'|'occupied'|'registered'|'materialized'|'setup_running'|'prepared'|'ready'|'preserved'|'cleanup_pending'|'removed';
 export interface SetupPlan {
   readonly command:string; readonly args:readonly string[];
   /** Approval and R10 receipt are resolved by trusted host configuration, never by the request. */
@@ -13,6 +14,7 @@ export interface WorkspacePayload {
   readonly setup?:SetupPlan;
   readonly configuration?:readonly string[];
   readonly setupEvidence?:RuntimeEvidence;
+  readonly delivery?:DeliveryRecord;
   readonly execution?:{readonly phase:'reserved'|'finalized'|'idle'|'unknown';readonly identity:ExecutionIdentity;readonly protectedDigest:string};
 }
 export interface WorkspaceConfirmation {readonly workspaceId:string;readonly cwd:string;readonly baselineSha:string;readonly writeBoundary:string}

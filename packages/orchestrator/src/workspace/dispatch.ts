@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { lstat, readFile, readdir } from 'node:fs/promises';
+import { join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { sameExecutionIdentity,type ExecutionIdentity,type RuntimeStart } from '@vane/agent-gateway';
 import type { ManagedTask,TaskExecutionGate } from '../tasks/task-service.js';
@@ -12,15 +12,35 @@ import type { SetupAuthorization,WorkspaceService } from './service.js';
 import type { WorkspaceRecord } from './types.js';
 const execute=promisify(execFile);
 /** Detect protected main files/index, common configuration and user refs; this is cooperative detection, not a sandbox. */
-export async function protectedGitDigest(record:WorkspaceRecord):Promise<string>{
+export async function protectedGitDigest(record:WorkspaceRecord,declaredRefs:readonly string[]=[],metadataOnly=false):Promise<string>{
   const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.toUpperCase().startsWith('GIT_')));
   const git=async(args:string[])=>(await execute('git',['-c','core.hooksPath=','-c','gc.auto=0','-C',record.sourceCwd,...args],{encoding:'utf8',windowsHide:true,timeout:30000,maxBuffer:16*1024*1024,env:{...env,GIT_OPTIONAL_LOCKS:'0'}})).stdout;
   const digest=createHash('sha256');
-  digest.update(await git(['for-each-ref','--format=%(refname):%(objectname)','refs/heads','refs/tags','refs/remotes']));
-  for(const path of [join(record.commonDir,'HEAD'),join(record.commonDir,'index'),join(record.commonDir,'config')]){
-    digest.update(path);try{digest.update(await readFile(path));}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;digest.update('missing');}
+  digest.update((await git(['for-each-ref','--format=%(refname):%(objectname)'])).split('\n').filter(line=>!declaredRefs.some(ref=>line.startsWith(`${ref}:`))).join('\n'));
+  const gitDir=resolve(record.cwd,(await execute('git',['-C',record.cwd,'rev-parse','--git-dir'],{encoding:'utf8',windowsHide:true,timeout:30000,env:{...env,GIT_OPTIONAL_LOCKS:'0'}})).stdout.trim());
+  async function metadata(directory:string,root:'common'|'copy'|undefined):Promise<void>{
+    for(const name of (await readdir(directory)).sort()){
+      if(root==='common'&&['objects','logs','worktrees'].includes(name)||root==='copy'&&['index','index.lock','logs'].includes(name))continue;
+      const path=join(directory,name),ref=relative(record.commonDir,path).replaceAll('\\','/');if(declaredRefs.includes(ref))continue;
+      const stat=await lstat(path);if(stat.isDirectory())await metadata(path,undefined);
+      else if(stat.isFile()){if(stat.size>16*1024*1024)throw new Error('WORKSPACE_PROTECTED_METADATA_CAPACITY');digest.update(JSON.stringify([path,stat.mode,stat.nlink]));digest.update(await readFile(path));}
+      else throw new Error('WORKSPACE_PROTECTED_METADATA_TYPE');
+    }
   }
-  for(const path of (await git(['ls-files','-z'])).split('\0').filter(Boolean)){digest.update(path);try{digest.update(await readFile(join(record.sourceCwd,path)));}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;digest.update('missing');}}
+  await metadata(record.commonDir,'common');await metadata(gitDir,'copy');
+  for(const path of [join(record.commonDir,'HEAD'),join(record.commonDir,'index'),join(record.commonDir,'config'),join(record.commonDir,'config.worktree'),join(record.commonDir,'shallow'),join(record.commonDir,'info','grafts'),join(record.commonDir,'info','exclude'),join(record.commonDir,'info','attributes'),join(record.commonDir,'objects','info','alternates'),join(record.cwd,'.git'),...['HEAD','commondir','gitdir','config.worktree'].map(name=>join(gitDir,name))]){
+    digest.update(path);try{const stat=await lstat(path);if(!stat.isFile())throw new Error('WORKSPACE_PROTECTED_METADATA_TYPE');digest.update(JSON.stringify([stat.mode,stat.nlink]));digest.update(await readFile(path));}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;digest.update('missing');}
+  }
+  async function hooks(directory:string):Promise<void>{
+    let names:string[];try{names=await readdir(directory);}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT'){digest.update('missing');return;}throw error;}
+    for(const name of names.sort()){const path=join(directory,name),stat=await lstat(path);digest.update(JSON.stringify([path,stat.mode]));
+      if(stat.isDirectory())await hooks(path);else if(stat.isFile())digest.update(await readFile(path));else throw new Error('WORKSPACE_PROTECTED_METADATA_LINK');}
+  }
+  await hooks(join(record.commonDir,'hooks'));
+  const hookPath=(await git(['config','--local','--get','core.hooksPath']).catch(()=>'')).trim();if(hookPath)await hooks(resolve(record.sourceCwd,hookPath));
+  if(metadataOnly)return digest.digest('hex');
+  const paths=[...new Set([...((await git(['ls-files','-z'])).split('\0')),...((await git(['ls-files','--others','--exclude-standard','-z'])).split('\0'))])].filter(Boolean).sort();
+  for(const path of paths){digest.update(path);try{const absolute=join(record.sourceCwd,path),stat=await lstat(absolute);if(!stat.isFile())throw new Error('WORKSPACE_PROTECTED_SOURCE_TYPE');digest.update(JSON.stringify([stat.mode,stat.nlink]));digest.update(await readFile(absolute));}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;digest.update('missing');}}
   return digest.digest('hex');
 }
 interface Active {task:ManagedTask;identity:ExecutionIdentity;permit:ResourcePermit;record?:WorkspaceRecord;unregister?:()=>void}

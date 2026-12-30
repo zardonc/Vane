@@ -6,7 +6,10 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { sameExecutionIdentity, type ExecutionIdentity, type OwnedRuntime, type RuntimePlatformPort } from '@vane/agent-gateway';
 import type { RuntimeStore } from '../store/runtime-store.js';
+import type { ManagedTask } from '../tasks/task-service.js';
 import type { SetupPlan, WorkspaceConfirmation, WorkspacePort, WorkspacePrepare, WorkspaceRecord } from './types.js';
+import type { DeliveryRecord } from './delivery-types.js';
+import { stoppedProof, git as privateGit } from './delivery-git.js';
 
 const execute=promisify(execFile),digest=(value:string)=>createHash('sha256').update(value).digest('hex');
 export interface WorkspaceLease { release():Promise<void>; onLost(listener:()=>void):void }
@@ -55,6 +58,7 @@ async function atomic(path:string,value:WorkspaceRecord){
 /** Five-step preparation backed by the daemon's durable RuntimeStore. No Agent dispatch is inferred. */
 export class WorkspaceService implements WorkspacePort {
   private readonly leases=new Map<string,WorkspaceLease>();
+  private readonly stopped=new Map<string,ExecutionIdentity>();
   private readonly active=new Set<string>();
   private readonly lost=new Set<string>();
   private readonly executionLost=new Map<string,Set<()=>void>>();
@@ -76,12 +80,13 @@ export class WorkspaceService implements WorkspacePort {
     const record=await this.reconcile(confirmation.workspaceId,signal);
     if(record.phase!=='ready'||record.ownership!=='managed'||record.mode!=='worktree'||!this.leases.has(record.id)
       ||record.cwd!==confirmation.cwd||record.baselineSha!==confirmation.baselineSha||record.cwd!==confirmation.writeBoundary
-      ||record.payload.execution&&record.payload.execution.phase!=='idle')throw new Error('WORKSPACE_EXECUTION_BLOCKED');
-    await this.verifyMutableIsolation(record);this.current(record);return record;
+      ||record.payload.execution&&record.payload.execution.phase!=='idle'||record.payload.delivery)throw new Error('WORKSPACE_EXECUTION_BLOCKED');
+    await this.verifyMutableIsolation(record);await this.verifyPins(record);this.current(record);return record;
   }
   async reserveExecution(record:WorkspaceRecord,identity:ExecutionIdentity,protectedDigest:string):Promise<WorkspaceRecord>{
     if(record.phase!=='ready'||record.taskId!==this.store.getTask(record.taskId)?.id||identity.workspaceId!==record.id
-      ||record.payload.execution&&record.payload.execution.phase!=='idle')throw new Error('WORKSPACE_EXECUTION_BLOCKED');
+      ||record.payload.execution&&record.payload.execution.phase!=='idle'||record.payload.delivery)throw new Error('WORKSPACE_EXECUTION_BLOCKED');
+    this.stopped.delete(record.id);
     return this.save(record,{ownerEpoch:identity.runEpoch,ownerIncarnation:identity.ownerIncarnation,runId:identity.runId,
       payload:{...record.payload,execution:{phase:'reserved',identity,protectedDigest}}},{identity,phase:'pending'});
   }
@@ -100,6 +105,47 @@ export class WorkspaceService implements WorkspacePort {
     await this.save(record,{phase:valid?'ready':'preserved',payload:{...record.payload,execution:{...record.payload.execution,phase:valid?'idle':'unknown'}},
       ...(valid?{}:{error:'WORKSPACE_EXECUTION_STOP_OR_DRIFT_UNCONFIRMED'})});
     if(!valid)throw new Error('WORKSPACE_EXECUTION_STOP_OR_DRIFT_UNCONFIRMED');
+    this.stopped.set(record.id,identity);
+  }
+  /** No persisted idle flag or caller boolean grants freeze/recycle authority. The live owner keeps its native lock. */
+  async assertStopped(record:WorkspaceRecord,owner:ExecutionIdentity):Promise<void>{
+    this.current(record);
+    if(record.payload.execution?.phase!=='idle'||!sameExecutionIdentity(record.payload.execution.identity,owner))throw new Error('WORKSPACE_PHYSICAL_STOP_REQUIRED');
+    const stopped=this.stopped.get(record.id);
+    if(!stopped){
+      // Reacquire the same permanent reservation before inspecting old native ownership. Never release it between proof and freeze.
+      await this.acquire(record);
+      if(!this.options.runtime||!record.payload.execution||!sameExecutionIdentity(record.payload.execution.identity,owner))throw new Error('WORKSPACE_PHYSICAL_STOP_REQUIRED');
+      await stoppedProof(this.options.runtime,join(record.controlRoot,'.meta','runtime',`${record.id}.json`),owner).catch(()=>{throw new Error('WORKSPACE_PHYSICAL_STOP_REQUIRED');});
+      this.stopped.set(record.id,owner);
+    }
+    if(!this.leases.has(record.id)||!this.stopped.has(record.id)||!sameExecutionIdentity(this.stopped.get(record.id)!,owner)
+      ||record.payload.execution?.phase!=='idle'||!sameExecutionIdentity(record.payload.execution.identity,owner))throw new Error('WORKSPACE_PHYSICAL_STOP_REQUIRED');
+    await this.verifyEntity(record);if(!await this.registered(record))throw new Error('WORKSPACE_BACKLINK_CHANGED');
+    await this.verifyPins(record);
+    if(JSON.stringify(JSON.parse(await readFile(this.sidecar(record),'utf8')))!==JSON.stringify(record))throw new Error('WORKSPACE_SIDECAR_CHANGED');
+  }
+  async saveDelivery(record:WorkspaceRecord,delivery:DeliveryRecord,phase:WorkspaceRecord['phase']=record.phase):Promise<WorkspaceRecord>{
+    if(!this.leases.has(record.id))throw new Error('WORKSPACE_PHYSICAL_STOP_REQUIRED');
+    return this.save(record,{phase,payload:{...record.payload,delivery}});
+  }
+  async saveDeliveryTask(record:WorkspaceRecord,delivery:DeliveryRecord,task:ManagedTask,nextTask:ManagedTask):Promise<WorkspaceRecord>{
+    this.current(record);if(!this.leases.has(record.id))throw new Error('WORKSPACE_PHYSICAL_STOP_REQUIRED');
+    const next={...record,payload:{...record.payload,delivery}};await atomic(this.sidecar(record),next);
+    if(!this.store.casWorkspaceTask(record,next,task,nextTask))throw new Error('DELIVERY_TASK_CAS_FAILED');return next;
+  }
+  async refreshStopped(record:WorkspaceRecord,owner:ExecutionIdentity){
+    await this.assertStopped(record,owner);if(!this.options.runtime)throw new Error('WORKSPACE_PHYSICAL_STOP_REQUIRED');
+    await stoppedProof(this.options.runtime,join(record.controlRoot,'.meta','runtime',`${record.id}.json`),owner);
+  }
+  async withGitLock<T>(record:WorkspaceRecord,action:()=>Promise<T>):Promise<T>{
+    const lease=await this.options.locks.acquire(record.commonDir);
+    try{this.current(record);return await action();}finally{await lease.release();}
+  }
+  /** Called only after Git confirmed managed unregister; permanent reservation entities are never deleted. */
+  async releaseRemoved(record:WorkspaceRecord):Promise<void>{
+    this.current(record);if(record.phase!=='removed')throw new Error('WORKSPACE_NOT_REMOVED');
+    const lease=this.leases.get(record.id);if(lease){await lease.release();this.leases.delete(record.id);}this.stopped.delete(record.id);
   }
   private sidecar(record:WorkspaceRecord){return join(record.controlRoot,'.meta','workspaces',`${record.id}.json`);}
   private current(record:WorkspaceRecord){
@@ -180,6 +226,7 @@ export class WorkspaceService implements WorkspacePort {
     await noLinks(record.cwd);const marker=join(record.cwd,'.git');
     if(!await exists(marker)||!(await lstat(marker)).isFile())throw new Error('WORKSPACE_UNKNOWN_DIRECTORY');
     const common=await realpath(resolve(record.cwd,(await git(record.cwd,['rev-parse','--git-common-dir'],signal)).trim()));
+    if((await optionalGit(record.cwd,['symbolic-ref','--quiet','HEAD'],signal)).trim())throw new Error('WORKSPACE_USER_BRANCH_ATTACHED');
     if(common!==record.commonDir||(await git(record.cwd,['rev-parse','HEAD'],signal)).trim()!==record.baselineSha)throw new Error('WORKSPACE_BACKLINK_OR_HEAD_CHANGED');
     const inventory=await git(record.sourceCwd,['worktree','list','--porcelain','-z'],signal);
     if(!inventory.split('\0').includes(`worktree ${record.cwd.replaceAll('\\','/')}`)&&!inventory.split('\0').includes(`worktree ${record.cwd}`))throw new Error('WORKSPACE_REGISTRATION_UNKNOWN');
@@ -190,8 +237,15 @@ export class WorkspaceService implements WorkspacePort {
   }
   private async pin(record:WorkspaceRecord,name:string,signal?:AbortSignal){
     const ref=`refs/vane/${name}`,existing=(await optionalGit(record.sourceCwd,['rev-parse','--verify','--quiet',ref],signal)).trim();
+    await noLinks(join(record.commonDir,ref));if((await optionalGit(record.sourceCwd,['symbolic-ref','--quiet',ref],signal)).trim())throw new Error('WORKSPACE_PIN_CHANGED');
     if(existing&&existing!==record.baselineSha)throw new Error('WORKSPACE_PIN_CHANGED');
-    if(!existing)await git(record.sourceCwd,['update-ref',ref,record.baselineSha,'0'.repeat(record.baselineSha.length)],signal);
+    if(!existing)await privateGit(record.sourceCwd,['update-ref','--no-deref','--stdin'],Buffer.from(`create ${ref} ${record.baselineSha}\n`),undefined,signal);
+  }
+  private async verifyPins(record:WorkspaceRecord){
+    for(const ref of [`refs/vane/baselines/${record.lastOpId}`,`refs/vane/runs/${record.id}`])
+      {await noLinks(join(record.commonDir,ref));if((await optionalGit(record.sourceCwd,['symbolic-ref','--quiet',ref])).trim()
+        ||(await optionalGit(record.sourceCwd,['rev-parse','--verify','--quiet',ref])).trim()!==record.baselineSha)throw new Error('WORKSPACE_PIN_CHANGED');}
+    if((await git(record.sourceCwd,['cat-file','-t',record.baselineSha])).trim()!=='commit')throw new Error('WORKSPACE_PIN_UNREACHABLE');
   }
   private async materialize(record:WorkspaceRecord,signal?:AbortSignal){
     // Refuse foreign/changed files at every partial checkout replay. Git hashes normalize supported EOLs.
@@ -257,7 +311,7 @@ export class WorkspaceService implements WorkspacePort {
       if(recovery&&record.setupStatus!=='unknown'&&record.phase!=='setup_running'&&!record.payload.execution)record=await this.save(record,{ownerEpoch:record.ownerEpoch+1});
       if(record.ownership==='external')return await this.save(record,{phase:'preserved',directoryIdentity:await identity(record.cwd),error:'WORKSPACE_EXTERNAL_OBSERVATION_ONLY'});
       if(record.setupStatus==='unknown'||record.phase==='setup_running')return await this.reconcileSetup(record,signal);
-      if(record.phase==='preserved')return record;
+      if(record.phase==='preserved'||record.phase==='cleanup_pending'||record.phase==='removed')return record;
       if(record.phase==='ready'){await this.verifyEntity(record);if(!await this.registered(record,signal))throw new Error('WORKSPACE_DIRECTORY_MISSING');return record;}
       if(record.phase==='intent')record=await this.save(record,{phase:'occupied'});
       if(record.phase==='occupied'){

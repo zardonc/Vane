@@ -84,7 +84,7 @@ function TaskControls({knowledge}:{knowledge:NonNullable<TaskView['knowledge']>}
       {task.primaryAction==='waiting_human'?<><p>{task.waitingHuman?.description}</p><button onClick={()=>act(task,'answer',{identity:task.dispatch!.identity,requestId:task.waitingHuman!.requestId,decision:'allow'})}>Allow requested action</button>
         <button onClick={()=>act(task,'answer',{identity:task.dispatch!.identity,requestId:task.waitingHuman!.requestId,decision:'deny'})}>Deny requested action</button></>:null}
       {(task.primaryAction==='in_review'||task.primaryAction==='paused')?<button disabled={!reason.trim()||task.resource.status!=='idle'||!task.dispatch||task.turns>=task.quotas.turns||task.elapsedMs>=task.quotas.wallClockMs} onClick={()=>act(task,'continue',{identity:task.dispatch!.identity,reason})}>Continue with constraints</button>:null}
-      {task.primaryAction==='in_review'?<><button disabled={!reason.trim()} onClick={()=>act(task,'review',{identity:task.dispatch!.identity,decision:'accept',note:reason})}>Accept reviewed task</button>
+      {task.primaryAction==='in_review'?<>{task.workspace.mode!=='worktree'?<button disabled={!reason.trim()} onClick={()=>act(task,'review',{identity:task.dispatch!.identity,decision:'accept',note:reason})}>Accept reviewed task</button>:<p>Approve the delivery manifest below.</p>}
         <button disabled={!reason.trim()} onClick={()=>act(task,'review',{identity:task.dispatch!.identity,decision:'revise',note:reason,recordObservation:recordRejection})}>Request changes</button></>:null}
       {task.dispatch&&task.resource.status==='idle'&&!['done','canceled'].includes(task.state)&&task.primaryAction!=='recovery'?<button disabled={!reason.trim()} onClick={()=>act(task,'budget',{
         identity:task.dispatch!.identity,reason,turns:task.quotas.turns+1,wallClockMs:task.quotas.wallClockMs+60000,automaticContinuations:task.quotas.automaticContinuations+1})}>Grant one more round & minute</button>:null}
@@ -104,10 +104,30 @@ function TaskControls({knowledge}:{knowledge:NonNullable<TaskView['knowledge']>}
           <button disabled={workspace.phase!=='ready'||task.resource.status!=='idle'||!!task.dispatch} onClick={()=>{void client.request(`/api/tasks/${task.id}/workspace`,{
             workspaceId:workspace.id,cwd:workspace.cwd,baselineSha:workspace.baselineSha,writeBoundary:workspace.cwd}).then(load).catch(report);}}>Confirm directory, baseline & code write boundary</button>
           <button onClick={()=>{void client.request(`/api/workspaces/${workspace.id}/reconcile`,{}).then(loadWorkspaces).catch(report);}}>Reconcile preparation</button>
+          <DeliveryControls workspace={workspace} task={task} reload={()=>{void load();void loadWorkspaces();}}/>
         </li>)}</ul></details>
       <div className="vane-handoff"><details><summary>Substrate evidence & verification levels</summary><pre>{JSON.stringify(task.handoff.verified,null,2)}</pre></details>
         <details><summary>Unverified Agent claims</summary><pre>{task.handoff.claims.join('\n')}</pre></details>
         <details><summary>Unresolved issues & new constraints</summary><pre>{task.handoff.unresolved.join('\n')}</pre></details></div></li>)}</ul></details>;
+}
+function DeliveryControls({workspace,task,reload}:{workspace:WorkspaceRecord;task:TaskView;reload:()=>void}){
+  const {client,report}=useWorkbench(),delivery=workspace.payload.delivery;
+  const [targetRef,setTargetRef]=useState('refs/heads/main'),[targetSha,setTargetSha]=useState(workspace.baseHeadSha);
+  const [command,setCommand]=useState(''),[args,setArgs]=useState('[]'),[note,setNote]=useState(''),[busy,setBusy]=useState(false);
+  const invoke=(action:string,payload:unknown)=>{setBusy(true);void client.request(`/api/workspaces/${workspace.id}/${action}`,payload).then(reload).catch(report).finally(()=>setBusy(false));};
+  const identity=task.dispatch?.identity,bound={identity,manifestSha256:delivery?.manifestSha256};
+  return <details><summary>Frozen delivery · {delivery?.phase??'not frozen'}</summary>
+    {delivery?<><p>Baseline {delivery.manifest?.baselineSha}<br/>Result {delivery.manifest?.resultSha}<br/>Target {delivery.manifest?.targetSha}</p>
+      <p>{delivery.branch??'Baseline patch awaits delivery'} · command exit {delivery.candidate?.exitCode??'unverified'}</p><small>Manifest {delivery.manifestSha256}</small>{delivery.error?<p>{delivery.error}</p>:null}
+      {delivery.phase==='frozen'?<><label>Verification command<input value={command} onChange={e=>setCommand(e.target.value)}/></label><label>Arguments (JSON array)<input value={args} onChange={e=>setArgs(e.target.value)}/></label>
+        <button disabled={busy||!identity||!command} onClick={()=>{try{invoke('verify',{...bound,command,args:JSON.parse(args)});}catch(error){report(error);}}}>Verify actual candidate</button></>:null}
+      {['verified','pending'].includes(delivery.phase)?<><label>Delivery approval note<input value={note} onChange={e=>setNote(e.target.value)}/></label>
+        <button disabled={busy||!identity||!note.trim()} onClick={()=>invoke('approve',{...bound,note})}>Approve this manifest</button></>:null}
+      <button disabled={busy} onClick={()=>invoke('cleanup',{})}>Check retention</button>
+      {delivery.phase==='cleanup_pending'?<button disabled={busy||!identity} onClick={()=>invoke('recycle',{...bound,authorization:'recycle_verified_workspace'})}>Authorize verified Workspace recycle</button>:null}
+    </>:<><label>Target ref<input value={targetRef} onChange={e=>setTargetRef(e.target.value)}/></label><label>Exact target commit<input value={targetSha} onChange={e=>setTargetSha(e.target.value)}/></label>
+      <button disabled={busy||!identity||task.resource.status!=='idle'||task.stopStatus!=='confirmed'} onClick={()=>invoke('freeze',{identity,artifactId:crypto.randomUUID(),targetRef,targetSha})}>Freeze stopped result</button></>}
+  </details>;
 }
 function InitializationControls({reload}:{reload:()=>Promise<void>}){
   const {client,selected,projects,report}=useWorkbench();const [tasks,setTasks]=useState<readonly TaskView[]>([]),[taskId,setTaskId]=useState('');

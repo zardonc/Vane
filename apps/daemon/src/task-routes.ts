@@ -10,6 +10,7 @@ import { identitySchema, triggerMetaSchema } from './request-schemas.js';
 import { taskKnowledgeSchema } from './context-input.js';
 
 const createTaskSchema = z.object({
+  deliveryContract:z.enum(['branch','baseline_patch']).default('branch'),
   projectId: z.string(), runnerId: z.string(), goal: z.string().min(1).max(16000),
   knowledge: taskKnowledgeSchema.optional(),
   acceptance: z.array(z.string().max(4000)).max(32).default([]),

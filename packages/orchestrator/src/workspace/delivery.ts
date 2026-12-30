@@ -1,0 +1,336 @@
+import { randomUUID } from 'node:crypto';
+import { lstat, mkdir, readFile, realpath } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
+import { sameExecutionIdentity, type OwnedRuntime, type ExecutionIdentity } from '@vane/agent-gateway';
+import type { RuntimeStore } from '../store/runtime-store.js';
+import type { ManagedTask } from '../tasks/task-service.js';
+import type { ResourceCoordinator } from '../resources/coordinator.js';
+import type { WorkspaceService } from './service.js';
+import type { WorkspaceRecord } from './types.js';
+import type { ArtifactFile, ArtifactManifest, CandidateReceipt, DeliveryOptions, DeliveryRecord, FreezeRequest, VerifyRequest } from './delivery-types.js';
+import { assertObject, diskDigest, git, hash, noLinks, stoppedProof, text, writeSynced } from './delivery-git.js';
+import { protectedGitDigest } from './dispatch.js';
+
+export function requirementsDigest(task:ManagedTask){return hash(JSON.stringify([task.goal,task.acceptance,task.requirementRevision,task.deliveryContract??'branch',task.cwd,task.workspace]));}
+/** Durable delivery operations use the existing Workspace payload, native ownership and Task lifecycle. */
+export class DeliveryService {
+  private readonly active=new Set<string>();
+  private readonly operations=new Set<Promise<unknown>>();
+  private readonly runtimes=new Map<string,OwnedRuntime>();
+  private readonly verifyPermits=new Map<string,{permit:Awaited<ReturnType<ResourceCoordinator['acquire']>>;ownerToken:string}>();
+  private readonly starts=new Map<string,{recordPath:string;identity:ExecutionIdentity}>();
+  constructor(private readonly store:RuntimeStore,private readonly workspaces:WorkspaceService,private readonly resources:ResourceCoordinator,private readonly options:DeliveryOptions){}
+  get(workspaceId:string){return this.workspaces.get(workspaceId)?.payload.delivery;}
+  private exclusive<T>(workspaceId:string,action:()=>Promise<T>):Promise<T>{
+    if(this.active.has(workspaceId))return Promise.reject(new Error('DELIVERY_OPERATION_UNRESOLVED'));
+    this.active.add(workspaceId);const operation=action().finally(()=>{this.active.delete(workspaceId);this.operations.delete(operation);});this.operations.add(operation);return operation;
+  }
+  private require(id:string){const record=this.workspaces.get(id);if(!record||record.ownership!=='managed'||record.mode!=='worktree')throw new Error('DELIVERY_MANAGED_WORKSPACE_REQUIRED');return record;}
+  private task(record:WorkspaceRecord,identity:FreezeRequest['identity']){
+    const task=this.store.getTask(record.taskId) as ManagedTask|undefined,run=this.store.getRun(identity.runId);
+    if(!task||!run||run.taskId!==task.id||!sameExecutionIdentity(run.identity,identity)||!task.dispatch||!sameExecutionIdentity(task.dispatch.identity,identity)
+      ||task.requirementRevision!==identity.requirementRevision||task.cwd!==record.cwd||task.workspace.confirmation?.baselineSha!==record.baselineSha
+      ||task.workspace.confirmation.workspaceId!==record.id||task.workspace.confirmation.writeBoundary!==record.cwd)throw new Error('DELIVERY_STALE_IDENTITY');
+    return task;
+  }
+  private async save(record:WorkspaceRecord,delivery:DeliveryRecord,phase:WorkspaceRecord['phase']=record.phase){return this.workspaces.saveDelivery(record,delivery,phase);}
+  async freeze(request:FreezeRequest):Promise<DeliveryRecord>{
+    return this.exclusive(request.workspaceId,()=>this.freezeOwned(request));
+  }
+  private async freezeOwned(request:FreezeRequest):Promise<DeliveryRecord>{
+    if(!/^[a-zA-Z0-9_-]{1,64}$/.test(request.artifactId)||!/^refs\/heads\/[a-zA-Z0-9_./-]+$/.test(request.targetRef)||!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(request.targetSha))throw new Error('DELIVERY_INVALID_TARGET');
+    let record=this.require(request.workspaceId);await this.workspaces.assertStopped(record,request.identity);
+    if(record.payload.delivery)throw new Error('DELIVERY_OPERATION_UNRESOLVED');
+    const task=this.task(record,request.identity),requirements=requirementsDigest(task);
+    if(task.resource.status!=='idle'||task.stopStatus!=='confirmed'||['done','canceled'].includes(task.state))throw new Error('DELIVERY_TASK_BLOCKED');
+    await git(record.sourceCwd,['check-ref-format',request.targetRef]);
+    if(await text(record.sourceCwd,['rev-parse',request.targetRef])!==request.targetSha)throw new Error('DELIVERY_TARGET_CHANGED');
+    const directory=join(record.controlRoot,'.meta','artifacts',request.artifactId);
+    let delivery:DeliveryRecord={artifactId:request.artifactId,operationId:randomUUID(),phase:'freezing',directory,identity:request.identity};
+    try{
+      await noLinks(directory);await mkdir(dirname(directory),{recursive:true});await mkdir(directory);
+      record=await this.save(record,delivery);
+      const before=await diskDigest(record.cwd),protectedBefore=await protectedGitDigest(record);
+      const protectedMetadataDigest=await protectedGitDigest(record,[],true);
+      if(protectedBefore!==record.payload.execution?.protectedDigest)throw new Error('DELIVERY_PROTECTED_DRIFT');
+      const actualIndex=await text(record.cwd,['rev-parse','--git-path','index']);
+      await noLinks(resolve(record.cwd,actualIndex));if(!(await lstat(resolve(record.cwd,actualIndex))).isFile())throw new Error('DELIVERY_INDEX_UNVERIFIED');
+      const indexBytes=hash(await readFile(resolve(record.cwd,actualIndex)));
+      await this.options.checkpoint?.('intent',delivery);
+      const baseline=(await git(record.sourceCwd,['ls-tree','-r','-z',record.baselineSha])).toString('utf8').split('\0').filter(Boolean);
+      const entries=new Map(baseline.map(line=>{const split=line.indexOf('\t');return [line.slice(split+1),line.slice(0,split).split(' ')];}));
+      const untracked=(await git(record.cwd,['ls-files','--others','--exclude-standard','-z'])).toString('utf8').split('\0').filter(Boolean);
+      const stage=join(directory,'files');await mkdir(stage);
+      const update: string[]=[];
+      const indexModes=new Map((await git(record.cwd,['ls-files','--stage','-z'])).toString().split('\0').filter(Boolean).map(line=>{const split=line.indexOf('\t');return [line.slice(split+1),line.slice(0,split).split(' ')[0]!];}));
+      const paths=[...new Set([...entries.keys(),...indexModes.keys(),...untracked])].sort();this.uniquePaths(paths);
+      for(const path of paths){
+        if(path.split('/').some(part=>part==='.git'||part.startsWith('.vane'))||record.payload.configuration?.includes(path))continue;
+        try{await git(record.cwd,['check-ignore','--no-index','--quiet','--',path]);continue;}catch(error){if((error as {code?:number}).code!==1)throw error;}
+        const source=join(record.cwd,path);await noLinks(source);let stat;
+        try{stat=await lstat(source);}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;update.push(`0 ${'0'.repeat(record.baselineSha.length)}\t${path}\0`);continue;}
+        if(!stat.isFile()||stat.nlink!==1)throw new Error('DELIVERY_TYPE_UNVERIFIED');
+        if(stat.size>64*1024*1024)throw new Error('DELIVERY_CAPACITY_EXCEEDED');
+        const bytes=await readFile(source),destination=join(stage,path);await mkdir(dirname(destination),{recursive:true});await writeSynced(destination,bytes);
+        const mode=process.platform==='win32'?(indexModes.get(path)??entries.get(path)?.[0]??'100644'):(stat.mode&0o111?'100755':'100644');
+        if(mode!=='100644'&&mode!=='100755')throw new Error('DELIVERY_TYPE_UNVERIFIED');
+        const object=await text(record.sourceCwd,['hash-object','-w','--stdin'],bytes);update.push(`${mode} ${object}\t${path}\0`);
+      }
+      await this.options.checkpoint?.('staged',delivery);
+      const index=join(directory,'index');await git(record.sourceCwd,['read-tree',record.baselineSha],undefined,index);
+      await git(record.sourceCwd,['update-index','-z','--index-info'],Buffer.from(update.join('')),index);
+      const resultTree=await text(record.sourceCwd,['write-tree'],undefined,index),resultSha=await text(record.sourceCwd,['commit-tree',resultTree,'-p',record.baselineSha],Buffer.from(`Vane artifact ${request.artifactId}\n`));
+      await this.supportedTree(record.sourceCwd,resultTree);
+      const files:ArtifactFile[]=[];
+      for(const line of (await git(record.sourceCwd,['ls-tree','-r','-z',resultTree])).toString().split('\0').filter(Boolean)){
+        const split=line.indexOf('\t'),path=line.slice(split+1),[mode,type,objectSha]=line.slice(0,split).split(' ');if(type!=='blob')throw new Error('DELIVERY_TYPE_UNVERIFIED');
+        const bytes=await git(record.sourceCwd,['cat-file','blob',objectSha!]);assertObject('blob',bytes,objectSha!);files.push({path,mode:mode!,objectSha:objectSha!,sha256:hash(bytes),size:bytes.length});
+      }
+      const patch=await git(record.sourceCwd,['diff','--no-ext-diff','--no-textconv','--binary','--full-index',record.baselineSha,resultSha,'--']);await writeSynced(join(directory,'baseline.patch'),patch);
+      await this.workspaces.assertStopped(record,request.identity);
+      if(before!==await diskDigest(record.cwd)||indexBytes!==hash(await readFile(resolve(record.cwd,actualIndex)))||protectedBefore!==await protectedGitDigest(record))throw new Error('DELIVERY_SOURCE_CHANGED');
+      if(requirements!==requirementsDigest(this.task(record,request.identity)))throw new Error('DELIVERY_REQUIREMENTS_CHANGED');
+      const manifest:ArtifactManifest={schema:1,artifactId:request.artifactId,workspaceId:record.id,taskId:task.id,identity:request.identity,baselineSha:record.baselineSha,resultTree,resultSha,targetRef:request.targetRef,targetSha:request.targetSha,
+        requirementRevision:task.requirementRevision,requirementsDigest:requirements,contract:task.deliveryContract??'branch',files,patchSha256:hash(patch),diskDigest:before,createdAt:Date.now()};
+      const bytes=JSON.stringify(manifest);await writeSynced(join(directory,'manifest.json'),bytes);delivery={...delivery,manifest,manifestSha256:hash(bytes)};
+      await this.options.checkpoint?.('before_pin',delivery);
+      await this.workspaces.assertStopped(record,request.identity);
+      if(before!==await diskDigest(record.cwd)||indexBytes!==hash(await readFile(resolve(record.cwd,actualIndex)))||protectedBefore!==await protectedGitDigest(record))throw new Error('DELIVERY_SOURCE_CHANGED');
+      await this.workspaces.withGitLock(record,async()=>{
+        if(protectedMetadataDigest!==await protectedGitDigest(record,[],true)||request.targetSha!==await text(record.sourceCwd,['rev-parse',request.targetRef]))throw new Error('DELIVERY_TARGET_OR_PROTECTED_DRIFT');
+        await git(record.sourceCwd,['update-ref','--no-deref','--stdin'],Buffer.from(`start\nverify ${request.targetRef} ${request.targetSha}\nverify refs/vane/baselines/${record.lastOpId} ${record.baselineSha}\nverify refs/vane/runs/${record.id} ${record.baselineSha}\ncreate refs/vane/artifacts/${request.artifactId} ${resultSha}\nprepare\ncommit\n`));
+      });
+      delivery={...delivery,phase:'frozen',protectedDigest:protectedBefore,protectedMetadataDigest};await this.publish(record,delivery);return delivery;
+    }catch(error){delivery={...delivery,phase:'preserved',error:error instanceof Error?error.message:'DELIVERY_FREEZE_FAILED'};
+      if(record.payload.delivery)await this.save(record,delivery,'preserved');throw error;
+    }
+  }
+  private declared(delivery:DeliveryRecord){return [`refs/vane/artifacts/${delivery.artifactId}`,`refs/vane/candidates/${delivery.artifactId}`,...(delivery.branch?[delivery.branch]:[])];}
+  private uniquePaths(paths:readonly string[]){
+    const keys=paths.map(path=>process.platform==='win32'?path.normalize('NFC').toLowerCase():path.normalize('NFC'));
+    if(new Set(keys).size!==keys.length)throw new Error('DELIVERY_PATH_COLLISION');
+  }
+  private async directRef(record:WorkspaceRecord,ref:string){
+    await noLinks(join(record.commonDir,ref));try{await git(record.sourceCwd,['symbolic-ref','--quiet',ref]);throw new Error('DELIVERY_REF_NOT_DIRECT');}
+    catch(error){if((error as {code?:number}).code!==1)throw error;}
+  }
+  private async supportedTree(source:string,tree:string){
+    await this.treeObjects(source,tree);
+    const entries=(await git(source,['ls-tree','-r','-z',tree])).toString().split('\0').filter(Boolean);
+    if(entries.some(line=>!line.startsWith('100644 blob ')&&!line.startsWith('100755 blob ')))throw new Error('DELIVERY_TYPE_UNVERIFIED');
+    const paths=entries.map(line=>line.slice(line.indexOf('\t')+1));
+    this.uniquePaths(paths);
+    for(let offset=0;offset<paths.length;offset+=100){
+      const attributes=(await git(source,['check-attr',`--source=${tree}`,'-z','--all','--',...paths.slice(offset,offset+100)])).toString().split('\0');
+      for(let index=0;index+2<attributes.length;index+=3)if(['filter','working-tree-encoding'].includes(attributes[index+1]!)&&!['unset','unspecified'].includes(attributes[index+2]!))throw new Error('DELIVERY_FILTER_UNVERIFIED');
+    }
+  }
+  private async treeObjects(source:string,tree:string){
+    assertObject('tree',await git(source,['cat-file','tree',tree]),tree);
+    for(const line of (await git(source,['ls-tree','-r','-t','-z',tree])).toString().split('\0').filter(Boolean)){
+      const metadata=line.slice(0,line.indexOf('\t')).split(' ');if(metadata[1]==='tree')assertObject('tree',await git(source,['cat-file','tree',metadata[2]!]),metadata[2]!);
+    }
+  }
+  private async metadata(record:WorkspaceRecord,delivery:DeliveryRecord){
+    if(delivery.protectedMetadataDigest!==await protectedGitDigest(record,this.declared(delivery),true))throw new Error('DELIVERY_PROTECTED_DRIFT');
+    if(await text(record.sourceCwd,['rev-parse',`refs/vane/artifacts/${delivery.artifactId}`])!==delivery.manifest!.resultSha)throw new Error('DELIVERY_ARTIFACT_UNREACHABLE');
+    await this.directRef(record,`refs/vane/artifacts/${delivery.artifactId}`);
+  }
+  private async verifyArtifact(record:WorkspaceRecord,expected:string):Promise<DeliveryRecord>{
+    const delivery=record.payload.delivery,manifest=delivery?.manifest;
+    if(!delivery||!manifest||delivery.manifestSha256!==expected)throw new Error('DELIVERY_STALE_MANIFEST');
+    await noLinks(delivery.directory);
+    if(hash(await readFile(join(delivery.directory,'manifest.json')))!==expected||hash(JSON.stringify(manifest))!==expected
+      ||hash(await readFile(join(delivery.directory,'baseline.patch')))!==manifest.patchSha256)throw new Error('DELIVERY_ARTIFACT_TAMPERED');
+    const task=this.task(record,delivery.identity);
+    if(requirementsDigest(task)!==manifest.requirementsDigest)throw new Error('DELIVERY_REQUIREMENTS_CHANGED');
+    if(await text(record.sourceCwd,['rev-parse',`refs/vane/artifacts/${delivery.artifactId}`])!==manifest.resultSha)throw new Error('DELIVERY_ARTIFACT_UNREACHABLE');
+    await this.directRef(record,`refs/vane/artifacts/${delivery.artifactId}`);
+    try{
+    assertObject('commit',await git(record.sourceCwd,['cat-file','commit',manifest.resultSha]),manifest.resultSha);
+    await this.treeObjects(record.sourceCwd,manifest.resultTree);
+    if(await text(record.sourceCwd,['rev-parse',`${manifest.resultSha}^{tree}`])!==manifest.resultTree)throw new Error('DELIVERY_ARTIFACT_TAMPERED');
+    const expectedEntries=manifest.files.map(file=>`${file.mode} blob ${file.objectSha}\t${file.path}\0`).join('');
+    if((await git(record.sourceCwd,['ls-tree','-r','-z',manifest.resultTree])).toString()!==expectedEntries)throw new Error('DELIVERY_ARTIFACT_TAMPERED');
+    for(const file of manifest.files){const bytes=await git(record.sourceCwd,['cat-file','blob',file.objectSha]);assertObject('blob',bytes,file.objectSha);if(hash(bytes)!==file.sha256||bytes.length!==file.size)throw new Error('DELIVERY_ARTIFACT_TAMPERED');}
+    }catch(error){throw new Error('DELIVERY_ARTIFACT_TAMPERED',{cause:error});}
+    if(delivery.protectedDigest!==await protectedGitDigest(record,this.declared(delivery)))throw new Error('DELIVERY_PROTECTED_DRIFT');
+    return delivery;
+  }
+  private async publish(record:WorkspaceRecord,delivery:DeliveryRecord){
+    const task=this.task(record,delivery.identity);
+    if(delivery.manifest&&requirementsDigest(task)!==delivery.manifest.requirementsDigest)throw new Error('DELIVERY_REQUIREMENTS_CHANGED');
+    const receipt={kind:'artifact_delivery',artifactId:delivery.artifactId,manifestSha256:delivery.manifestSha256,baselineSha:delivery.manifest?.baselineSha,resultSha:delivery.manifest?.resultSha,
+      targetSha:delivery.manifest?.targetSha,patchPath:join(delivery.directory,'baseline.patch'),manifestPath:join(delivery.directory,'manifest.json'),phase:delivery.phase,branch:delivery.branch,
+      exitCode:delivery.candidate?.exitCode??null,command:delivery.candidate?.command,identity:delivery.identity};
+    const next:ManagedTask={...task,state:'active',inReview:true,handoff:{...task.handoff,verified:[...task.handoff.verified,receipt],unresolved:[...task.handoff.unresolved.filter(note=>!note.startsWith(`Artifact ${delivery.artifactId}:`)),
+      `Artifact ${delivery.artifactId}: ${delivery.phase==='verified'?'Delivery version awaits explicit approval.':'Frozen baseline patch awaits the declared delivery contract and verification.'}`]}};
+    return this.workspaces.saveDeliveryTask(record,delivery,task,next);
+  }
+  private async candidateBytes(cwd:string,tree:string,source:string){
+    await noLinks(cwd);
+    await this.treeObjects(source,tree);
+    for(const line of (await git(source,['ls-tree','-r','-z',tree])).toString().split('\0').filter(Boolean)){
+      const split=line.indexOf('\t'),path=line.slice(split+1),[mode,type,sha]=line.slice(0,split).split(' ');const file=join(cwd,path);await noLinks(file);const stat=await lstat(file),bytes=await git(source,['cat-file','blob',sha!]);assertObject('blob',bytes,sha!);
+      if(type!=='blob'||!stat.isFile()||stat.nlink!==1||!Buffer.from(await readFile(file)).equals(bytes)||(process.platform!=='win32'&&(stat.mode&0o111? '100755':'100644')!==mode))throw new Error('DELIVERY_CANDIDATE_CHANGED');
+    }
+    if((await git(cwd,['ls-files','--others','--exclude-standard','-z'])).length)throw new Error('DELIVERY_CANDIDATE_CHANGED');
+  }
+  private async candidateEntity(record:WorkspaceRecord,candidate:CandidateReceipt){
+    await noLinks(join(candidate.cwd,'.git'));const marker=join(candidate.cwd,'.git');if(!(await lstat(marker)).isFile())throw new Error('DELIVERY_CANDIDATE_PRESERVED');
+    if(await realpath(resolve(candidate.cwd,await text(candidate.cwd,['rev-parse','--git-common-dir'])))!==record.commonDir)throw new Error('DELIVERY_CANDIDATE_PRESERVED');
+    const gitDir=await realpath(resolve(candidate.cwd,await text(candidate.cwd,['rev-parse','--git-dir'])));
+    if(await realpath((await readFile(join(gitDir,'gitdir'),'utf8')).trim())!==await realpath(marker)||await text(candidate.cwd,['rev-parse','HEAD'])!==candidate.commitSha)throw new Error('DELIVERY_CANDIDATE_PRESERVED');
+    try{await git(candidate.cwd,['symbolic-ref','--quiet','HEAD']);throw new Error('DELIVERY_CANDIDATE_USER_BRANCH');}catch(error){if((error as {code?:number}).code!==1)throw error;}
+  }
+  async verify(request:VerifyRequest):Promise<DeliveryRecord>{
+    return this.exclusive(request.workspaceId,()=>this.verifyOwned(request));
+  }
+  private async verifyOwned(request:VerifyRequest):Promise<DeliveryRecord>{
+    let record=this.require(request.workspaceId);await this.workspaces.assertStopped(record,request.identity);
+    let delivery=await this.verifyArtifact(record,request.manifestSha256);const manifest=delivery.manifest!;
+    if(!sameExecutionIdentity(delivery.identity,request.identity)||delivery.phase!=='frozen')throw new Error('DELIVERY_OPERATION_UNRESOLVED');
+    if(!await this.options.authorizeVerification?.(request,manifest))throw new Error('DELIVERY_VERIFICATION_APPROVAL_REQUIRED');
+    const ownerToken=delivery.operationId;
+    let permit:Awaited<ReturnType<ResourceCoordinator['acquire']>>|undefined;
+    try{
+      delivery={...delivery,phase:'verifying'};record=await this.save(record,delivery);
+      if(manifest.targetSha!==await text(record.sourceCwd,['rev-parse',manifest.targetRef]))throw new Error('DELIVERY_TARGET_CHANGED');
+      assertObject('commit',await git(record.sourceCwd,['cat-file','commit',manifest.targetSha]),manifest.targetSha);
+      await this.treeObjects(record.sourceCwd,await text(record.sourceCwd,['rev-parse',`${manifest.targetSha}^{tree}`]));
+      const index=join(delivery.directory,'candidate.index');await git(record.sourceCwd,['read-tree',manifest.targetSha],undefined,index);
+      const patch=await readFile(join(delivery.directory,'baseline.patch'));
+      if(patch.length)await git(record.sourceCwd,['apply','--cached','--binary','--whitespace=nowarn','-'],patch,index);
+      const treeSha=await text(record.sourceCwd,['write-tree'],undefined,index),commitSha=await text(record.sourceCwd,['commit-tree',treeSha,'-p',manifest.targetSha],Buffer.from(`Vane delivery ${delivery.artifactId}\n`));
+      if(manifest.targetSha===manifest.baselineSha&&treeSha!==manifest.resultTree)throw new Error('DELIVERY_REPLAY_RESULT_MISMATCH');
+      await this.supportedTree(record.sourceCwd,treeSha);
+      const cwd=join(delivery.directory,'candidate');
+      await this.verifyArtifact(record,request.manifestSha256);
+      await this.workspaces.withGitLock(record,async()=>{
+        await this.metadata(record,delivery);
+        await git(record.sourceCwd,['update-ref','--no-deref','--stdin'],Buffer.from(`create refs/vane/candidates/${delivery.artifactId} ${commitSha}\n`));
+        await git(record.sourceCwd,['worktree','add','--detach','--no-checkout',cwd,commitSha]);
+      });
+      await git(cwd,['-c','core.autocrlf=false','read-tree','--reset',commitSha]);await git(cwd,['-c','core.autocrlf=false','checkout-index','--all','--force']);
+      await this.candidateBytes(cwd,treeSha,record.sourceCwd);
+      permit=await this.resources.acquire({kind:'VerifySemaphore',key:'delivery',ownerToken,deadline:Date.now()+30000});
+      this.verifyPermits.set(record.id,{permit,ownerToken});
+      for(const name of ['.vane-tmp','.vane-cache','.vane-build','.vane-data'])await mkdir(join(cwd,name),{recursive:true});
+      const identity={...request.identity,runId:`verify-${delivery.operationId}`,expectedTurnId:`verify-${delivery.artifactId}`};
+      const recordPath=join(record.controlRoot,'.meta','runtime',`${identity.runId}.json`),physicalBefore=await lstat(cwd,{bigint:true});
+      delivery={...delivery,candidate:{cwd,targetSha:manifest.targetSha,treeSha,commitSha,command:request.command,args:request.args,exitCode:null,
+        evidence:{type:'starting',writerStopped:false,takeoverAllowed:false},diskDigest:await diskDigest(cwd),directoryIdentity:`${physicalBefore.dev}:${physicalBefore.ino}:${physicalBefore.birthtimeNs}`}};
+      record=await this.save(record,delivery);this.starts.set(record.id,{recordPath,identity});
+      const runtime=await this.options.runtime.start({operationId:identity.runId,ownerIncarnation:identity.ownerIncarnation,workspaceId:identity.workspaceId,executionIdentity:identity,
+        recordPath,command:request.command,args:request.args,cwd,mode:'cooperative',purpose:'engineering',
+        outputPath:join(delivery.directory,'verification.log'),discoveryRoots:[record.controlRoot],cliTemporaryPaths:[join(cwd,'.vane-tmp')],
+        env:{TMPDIR:join(cwd,'.vane-tmp'),TEMP:join(cwd,'.vane-tmp'),TMP:join(cwd,'.vane-tmp'),npm_config_cache:join(cwd,'.vane-cache'),XDG_CACHE_HOME:join(cwd,'.vane-cache'),CARGO_TARGET_DIR:join(cwd,'.vane-build'),VANE_WORKSPACE_DB:join(cwd,'.vane-data','workspace.db')}});
+      this.runtimes.set(record.id,runtime);await runtime.release();let evidence=await runtime.inspect(),exitCode=evidence.exitCode;const deadline=Date.now()+30000;
+      while(evidence.writerStopped!==true){
+        if(typeof exitCode==='number'||Date.now()>=deadline){runtime.fence();evidence=await runtime.stop({graceMs:200,deadlineMs:5000});break;}
+        await new Promise<void>(done=>setTimeout(done,20));evidence=await runtime.inspect();exitCode=evidence.exitCode;
+      }
+      const physical=await lstat(cwd,{bigint:true});
+      const candidate:CandidateReceipt={cwd,targetSha:manifest.targetSha,treeSha,commitSha,command:request.command,args:request.args,exitCode:typeof exitCode==='number'?exitCode:null,evidence,
+        diskDigest:await diskDigest(cwd),directoryIdentity:`${physical.dev}:${physical.ino}:${physical.birthtimeNs}`};
+      delivery={...delivery,candidate};
+      if(evidence.writerStopped!==true)throw new Error('DELIVERY_VERIFICATION_STOP_UNKNOWN');
+      await runtime.close();this.runtimes.delete(record.id);this.starts.delete(record.id);this.releaseVerify(record.id);permit=undefined;
+      if(exitCode!==0)throw new Error('DELIVERY_CANDIDATE_VALIDATION_FAILED');
+      await this.candidateBytes(cwd,treeSha,record.sourceCwd);await this.workspaces.assertStopped(record,request.identity);
+      await this.verifyArtifact(record,request.manifestSha256);
+      await this.options.checkpoint?.('before_branch',delivery);
+      await this.candidateBytes(cwd,treeSha,record.sourceCwd);
+      await this.verifyArtifact(record,request.manifestSha256);
+      assertObject('commit',await git(record.sourceCwd,['cat-file','commit',commitSha]),commitSha);await this.directRef(record,`refs/vane/candidates/${delivery.artifactId}`);
+      const branch=`refs/heads/vane/${record.taskId.replace(/[^a-zA-Z0-9_-]/g,'-').slice(0,48)}-${delivery.artifactId}`;
+      await this.workspaces.withGitLock(record,async()=>{
+        await this.metadata(record,delivery);
+        if(await text(record.sourceCwd,['rev-parse',manifest.targetRef])!==manifest.targetSha)throw new Error('DELIVERY_TARGET_CHANGED');
+        await git(record.sourceCwd,['update-ref','--no-deref','--stdin'],Buffer.from(`start\nverify ${manifest.targetRef} ${manifest.targetSha}\nverify refs/vane/artifacts/${delivery.artifactId} ${manifest.resultSha}\nverify refs/vane/candidates/${delivery.artifactId} ${commitSha}\ncreate ${branch} ${commitSha}\nprepare\ncommit\n`));
+      });
+      delivery={...delivery,branch,phase:'verified'};await this.publish(record,delivery);return delivery;
+    }catch(error){
+      const runtime=this.runtimes.get(record.id);if(runtime){runtime.fence();try{const evidence=await runtime.stop({graceMs:200,deadlineMs:5000});if(evidence.writerStopped===true){await runtime.close();this.runtimes.delete(record.id);this.starts.delete(record.id);}}catch{/* Unknown ownership retains reservation and Verify permit. */}}
+      delivery={...delivery,phase:'pending',error:error instanceof Error?error.message:'DELIVERY_VERIFICATION_FAILED'};
+      await this.publish(record,delivery);return delivery;
+    }finally{if(!this.runtimes.has(record.id)&&!this.starts.has(record.id))this.releaseVerify(record.id);}
+  }
+  async approve(request:{workspaceId:string;identity:FreezeRequest['identity'];manifestSha256:string;note:string}):Promise<DeliveryRecord>{
+    return this.exclusive(request.workspaceId,()=>this.approveOwned(request));
+  }
+  private async approveOwned(request:{workspaceId:string;identity:FreezeRequest['identity'];manifestSha256:string;note:string}):Promise<DeliveryRecord>{
+    const record=this.require(request.workspaceId);await this.workspaces.assertStopped(record,request.identity);
+    const delivery=await this.verifyArtifact(record,request.manifestSha256),manifest=delivery.manifest!;
+    if(!sameExecutionIdentity(request.identity,delivery.identity)||!request.note.trim())throw new Error('DELIVERY_STALE_IDENTITY');
+    if(delivery.phase!=='verified'&&!(manifest.contract==='baseline_patch'&&delivery.phase==='pending'&&!this.runtimes.has(record.id)&&(!delivery.candidate||delivery.candidate.evidence.writerStopped===true)))throw new Error('DELIVERY_CONTRACT_PENDING');
+    if(delivery.phase==='verified'&&(!delivery.branch||delivery.candidate?.exitCode!==0||delivery.candidate.evidence.writerStopped!==true
+      ||await text(record.sourceCwd,['rev-parse',delivery.branch])!==delivery.candidate.commitSha||await text(record.sourceCwd,['rev-parse',manifest.targetRef])!==manifest.targetSha))throw new Error('DELIVERY_CANDIDATE_CHANGED');
+    if(delivery.phase==='verified'){
+      const candidate=delivery.candidate!;await this.directRef(record,delivery.branch!);await this.directRef(record,`refs/vane/candidates/${delivery.artifactId}`);
+      if(await text(record.sourceCwd,['rev-parse',`refs/vane/candidates/${delivery.artifactId}`])!==candidate.commitSha)throw new Error('DELIVERY_CANDIDATE_CHANGED');
+      assertObject('commit',await git(record.sourceCwd,['cat-file','commit',candidate.commitSha]),candidate.commitSha);
+      if(await text(record.sourceCwd,['rev-parse',`${candidate.commitSha}^{tree}`])!==candidate.treeSha)throw new Error('DELIVERY_CANDIDATE_CHANGED');
+      await this.candidateEntity(record,candidate);await this.candidateBytes(candidate.cwd,candidate.treeSha,record.sourceCwd);
+      const physical=await lstat(candidate.cwd,{bigint:true});
+      if(candidate.directoryIdentity!==`${physical.dev}:${physical.ino}:${physical.birthtimeNs}`||candidate.diskDigest!==await diskDigest(candidate.cwd))throw new Error('DELIVERY_CANDIDATE_CHANGED');
+      const identity={...delivery.identity,runId:`verify-${delivery.operationId}`,expectedTurnId:`verify-${delivery.artifactId}`};
+      await stoppedProof(this.options.runtime,join(record.controlRoot,'.meta','runtime',`${identity.runId}.json`),identity);
+    }
+    const task=this.task(record,request.identity);if(task.resource.status!=='idle'||task.stopStatus!=='confirmed')throw new Error('DELIVERY_TASK_BLOCKED');
+    const approved:DeliveryRecord={...delivery,phase:'approved',approval:{identity:request.identity,manifestSha256:request.manifestSha256,note:request.note}};
+    await this.workspaces.saveDeliveryTask(record,approved,task,{...task,state:'done',inReview:false,handoff:{...task.handoff,
+      verified:[...task.handoff.verified,{kind:'artifact_delivery_approval',artifactId:delivery.artifactId,manifestSha256:request.manifestSha256,identity:request.identity,note:request.note,
+        contract:manifest.contract,branch:delivery.branch,exitCode:delivery.candidate?.exitCode??null}],unresolved:task.handoff.unresolved.filter(note=>!note.startsWith(`Artifact ${delivery.artifactId}:`))}});
+    this.store.putAttentionItem({id:`delivery:${delivery.operationId}`,taskId:task.id,data:{kind:'delivery_approval',...approved.approval}});return approved;
+  }
+  async markCleanup(workspaceId:string,now=Date.now()):Promise<DeliveryRecord>{
+    return this.exclusive(workspaceId,()=>this.markCleanupOwned(workspaceId,now));
+  }
+  private async markCleanupOwned(workspaceId:string,now:number):Promise<DeliveryRecord>{
+    this.require(workspaceId);const record=await this.workspaces.reconcile(workspaceId),delivery=record.payload.delivery;
+    if(!delivery?.manifest||!['frozen','verified','pending','approved','cleanup_pending'].includes(delivery.phase))throw new Error('DELIVERY_NOT_FROZEN');
+    if(!Number.isFinite(now)||now-delivery.manifest.createdAt<7*86400000||delivery.phase==='cleanup_pending')return delivery;
+    const next:DeliveryRecord={...delivery,priorPhase:delivery.phase,phase:'cleanup_pending'};
+    await this.save(record,next,'cleanup_pending');return next;
+  }
+  async recycle(request:{workspaceId:string;identity:FreezeRequest['identity'];manifestSha256:string;authorization:'recycle_verified_workspace'}):Promise<DeliveryRecord>{
+    return this.exclusive(request.workspaceId,()=>this.recycleOwned(request));
+  }
+  private async recycleOwned(request:{workspaceId:string;identity:FreezeRequest['identity'];manifestSha256:string;authorization:'recycle_verified_workspace'}):Promise<DeliveryRecord>{
+    let record=this.require(request.workspaceId);if(request.authorization!=='recycle_verified_workspace')throw new Error('DELIVERY_RECYCLE_AUTHORIZATION_REQUIRED');
+    await this.workspaces.refreshStopped(record,request.identity);let delivery=await this.verifyArtifact(record,request.manifestSha256);
+    if(!sameExecutionIdentity(delivery.identity,request.identity)||delivery.phase!=='cleanup_pending'||this.runtimes.has(record.id))throw new Error('DELIVERY_RECYCLE_BLOCKED');
+    if(this.workspaces.list().some(other=>other.id!==record.id&&other.commonDir===record.commonDir&&other.baselineSha===record.baselineSha&&other.phase!=='removed'))throw new Error('DELIVERY_SHARED_BASELINE_PRESERVED');
+    if(delivery.manifest!.diskDigest!==await diskDigest(record.cwd))throw new Error('DELIVERY_NEW_CHANGES_PRESERVED');
+    {
+      if(delivery.candidate){
+        const candidate=delivery.candidate;await noLinks(candidate.cwd);const physical=await lstat(candidate.cwd,{bigint:true});
+        await this.candidateEntity(record,candidate);
+        if(candidate.cwd!==join(delivery.directory,'candidate')||candidate.evidence.writerStopped!==true||candidate.diskDigest!==await diskDigest(candidate.cwd)
+          ||candidate.directoryIdentity!==`${physical.dev}:${physical.ino}:${physical.birthtimeNs}`||await text(candidate.cwd,['rev-parse','HEAD'])!==candidate.commitSha)throw new Error('DELIVERY_CANDIDATE_PRESERVED');
+        const identity={...delivery.identity,runId:`verify-${delivery.operationId}`,expectedTurnId:`verify-${delivery.artifactId}`};
+        await stoppedProof(this.options.runtime,join(record.controlRoot,'.meta','runtime',`${identity.runId}.json`),identity);
+      }
+      await this.options.checkpoint?.('before_recycle',delivery);
+      await this.workspaces.withGitLock(record,async()=>{
+        await this.workspaces.assertStopped(record,request.identity);await this.verifyArtifact(record,request.manifestSha256);
+        if(delivery.manifest!.diskDigest!==await diskDigest(record.cwd))throw new Error('DELIVERY_NEW_CHANGES_PRESERVED');
+        if(delivery.candidate){
+          if(delivery.candidate.diskDigest!==await diskDigest(delivery.candidate.cwd))throw new Error('DELIVERY_CANDIDATE_PRESERVED');
+          await git(record.sourceCwd,['worktree','remove','--force',delivery.candidate.cwd]);
+        }
+        await git(record.sourceCwd,['worktree','remove','--force',record.cwd]);
+        const inventory=await text(record.sourceCwd,['worktree','list','--porcelain']);
+        if(inventory.includes(`worktree ${record.cwd.replaceAll('\\','/')}`))throw new Error('DELIVERY_UNREGISTER_FAILED');
+      });
+      delivery={...delivery,phase:'removed'};record=await this.save(record,delivery,'removed');await this.workspaces.releaseRemoved(record);return delivery;
+    }
+  }
+  async close():Promise<void>{
+    await Promise.allSettled(this.operations);
+    for(const [id,runtime] of this.runtimes){runtime.fence();const evidence=await runtime.stop({graceMs:200,deadlineMs:5000});if(evidence.writerStopped!==true)throw new Error('DELIVERY_VERIFICATION_STOP_UNKNOWN');await runtime.close();this.runtimes.delete(id);this.starts.delete(id);this.releaseVerify(id);}
+    for(const [id,starting] of this.starts){await stoppedProof(this.options.runtime,starting.recordPath,starting.identity);this.starts.delete(id);this.releaseVerify(id);}
+  }
+  private releaseVerify(id:string){const held=this.verifyPermits.get(id);if(held){held.permit.release(held.ownerToken);this.verifyPermits.delete(id);}}
+}

@@ -12,3 +12,5 @@ export * from './workspace/types.js';
 export * from './workspace/service.js';
 export * from './resources/coordinator.js';
 export * from './workspace/dispatch.js';
+export * from './workspace/delivery-types.js';
+export * from './workspace/delivery.js';
