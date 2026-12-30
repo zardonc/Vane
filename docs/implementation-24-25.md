@@ -80,8 +80,10 @@ factory batches and backups are preserved. New knowledge requires x_vane/L2;
 L3 targets remain read-only. Knowledge keys are validated before proposal creation
 and again before approved replacement, including recovered historical proposals.
 Same-base different patches remain alternatives, and unapproved proposals never
-retire old cards. Different versions of one concept or candidates declaring the
-same override target remain inspectable alternatives. Independent complementary
+  retire old cards. Concept identity includes both pack and normalized relative path;
+  matching short names in different packs remain independent. Different versions of
+  one logical concept or candidates declaring the same explicit override target
+  remain inspectable alternatives. Independent complementary
 pitfalls sharing applicability scope can be retrieved and injected together;
 correctness is not inferred.
 

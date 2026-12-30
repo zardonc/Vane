@@ -130,9 +130,9 @@ function pitfallAlternatives(db:Database.Database,query:string,scope:KnowledgeSe
   for(const row of rows){
     const config=JSON.parse(row.config_json) as FreshnessConfig,key=JSON.stringify([row.pack_id,row.concept_id]),report=readFreshness(db,[row.pack_id,row.concept_id]);
     if(!report||overridden.has(key)||eligibilityReasons(config,report,query,scope).length)continue;
-    // Same-concept versions and declared overrides identify alternative advice.
-    // Independent concepts can share any applicability scope.
-    const memberships=[`concept:${row.concept_id}`,...(config.overrides?[`override:${config.overrides}`]:[])];
+    // Concept identity includes its pack. Equal short names do not declare conflict.
+    // Cross-pack alternatives require a shared explicit override target.
+    const memberships=[`concept:${key}`,...(config.overrides?[`override:${config.overrides}`]:[])];
     for(const group of memberships){
       const items=groups.get(group)??[];
       items.push({key,sha256:config.sha256});groups.set(group,items);

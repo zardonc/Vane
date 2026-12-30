@@ -89,6 +89,42 @@ test('an eligible project override suppresses a shared default even when its tex
   } finally { index.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
+test('confirmed L3 pitfall mounts keep same-name concepts isolated across packs', () => {
+  const root = mkdtempSync(join(tmpdir(), 'vane-mount-namespace-'));
+  const environment = createHash('sha256').update('tool profile A').digest('hex');
+  const packs = ['format-pack', 'cleanup-pack'];
+  const directories = packs.map(packId => {
+    const directory = join(root, packId); mkdirSync(directory); writeFileSync(join(directory, 'code.txt'), 'applicable source');
+    return { packId, directory };
+  });
+  const documents = packs.map((packId, i) => ({ packId, relPath: 'trap.md',
+    source: `---\ntype: pitfall\nstatus: stable\nx_vane: {layer: L3, applies_to: [code.txt, tool]}\n---\nnamespaceprobe ${i === 0 ? 'Format source files before validation.' : 'Preserve scratch files for cleanup.'}` }));
+  try {
+    for (const count of [1, 2]) {
+      const selected = documents.slice(0, count), contents: KnowledgeContentConfirmation[] = [], mounts: KnowledgeMountConfirmation[] = [];
+      const index = openKnowledgeIndex({ cacheDirectory: join(root, `cache-${count}`), sources: { read: () => selected },
+        anchorSources: directoryAnchorSource(directories), evidence: { context, read: () => ({ contents, mounts }), environment: () => environment } });
+      try {
+        for (const document of selected) {
+          const key = [document.packId, 'trap'] as const;
+          const dependencies: KnowledgeDependency[] = [
+            { kind: 'source', packId: document.packId, path: 'code.txt', sha256: createHash('sha256').update('applicable source').digest('hex') },
+            { kind: 'environment', name: 'tool', sha256: environment }];
+          contents.push({ key, approvalRef: `approval:${document.packId}:content`, context, sha256: index.getConcept(key)!.sha256, dependencies });
+          mounts.push({ approvalRef: `approval:${document.packId}:mount`, context, snapshot: index.previewMount(document.packId).snapshot, dependencies });
+        }
+        index.refresh();
+        for (const document of selected) expect(index.getFreshness([document.packId, 'trap'])).toMatchObject({ state: 'fresh', mount: { state: 'confirmed' } });
+        const scope = { paths: ['code.txt'], tools: ['tool'] }, keys = selected.map(document => [document.packId, 'trap']).sort();
+        expect(index.search('namespaceprobe', { scope }).hits.map(hit => hit.document.key).sort()).toEqual(keys);
+        const inspect = index.search('namespaceprobe', { scope, mode: 'inspect' }).hits;
+        expect(inspect.map(hit => hit.document.key).sort()).toEqual(keys);
+        expect(inspect.every(hit => !hit.exclusionReasons.includes('pitfall:ambiguous_alternatives'))).toBe(true);
+      } finally { index.close(); }
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('L3 changes are previewed and require a current external snapshot confirmation', () => {
   const root = mkdtempSync(join(tmpdir(), 'vane-mount-baseline-'));
   let source = '---\ntype: Rule\nx_vane: {layer: L3}\n---\nShared rule.';

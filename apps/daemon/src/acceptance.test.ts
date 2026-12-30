@@ -314,7 +314,8 @@ test('complementary pitfall cards sharing scope are both recalled and injected',
       expect(hits.every(hit=>!hit.exclusionReasons.includes('pitfall:ambiguous_alternatives'))).toBe(true);
     }
     const response=await request(daemon,`/api/projects/${projectId}/context`,{goal:'Use complementary advice',query:'Complementary',scope:{paths:['code.txt']}});
-    expect(response.status).toBe(200);const context=JSON.stringify(await response.json());
+    expect(response.status).toBe(200);const preview=await response.json() as ContextPreview;
+    const context=preview.tiers.map(tier=>tier.text).join('\n');
     expect(context).toContain('validate input');expect(context).toContain('release resources');
   }finally{if(daemon)await stop(daemon);f.cleanup();}
 });
@@ -349,22 +350,30 @@ test('external proposal sessions query the source baseline across HTTP and MCP',
   }finally{await client.close();if(daemon)await stop(daemon);f.cleanup();}
 });
 
-test.each([false,true])('same-concept pitfall alternatives remain inspectable but are not injected together (override=%s)',async declaredOverride=>{
+test.each([
+  {name:'independent packs',overrides:[] as string[],excluded:false},
+  {name:'one declared override',overrides:['project'],excluded:false},
+  {name:'same declared override target',overrides:['project','alternative'],excluded:true},
+])('pack-scoped pitfall identities preserve explicit alternatives ($name)',async({overrides,excluded})=>{
   const f=fixture();let daemon:Started|undefined;
   try{
     const alternative=join(f.root,'alternative');mkdirSync(alternative);daemon=await launch(f.dataDir);
     const opened=await(await request(daemon,'/api/projects',{cwd:f.cwd,packs:[{packId:'project',directory:f.pack},{packId:'alternative',directory:alternative}]})).json() as {project:{id:string}};
     const identity={workspaceId:'workspace',ownerIncarnation:'owner',runId:'run',runEpoch:1,expectedTurnId:'turn',requirementRevision:1};
-    for(const [packId,advice] of [['project','Use implementation A'],['alternative','Use implementation B']]){
-      const content=f.rule('L2',advice).replace('type: Rule','type: pitfall').replace('layer: L2','layer: L2\n  applies_to: [code.txt]'+(declaredOverride&&packId==='project'?'\n  overrides: shared:base':''));
+    for(const [packId,advice] of [['project','Use implementation A'],['alternative','Use implementation B']] as const){
+      const content=f.rule('L2',advice).replace('type: Rule','type: pitfall').replace('layer: L2','layer: L2\n  applies_to: [code.txt]'+(overrides.includes(packId)?'\n  overrides: shared:base':''));
       const proposal=await(await request(daemon,`/api/projects/${opened.project.id}/proposals`,{taskId:'task',identity,packId,path:'choice.md',content,appliesTo:['code.txt'],evidence:['Source and environment checked']})).json() as {id:string;artifactDigest:string;targetDigest:string};
       expect((await request(daemon,`/api/proposals/${proposal.id}/approve`,{identity,artifactDigest:proposal.artifactDigest,targetDigest:proposal.targetDigest,approvalRequestId:packId})).status).toBe(200);
     }
     const search=await(await request(daemon,`/api/projects/${opened.project.id}/search?query=code.txt`)).json() as {hits:{document:{key:string[]};exclusionReasons:string[]}[]};
-    expect(search.hits.filter(hit=>hit.document.key[1]==='choice')).toHaveLength(0);
+    expect(search.hits.filter(hit=>hit.document.key[1]==='choice')).toHaveLength(excluded?0:2);
     const inspect=await(await request(daemon,`/api/projects/${opened.project.id}/search?query=code.txt&mode=inspect`)).json() as typeof search;
     const choices=inspect.hits.filter(hit=>hit.document.key[1]==='choice');expect(choices).toHaveLength(2);
-    expect(choices.every(hit=>hit.exclusionReasons.includes('pitfall:ambiguous_alternatives'))).toBe(true);
+    expect(choices.every(hit=>hit.exclusionReasons.includes('pitfall:ambiguous_alternatives')===excluded)).toBe(true);
+    const response=await request(daemon,`/api/projects/${opened.project.id}/context`,{goal:'Compare pack-scoped advice',query:'code.txt',scope:{paths:['code.txt']}});
+    expect(response.status).toBe(200);const preview=await response.json() as ContextPreview;
+    const context=preview.tiers.map(tier=>tier.text).join('\n');
+    for(const advice of ['Use implementation A','Use implementation B'])expect(context.includes(advice)).toBe(!excluded);
   }finally{if(daemon)await stop(daemon);f.cleanup();}
 });
 
