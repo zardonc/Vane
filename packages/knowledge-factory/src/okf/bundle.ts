@@ -7,7 +7,7 @@ export interface OkfBundleInput {
   readonly documents: readonly Omit<OkfDocumentInput, 'packId'>[];
 }
 export interface OkfReplacement {
-  readonly state: 'resolved' | 'missing' | 'cycle' | 'external' | 'invalid' | 'asset';
+  readonly state: 'resolved' | 'missing' | 'cycle' | 'external' | 'invalid' | 'asset' | 'unknown';
   readonly chain: readonly string[];
   readonly target: readonly [string, string] | null;
 }
@@ -28,6 +28,7 @@ function replacement(start: OkfDocument, byId: ReadonlyMap<string, OkfDocument>)
     visited.add(id);
     const next = current.supersededBy;
     if (!next) return { state: 'resolved', chain, target: current.key };
+    if (chain.length >= 6) return { state: 'unknown', chain, target: null };
     if (next.kind !== 'concept') return { state: next.kind, chain, target: null };
     const found = byId.get(normalizeConceptId(next.conceptId));
     if (!found) return { state: 'missing', chain: [...chain, next.conceptId], target: null };

@@ -73,9 +73,13 @@ export class AcpDriver extends ManagedDriver {
       const mcpServers = structuredClone(this.options.mcpServers ?? []) as McpServer[];
       if (this.options.vaneMcp) {
         const vane = this.options.vaneMcp;
+        const environment={...process.env,...this.options.env,...vane.bridge.env};
+        const token=vane.bearerTokenEnvironment?environment[vane.bearerTokenEnvironment]:undefined;
+        if(vane.bearerTokenEnvironment&&!token)throw new Error('mcp_authentication_missing');
         mcpServers.push(initialized.agentCapabilities?.mcpCapabilities?.http
-          ? { name: 'vane', type: 'http', url: vane.url, headers: [] }
-          : { name: 'vane', command: vane.bridge.command, args: [...(vane.bridge.args ?? [])], env: [] });
+          ? { name: 'vane', type: 'http', url: vane.url, headers: token?[{name:'Authorization',value:`Bearer ${token}`}]:[] }
+          : { name: 'vane', command: vane.bridge.command, args: [...(vane.bridge.args ?? [])],
+            env:Object.entries(vane.bridge.env??{}).map(([name,value])=>({name,value})) });
       }
       for (const server of mcpServers) {
         if ('type' in server && server.type === 'http' && !initialized.agentCapabilities?.mcpCapabilities?.http) throw new Error('mcp_transport_unsupported');
