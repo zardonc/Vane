@@ -82,6 +82,10 @@ the owned supervisor; POSIX uses a dedicated process group. This does not claim
 cleanup of unrelated or deliberately detached processes. Exhausted connections
 fail closed and require a fresh Session and caller-produced handoff.
 
+Windows process inventories require terminating CIM errors and no error output.
+An unavailable inventory reports `cleanup_inspection_failed`; an error accompanied
+by an empty JSON array cannot establish that owned processes have exited.
+
 ## Executable validation
 
 From the repository root, with pinned dependencies installed:

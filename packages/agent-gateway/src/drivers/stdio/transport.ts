@@ -169,9 +169,10 @@ export class StdioTransport {
   }
   private async windowsProcessIds(): Promise<ReadonlySet<number>> {
     try {
-      const { stdout } = await promisify(execFile)('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command',
-        'ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process | Select-Object -ExpandProperty ProcessId)'],
+      const { stdout, stderr } = await promisify(execFile)('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        '$ErrorActionPreference = "Stop"; ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process | Select-Object -ExpandProperty ProcessId)'],
       { windowsHide: true, timeout: 2500, maxBuffer: 1_048_576 });
+      if (stderr.trim()) throw new Error();
       const rows: unknown = JSON.parse(stdout);
       if (!Array.isArray(rows) || rows.some(pid => !Number.isSafeInteger(pid) || pid < 0)) throw new Error();
       return new Set(rows as number[]);
@@ -179,8 +180,9 @@ export class StdioTransport {
   }
   private async windowsTree(root: number): Promise<number[]> {
     try {
-      const { stdout } = await promisify(execFile)('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command',
-        'ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId)'], { windowsHide: true, timeout: 2500, maxBuffer: 1_048_576 });
+      const { stdout, stderr } = await promisify(execFile)('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        '$ErrorActionPreference = "Stop"; ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId)'], { windowsHide: true, timeout: 2500, maxBuffer: 1_048_576 });
+      if (stderr.trim()) throw new Error();
       const rows = JSON.parse(stdout) as { ProcessId: number; ParentProcessId: number }[];
       const owned = new Set([root]);
       for (let changed = true; changed;) {
