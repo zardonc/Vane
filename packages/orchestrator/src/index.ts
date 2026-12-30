@@ -7,3 +7,5 @@ export * from './session/types.js';
 export * from './session/runner-registry.js';
 export * from './session/session-manager.js';
 export * from './session/context-guard.js';
+export * from './workspace/types.js';
+export * from './workspace/service.js';

@@ -3,8 +3,8 @@ import { existsSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {fileURLToPath} from 'node:url';
-import { RuntimeStore, RunnerRegistry, SessionManager, TaskService, ProposalService, isExecutingRun } from '@vane/orchestrator';
-import { CodexAppServerDriver, ReplayDriver,sameExecutionIdentity, type ReplayStep } from '@vane/agent-gateway';
+import { RuntimeStore, RunnerRegistry, SessionManager, TaskService, ProposalService, WorkspaceService, isExecutingRun, type SetupAuthorization, type SetupPlan, type WorkspaceRecord } from '@vane/orchestrator';
+import { CodexAppServerDriver, ReplayDriver, NativeRuntimePlatform, acquireEntityLock, sameExecutionIdentity, type ReplayStep } from '@vane/agent-gateway';
 import { z } from 'zod';
 import { acquireDataDir, acquireTarget } from './native-lock.js';
 import { privateDirectory, requireRegularFile, writePrivate } from './private-files.js';
@@ -21,10 +21,14 @@ import { createProposalRoutes } from './proposal-routes.js';
 import { createRunnerRoutes } from './runner-routes.js';
 import { createProjectRoutes } from './project-routes.js';
 import { UiConnections } from './connections.js';
+import { createWorkspaceRoutes } from './workspace-routes.js';
 
 export interface DaemonOptions {
   readonly dataDir: string; readonly nativeBinary: string; readonly port?: number;
   readonly automatic?: boolean; readonly idleMs?: number; readonly staticDirectory?: string;
+  readonly workspaceRoots?:readonly string[];
+  readonly authorizeSetup?:(setup:SetupPlan,workspace:WorkspaceRecord)=>Promise<SetupAuthorization|undefined>;
+  readonly openWorkspaceIde?:(cwd:string)=>Promise<void>;
 }
 export interface Daemon {
   readonly origin: string; readonly managementToken: string; readonly closed: Promise<void>;
@@ -49,6 +53,8 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       requireRegularFile(join(dataDir, name));
     store = new RuntimeStore(join(dataDir, 'workspace.db'));
     const ledger = store, projects = new Projects(ledger, dataDir), credentials = new Credentials();
+    const workspaces=new WorkspaceService(ledger,{locks:{acquire:(path,signal)=>acquireEntityLock(options.nativeBinary,path,signal)},
+      runtime:new NativeRuntimePlatform(options.nativeBinary,options.workspaceRoots??[]),...(options.authorizeSetup?{authorizeSetup:options.authorizeSetup}:{})});
     const taskCredentials=new Map<string,{token:string;env:Readonly<Record<string,string>>}>();
     const executionEnvironment=(id:string)=>({...process.env,...taskCredentials.get(id)?.env});
     const observations=(projectId:string,cwd:string,query='')=>executionObservations(ledger,projectId,cwd,query,executionEnvironment);
@@ -141,6 +147,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       if(principal.kind==='session'&&(identity.runId!==principal.scope.runId||identity.workspaceId!==principal.scope.workspaceId))throw new Error('FORBIDDEN');
     };
     const routes = [
+      createWorkspaceRoutes(ledger,workspaces,credentials,()=>notify(),options.openWorkspaceIde),
       createTaskRoutes({dataDir,tasks,projects},credentials),
       createRunnerRoutes(registry,credentials),
       createProposalRoutes({ledger,projects,proposals},{credentials,projectAccess,proposalAccess}),
@@ -193,7 +200,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         connections.close();
         try {
           await new Promise<void>(resolve => { server.close(()=>resolve()); server.closeAllConnections(); });
-          try { await tasks.close(); } finally { try { projects.close(); } finally { ledger.close(); } }
+          await tasks.close();await workspaces.close();projects.close();ledger.close();
           if (origin) rmSync(join(dataDir, 'daemon.json'), { force: true });
         } finally { try { await lock.release(); } finally { resolveClosed(); } }
         if (markerError) throw new Error('SHUTDOWN_MARKER_FAILED');

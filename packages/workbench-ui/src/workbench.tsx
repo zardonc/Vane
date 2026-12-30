@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {KnowledgeDiff} from './knowledge-diff.js';
 import { DockviewReact, DockviewDefaultTab, type IDockviewPanelHeaderProps, type DockviewReadyEvent } from 'dockview-react';
-import type { ContextPreview, KnowledgeHit, MountPreview, Project, WorkbenchClient, TaskView, KnowledgeProposal } from './client.js';
+import type { ContextPreview, KnowledgeHit, MountPreview, Project, WorkbenchClient, TaskView, KnowledgeProposal, WorkspaceRecord } from './client.js';
 import 'dockview-react/dist/styles/dockview.css';
 import './workbench.css';
 
@@ -48,6 +48,8 @@ function TaskControls({knowledge}:{knowledge:NonNullable<TaskView['knowledge']>}
   const {client,selected,projects,report}=useWorkbench();
   const {value:taskList,load}=useProjectResource<readonly TaskView[]>('/api/tasks');
   const tasks=(taskList??[]).filter(task=>task.projectId===selected?.id);
+  const {value:workspaceList,load:loadWorkspaces}=useProjectResource<readonly WorkspaceRecord[]>('/api/workspaces');
+  const [selectedCommit,setSelectedCommit]=useState('');
   const [runners,setRunners]=useState<readonly {id:string;name:string}[]>([]);
   const [runnerId,setRunnerId]=useState(''),[goal,setGoal]=useState(''),[acceptance,setAcceptance]=useState(''),[reason,setReason]=useState('');
   const [dispatchMode,setDispatchMode]=useState<'single'|'batch'|'preempt'>('single'),[review,setReview]=useState(false),[librarian,setLibrarian]=useState(false),[recordRejection,setRecordRejection]=useState(false);
@@ -87,6 +89,16 @@ function TaskControls({knowledge}:{knowledge:NonNullable<TaskView['knowledge']>}
       {task.dispatch&&task.resource.status==='idle'&&task.primaryAction!=='recovery'&&task.state!=='canceled'?<button disabled={!goal.trim()||!runnerId} onClick={()=>act(task,'revise',{
         identity:task.dispatch!.identity,goal,acceptance:acceptance.split('\n').filter(Boolean),runnerId})}>Revise requirements / switch runner</button>:null}
       {task.resource.status==='active'?<button onClick={()=>act(task,'stop',{identity:task.dispatch!.identity})}>Request stop</button>:null}
+      <details><summary>Independent workspaces</summary>
+        <label>Selected local commit<input value={selectedCommit} onChange={event=>setSelectedCommit(event.target.value)} placeholder="Full local commit SHA"/></label>
+        <button disabled={!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(selectedCommit)} onClick={()=>{void client.request('/api/workspaces',{
+          taskId:task.id,workspaceId:crypto.randomUUID(),operationId:crypto.randomUUID(),selectedCommit}).then(loadWorkspaces).catch(report);}}>Prepare independent copy</button>
+        <ul>{(workspaceList??[]).filter(workspace=>workspace.taskId===task.id).map(workspace=><li key={workspace.id}>
+          <p>cwd: <code>{workspace.cwd}</code></p><p>Baseline: <code>{workspace.baselineSha}</code></p><p>Preparation: {workspace.phase}</p>
+          {workspace.error?<p>{workspace.error}</p>:null}
+          <button disabled={workspace.phase!=='ready'} onClick={()=>{void client.request(`/api/workspaces/${workspace.id}/ide`,{}).catch(report);}}>Open copy in IDE</button>
+          <button onClick={()=>{void client.request(`/api/workspaces/${workspace.id}/reconcile`,{}).then(loadWorkspaces).catch(report);}}>Reconcile preparation</button>
+        </li>)}</ul></details>
       <div className="vane-handoff"><details><summary>Substrate evidence & verification levels</summary><pre>{JSON.stringify(task.handoff.verified,null,2)}</pre></details>
         <details><summary>Unverified Agent claims</summary><pre>{task.handoff.claims.join('\n')}</pre></details>
         <details><summary>Unresolved issues & new constraints</summary><pre>{task.handoff.unresolved.join('\n')}</pre></details></div></li>)}</ul></details>;

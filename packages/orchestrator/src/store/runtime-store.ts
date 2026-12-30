@@ -4,6 +4,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { RunRecord, RunnerConfig, SessionRecord } from '../session/types.js';
 import { isExecutingRun } from '../session/types.js';
+import type { WorkspaceRecord } from '../workspace/types.js';
 
 export interface ProjectRecord { readonly id: string; readonly name: string; readonly cwd: string }
 export interface TaskBinding { readonly id: string; readonly projectId: string; readonly kind: 'general' | 'kb_maintenance'; readonly cwd: string;
@@ -33,6 +34,11 @@ export class RuntimeStore {
           hard_token_budget INTEGER, holds_slot_while_waiting_human INTEGER NOT NULL, enabled INTEGER NOT NULL,
           updated_at TEXT NOT NULL, data_json TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS tasks (task_id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(project_id), data_json TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS workspaces (
+          workspace_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(task_id),
+          last_op_id TEXT NOT NULL, phase TEXT NOT NULL, owner_epoch INTEGER NOT NULL CHECK(owner_epoch > 0),
+          owner_incarnation TEXT NOT NULL, payload_json TEXT NOT NULL, data_json TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS workspace_tasks ON workspaces(task_id);
         CREATE TABLE IF NOT EXISTS task_edges (task_id TEXT NOT NULL REFERENCES tasks(task_id), depends_on TEXT NOT NULL REFERENCES tasks(task_id), PRIMARY KEY(task_id, depends_on));
         CREATE TABLE IF NOT EXISTS schedules (schedule_id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES tasks(task_id), data_json TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS sessions (
@@ -53,6 +59,36 @@ export class RuntimeStore {
     } catch (error) { this.db.close(); throw error; }
   }
   close(): void { if (this.db.open) this.db.close(); }
+  getWorkspace(id:string):WorkspaceRecord|undefined {return this.readJson<WorkspaceRecord>('workspaces','workspace_id',id);}
+  listWorkspaces(taskId?:string):readonly WorkspaceRecord[] {
+    const rows=(taskId===undefined?this.db.prepare('SELECT data_json FROM workspaces ORDER BY workspace_id').all():
+      this.db.prepare('SELECT data_json FROM workspaces WHERE task_id=? ORDER BY workspace_id').all(taskId)) as {data_json:string}[];
+    return rows.map(row=>JSON.parse(row.data_json) as WorkspaceRecord);
+  }
+  beginWorkspace(record:WorkspaceRecord):WorkspaceRecord {
+    return this.db.transaction(()=>{
+      const previous=this.getWorkspace(record.id);
+      if(previous){if(previous.lastOpId===record.lastOpId&&previous.taskId===record.taskId)return previous;
+        throw new Error('WORKSPACE_OPERATION_UNRESOLVED');}
+      this.db.prepare('INSERT INTO workspaces VALUES (?,?,?,?,?,?,?,?)').run(record.id,record.taskId,record.lastOpId,record.phase,
+        record.ownerEpoch,record.ownerIncarnation,JSON.stringify(record.payload),JSON.stringify(record));
+      return record;
+    }).immediate();
+  }
+  /** Full old payload participates in CAS; no filesystem, IPC or lock callbacks in this transaction. */
+  casWorkspace(previous:WorkspaceRecord,next:WorkspaceRecord):boolean {
+    if(next.id!==previous.id||next.taskId!==previous.taskId||next.lastOpId!==previous.lastOpId)throw new Error('WORKSPACE_CAS_BINDING');
+    return this.db.prepare(`UPDATE workspaces SET phase=?,owner_epoch=?,owner_incarnation=?,payload_json=?,data_json=?
+      WHERE workspace_id=? AND last_op_id=? AND phase=? AND owner_epoch=? AND owner_incarnation=? AND data_json=?`).run(
+      next.phase,next.ownerEpoch,next.ownerIncarnation,JSON.stringify(next.payload),JSON.stringify(next),
+      previous.id,previous.lastOpId,previous.phase,previous.ownerEpoch,previous.ownerIncarnation,JSON.stringify(previous)).changes===1;
+  }
+  bindWorkspaceRun(workspaceId:string,runId:string):void {
+    const workspace=this.getWorkspace(workspaceId),run=this.getRun(runId);
+    if(!workspace||workspace.phase!=='ready'||!run||run.taskId!==workspace.taskId||run.identity.workspaceId!==workspaceId
+      ||(workspace.runId!==undefined&&workspace.runId!==runId))throw new Error('WORKSPACE_RUN_BINDING');
+    if(!this.casWorkspace(workspace,{...workspace,runId}))throw new Error('WORKSPACE_STALE_OWNER');
+  }
   recordDriverAudit(runId: string, event: unknown): void {
     this.db.prepare('INSERT INTO driver_audit(run_id, event_json) VALUES (?, ?)').run(runId, JSON.stringify(event));
   }

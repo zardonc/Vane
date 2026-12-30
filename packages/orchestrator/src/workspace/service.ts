@@ -1,0 +1,311 @@
+import { execFile } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
+import { copyFile, lstat, mkdir, open, readFile, readdir, realpath, rename } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { promisify } from 'node:util';
+import type { OwnedRuntime, RuntimePlatformPort } from '@vane/agent-gateway';
+import type { RuntimeStore } from '../store/runtime-store.js';
+import type { SetupPlan, WorkspacePort, WorkspacePrepare, WorkspaceRecord } from './types.js';
+
+const execute=promisify(execFile),digest=(value:string)=>createHash('sha256').update(value).digest('hex');
+export interface WorkspaceLease { release():Promise<void>; onLost(listener:()=>void):void }
+export interface WorkspaceLocks { acquire(path:string,signal?:AbortSignal):Promise<WorkspaceLease> }
+export interface SetupAuthorization {
+  readonly platform:NodeJS.Platform; readonly implementationVersion:string; readonly evidenceId:string;
+  readonly controlledStart:true; readonly ownership:true; readonly physicalStop:true;
+  readonly approvalId:string; readonly command:string; readonly args:readonly string[];
+  readonly idempotencyKey?:string;
+}
+export interface WorkspaceOptions {
+  readonly locks:WorkspaceLocks; readonly runtime?:RuntimePlatformPort;
+  /** The trusted application resolves approval/receipt bindings; request booleans are never evidence. */
+  readonly authorizeSetup?:(setup:SetupPlan,workspace:WorkspaceRecord)=>Promise<SetupAuthorization|undefined>;
+  readonly checkpoint?:(workspace:WorkspaceRecord)=>Promise<void>;
+}
+async function exists(path:string){try{await lstat(path);return true;}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return false;throw error;}}
+async function noLinks(path:string):Promise<void> {
+  for(let current=resolve(path);;current=dirname(current)){
+    if(await exists(current)){const stat=await lstat(current);if(stat.isSymbolicLink())throw new Error('WORKSPACE_LINK_UNSUPPORTED');}
+    if(dirname(current)===current)break;
+  }
+}
+async function identity(path:string):Promise<string>{await noLinks(path);const stat=await lstat(path,{bigint:true});
+  if(!stat.isDirectory()&&!stat.isFile())throw new Error('WORKSPACE_ENTITY_UNSUPPORTED');
+  return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+}
+function safeId(value:string){if(!/^[a-zA-Z0-9_-]{1,64}$/.test(value))throw new Error('WORKSPACE_INVALID_ID');}
+function within(root:string,path:string){const tail=relative(root,path);return tail!==''&&!tail.startsWith(`..${sep}`)&&tail!=='..'&&!isAbsolute(tail);}
+async function git(cwd:string,args:readonly string[],signal?:AbortSignal):Promise<string>{
+  const environment=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.toUpperCase().startsWith('GIT_')));
+  const result=await execute('git',['-c','gc.auto=0','-c','maintenance.auto=0','-c','core.hooksPath=', '-C',cwd,...args],
+    {encoding:'utf8',windowsHide:true,maxBuffer:16*1024*1024,timeout:30000,...(signal?{signal}:{}),env:{...environment,GIT_OPTIONAL_LOCKS:'0',GIT_TERMINAL_PROMPT:'0'}});
+  return result.stdout;
+}
+async function optionalGit(cwd:string,args:readonly string[],signal?:AbortSignal){try{return await git(cwd,args,signal);}catch(error){if((error as {code?:number}).code===1)return '';throw error;}}
+async function atomic(path:string,value:WorkspaceRecord){
+  const temporary=`${path}.${randomUUID()}.tmp`,file=await open(temporary,'wx',0o600);
+  try{await file.writeFile(JSON.stringify(value));await file.sync();}finally{await file.close();}
+  await rename(temporary,path);
+  // Windows does not expose directory fsync through Node; file data is synced before atomic replacement.
+  if(process.platform!=='win32'){const directory=await open(dirname(path),'r');try{await directory.sync();}finally{await directory.close();}}
+}
+
+/** Five-step preparation backed by the daemon's durable RuntimeStore. No Agent dispatch is inferred. */
+export class WorkspaceService implements WorkspacePort {
+  private readonly leases=new Map<string,WorkspaceLease>();
+  private readonly active=new Set<string>();
+  private readonly lost=new Set<string>();
+  private readonly runtimes=new Map<string,OwnedRuntime>();
+  private readonly controllers=new Map<string,AbortController>();
+  private readonly completions=new Map<string,Promise<void>>();
+  private closing=false;
+  private closingPromise:Promise<void>|undefined;
+  constructor(private readonly store:RuntimeStore,private readonly options:WorkspaceOptions){}
+  get(id:string){return this.store.getWorkspace(id);}
+  list(taskId?:string){return this.store.listWorkspaces(taskId);}
+  private sidecar(record:WorkspaceRecord){return join(record.controlRoot,'.meta','workspaces',`${record.id}.json`);}
+  private current(record:WorkspaceRecord){
+    if(this.lost.has(record.id)||JSON.stringify(this.get(record.id))!==JSON.stringify(record))throw new Error('WORKSPACE_STALE_OWNER');
+  }
+  private async save(record:WorkspaceRecord,changes:Partial<WorkspaceRecord>):Promise<WorkspaceRecord>{
+    this.current(record);const next={...record,...changes};
+    await atomic(this.sidecar(record),next);
+    if(!this.store.casWorkspace(record,next))throw new Error('WORKSPACE_STALE_OWNER');
+    await this.options.checkpoint?.(next);return next;
+  }
+  private async acquire(record:WorkspaceRecord,signal?:AbortSignal){
+    if(this.leases.has(record.id)){this.current(record);return;}
+    const lease=await this.options.locks.acquire(record.reservationPath,signal);
+    lease.onLost(()=>this.lost.add(record.id));this.leases.set(record.id,lease);this.current(record);
+  }
+  async prepare(request:WorkspacePrepare,signal?:AbortSignal):Promise<WorkspaceRecord>{
+    if(this.closing)throw new Error('WORKSPACE_SERVICE_CLOSED');
+    safeId(request.workspaceId);safeId(request.operationId);
+    if(this.active.has(request.workspaceId))throw new Error('WORKSPACE_BUSY');
+    const previous=this.get(request.workspaceId);
+    if(previous){if(previous.lastOpId!==request.operationId||previous.taskId!==request.taskId||previous.payload.selectedCommit!==request.selectedCommit
+      ||JSON.stringify(previous.payload.setup)!==JSON.stringify(request.setup)||JSON.stringify(previous.payload.configuration??[])!==JSON.stringify(request.configuration??[])
+      ||resolve(previous.sourceCwd)!==resolve(request.sourceCwd)||resolve(previous.controlRoot)!==resolve(request.controlRoot))throw new Error('WORKSPACE_OPERATION_UNRESOLVED');
+      return this.reconcile(previous.id,signal);}
+    if(!this.store.getTask(request.taskId))throw new Error('WORKSPACE_TASK_REQUIRED');
+    if(!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(request.selectedCommit))throw new Error('WORKSPACE_LOCAL_COMMIT_REQUIRED');
+    await noLinks(request.sourceCwd);const source=await realpath(request.sourceCwd);
+    if(!await exists(join(source,'.git')))throw new Error('WORKSPACE_DOWNGRADE_NON_GIT');
+    if(!(await optionalGit(source,['rev-parse','--verify','--quiet','HEAD'],signal)).trim())throw new Error('WORKSPACE_DOWNGRADE_UNBORN');
+    await noLinks(request.controlRoot);
+    const commonDir=await realpath(resolve(source,(await git(source,['rev-parse','--git-common-dir'],signal)).trim()));
+    if(within(source,resolve(request.controlRoot))||within(commonDir,resolve(request.controlRoot))||resolve(request.controlRoot)===source)throw new Error('WORKSPACE_ROOT_INSIDE_REPOSITORY');
+    await this.preflight(source,request.selectedCommit,signal);
+    await mkdir(request.controlRoot,{recursive:true});const controlRoot=await realpath(request.controlRoot);
+    await mkdir(join(controlRoot,'.meta','.reservations'),{recursive:true});await noLinks(join(controlRoot,'.meta','.reservations'));
+    await mkdir(join(controlRoot,'.meta','workspaces'),{recursive:true});await mkdir(join(controlRoot,'.meta','runtime'),{recursive:true});
+    await noLinks(join(controlRoot,'.meta','workspaces'));await noLinks(join(controlRoot,'.meta','runtime'));
+    const cwd=join(controlRoot,request.workspaceId),rootIdentity=await identity(controlRoot),repoKey=await identity(commonDir);
+    const reservationPath=join(controlRoot,'.meta','.reservations',`${digest(`${repoKey}:${cwd.normalize('NFC')}`)}.lock`);
+    try{const file=await open(reservationPath,'wx',0o600);await file.sync();await file.close();}catch(error){if((error as NodeJS.ErrnoException).code!=='EEXIST')throw error;}
+    await noLinks(reservationPath);if(!(await lstat(reservationPath)).isFile())throw new Error('WORKSPACE_RESERVATION_INVALID');
+    const external=(await lstat(join(source,'.git'))).isFile();
+    const record:WorkspaceRecord={id:request.workspaceId,taskId:request.taskId,mode:external?'read_only':'worktree',ownership:external?'external':'managed',sourceCwd:source,
+      cwd:external?source:cwd,controlRoot,rootIdentity,repoKey,commonDir,baseHeadSha:(await git(source,['rev-parse','HEAD'],signal)).trim(),baselineSha:request.selectedCommit,
+      expectedHeadSha:request.selectedCommit,lastOpId:request.operationId,phase:'intent',ownerEpoch:1,ownerIncarnation:request.setup?.identity.ownerIncarnation??randomUUID(),reservationPath,
+      setupStatus:request.setup?'pending':'not_required',payload:{selectedCommit:request.selectedCommit,...(request.setup?{setup:request.setup}:{}),...(request.configuration?{configuration:request.configuration}:{})}};
+    this.store.beginWorkspace(record);
+    return this.advance(record,false,signal);
+  }
+  async reconcile(id:string,signal?:AbortSignal):Promise<WorkspaceRecord>{
+    if(this.closing)throw new Error('WORKSPACE_SERVICE_CLOSED');
+    const record=this.get(id);if(!record)throw new Error('WORKSPACE_NOT_FOUND');return this.advance(record,true,signal);
+  }
+  private async preflight(source:string,commit:string,signal?:AbortSignal){
+    if((await git(source,['cat-file','-t',commit],signal)).trim()!=='commit')throw new Error('WORKSPACE_LOCAL_COMMIT_REQUIRED');
+    if((await optionalGit(source,['config','--get','core.sparseCheckout'],signal)).trim()==='true')throw new Error('WORKSPACE_DOWNGRADE_FILTER_OR_SPARSE');
+    const entries=(await git(source,['ls-tree','-r','-z',commit],signal)).split('\0').filter(Boolean);
+    if(entries.some(entry=>entry.startsWith('120000 ')||entry.startsWith('160000 ')))throw new Error('WORKSPACE_DOWNGRADE_LINK_OR_SUBMODULE');
+    const paths=entries.map(entry=>entry.slice(entry.indexOf('\t')+1));
+    for(let offset=0;offset<paths.length;offset+=100){
+      const attributes=(await git(source,['check-attr',`--source=${commit}`,'-z','--all','--',...paths.slice(offset,offset+100)],signal)).split('\0');
+      for(let index=0;index+2<attributes.length;index+=3)
+        if(['filter','working-tree-encoding'].includes(attributes[index+1]!)&&!['unset','unspecified'].includes(attributes[index+2]!))throw new Error('WORKSPACE_DOWNGRADE_LFS_OR_FILTER');
+    }
+    const pointers=(await optionalGit(source,['grep','-I','-l','-z','-E','^version https://git-lfs.github.com/spec/v1$',commit],signal)).split('\0').filter(Boolean);
+    for(const pointer of pointers)if((await git(source,['show',pointer],signal)).startsWith('version https://git-lfs.github.com/spec/v1\n'))throw new Error('WORKSPACE_DOWNGRADE_LFS_OR_FILTER');
+    if((await git(source,['status','--porcelain=v1','-z','--untracked-files=all'],signal)).length)throw new Error('WORKSPACE_DOWNGRADE_DIRTY');
+  }
+  private async verifyEntity(record:WorkspaceRecord){
+    this.current(record);
+    if(await identity(record.controlRoot)!==record.rootIdentity||await identity(record.commonDir)!==record.repoKey)throw new Error('WORKSPACE_ROOT_OR_REPOSITORY_REPLACED');
+    await noLinks(this.sidecar(record));await noLinks(record.reservationPath);
+    if(record.directoryIdentity&&await identity(record.cwd)!==record.directoryIdentity)throw new Error('WORKSPACE_DIRECTORY_REPLACED');
+  }
+  private async registered(record:WorkspaceRecord,signal?:AbortSignal){
+    if(!await exists(record.cwd))return false;
+    await noLinks(record.cwd);const marker=join(record.cwd,'.git');
+    if(!await exists(marker)||!(await lstat(marker)).isFile())throw new Error('WORKSPACE_UNKNOWN_DIRECTORY');
+    const common=await realpath(resolve(record.cwd,(await git(record.cwd,['rev-parse','--git-common-dir'],signal)).trim()));
+    if(common!==record.commonDir||(await git(record.cwd,['rev-parse','HEAD'],signal)).trim()!==record.baselineSha)throw new Error('WORKSPACE_BACKLINK_OR_HEAD_CHANGED');
+    const inventory=await git(record.sourceCwd,['worktree','list','--porcelain','-z'],signal);
+    if(!inventory.split('\0').includes(`worktree ${record.cwd.replaceAll('\\','/')}`)&&!inventory.split('\0').includes(`worktree ${record.cwd}`))throw new Error('WORKSPACE_REGISTRATION_UNKNOWN');
+    const gitDir=await realpath(resolve(record.cwd,(await git(record.cwd,['rev-parse','--git-dir'],signal)).trim()));
+    const backlink=(await readFile(join(gitDir,'gitdir'),'utf8')).trim();
+    if(await realpath(backlink)!==await realpath(marker))throw new Error('WORKSPACE_BACKLINK_CHANGED');
+    return true;
+  }
+  private async pin(record:WorkspaceRecord,name:string,signal?:AbortSignal){
+    const ref=`refs/vane/${name}`,existing=(await optionalGit(record.sourceCwd,['rev-parse','--verify','--quiet',ref],signal)).trim();
+    if(existing&&existing!==record.baselineSha)throw new Error('WORKSPACE_PIN_CHANGED');
+    if(!existing)await git(record.sourceCwd,['update-ref',ref,record.baselineSha,'0'.repeat(record.baselineSha.length)],signal);
+  }
+  private async materialize(record:WorkspaceRecord,signal?:AbortSignal){
+    // Refuse foreign/changed files at every partial checkout replay. Git hashes normalize supported EOLs.
+    const entries=(await git(record.sourceCwd,['ls-tree','-r','-z',record.baselineSha],signal)).split('\0').filter(Boolean);
+    const files=new Map(entries.map(entry=>{const separator=entry.indexOf('\t');return [entry.slice(separator+1),entry.slice(0,separator).split(' ')[2]!];}));
+    const walk=async(directory:string):Promise<void>=>{for(const item of await readdir(directory,{withFileTypes:true})){
+      if(directory===record.cwd&&item.name==='.git')continue;
+      const path=join(directory,item.name);await noLinks(path);
+      if(item.isDirectory()){await walk(path);continue;}
+      const key=relative(record.cwd,path).replaceAll('\\','/');
+      if(!item.isFile()||!files.has(key)||(await git(record.cwd,['hash-object',`--path=${key}`,path],signal)).trim()!==files.get(key))throw new Error('WORKSPACE_MATERIALIZATION_DRIFT');
+    }};await walk(record.cwd);
+    await git(record.cwd,['read-tree','--reset',record.baselineSha],signal);
+    await git(record.cwd,['checkout-index','--all','--force'],signal);
+    if((await git(record.cwd,['status','--porcelain=v1','-z','--untracked-files=all'],signal)).length)throw new Error('WORKSPACE_MATERIALIZATION_INCOMPLETE');
+  }
+  private async configure(record:WorkspaceRecord){
+    for(const file of record.payload.configuration??[]){
+      if(!file||isAbsolute(file)||file.split(/[\\/]/).some(part=>part==='..'||part==='.git'||part==='node_modules'))throw new Error('WORKSPACE_CONFIGURATION_INVALID');
+      const source=join(record.sourceCwd,file),destination=join(record.cwd,file);
+      if(!within(record.sourceCwd,source)||!within(record.cwd,destination))throw new Error('WORKSPACE_CONFIGURATION_INVALID');
+      await noLinks(source);await noLinks(destination);
+      if(!(await lstat(source)).isFile()||(await optionalGit(record.sourceCwd,['ls-files','--error-unmatch','--',file])).trim())throw new Error('WORKSPACE_CONFIGURATION_NOT_IGNORED');
+      await git(record.sourceCwd,['check-ignore','--quiet','--',file]);
+      await mkdir(dirname(destination),{recursive:true});
+      if(await exists(destination)){if(!(await readFile(source)).equals(await readFile(destination)))throw new Error('WORKSPACE_CONFIGURATION_DRIFT');}
+      else await copyFile(source,destination,constants.COPYFILE_EXCL);
+    }
+  }
+  private async verifyMutableIsolation(record:WorkspaceRecord){
+    const visited=new Set<string>();
+    const walk=async(path:string):Promise<void>=>{
+      const canonical=await realpath(path);if(canonical!==record.cwd&&!within(record.cwd,canonical))throw new Error('WORKSPACE_MUTABLE_LINK_UNSUPPORTED');
+      if(visited.has(canonical))return;visited.add(canonical);
+      const stat=await lstat(canonical);if(stat.isFile()){if(stat.nlink!==1)throw new Error('WORKSPACE_MUTABLE_LINK_UNSUPPORTED');return;}
+      if(!stat.isDirectory())throw new Error('WORKSPACE_MUTABLE_LINK_UNSUPPORTED');
+      for(const item of await readdir(canonical)){if(canonical===record.cwd&&item==='.git')continue;await walk(join(canonical,item));}
+    };await walk(record.cwd);
+  }
+  private async advance(initial:WorkspaceRecord,recovery:boolean,signal?:AbortSignal):Promise<WorkspaceRecord>{
+    if(this.active.has(initial.id))throw new Error('WORKSPACE_BUSY');this.active.add(initial.id);let record=initial;
+    const controller=new AbortController();this.controllers.set(initial.id,controller);
+    signal=signal?AbortSignal.any([signal,controller.signal]):controller.signal;
+    let complete!:()=>void;this.completions.set(initial.id,new Promise<void>(resolve=>{complete=resolve;}));
+    try{
+      await this.verifyEntity(record);await this.acquire(record,signal);await this.verifyEntity(record);
+      if(await exists(this.sidecar(record))){
+        const sidecar=JSON.parse(await readFile(this.sidecar(record),'utf8')) as WorkspaceRecord;
+        for(const key of ['id','taskId','lastOpId','cwd','controlRoot','rootIdentity','repoKey','baselineSha','reservationPath'] as const)
+          if(sidecar[key]!==record[key])throw new Error('WORKSPACE_SIDECAR_MISMATCH');
+        if(sidecar.ownerEpoch>record.ownerEpoch||sidecar.ownerIncarnation!==record.ownerIncarnation)throw new Error('WORKSPACE_STALE_OWNER');
+        if(sidecar.setupStatus==='running'||sidecar.setupStatus==='unknown')record=await this.save(record,{setupStatus:'unknown',phase:'preserved',error:record.error??'WORKSPACE_SETUP_UNKNOWN'});
+        if(sidecar.directoryIdentity&&record.directoryIdentity===undefined){
+          if(await identity(record.cwd)!==sidecar.directoryIdentity)throw new Error('WORKSPACE_DIRECTORY_REPLACED');
+          record=await this.save(record,{directoryIdentity:sidecar.directoryIdentity});
+        }
+      }else{
+        if(record.phase!=='intent'||await exists(record.cwd)&&record.ownership==='managed')throw new Error('WORKSPACE_SIDECAR_MISSING');
+        await atomic(this.sidecar(record),record);
+        await this.options.checkpoint?.(record);
+      }
+      if(recovery&&record.setupStatus!=='unknown'&&record.phase!=='setup_running')record=await this.save(record,{ownerEpoch:record.ownerEpoch+1});
+      if(record.ownership==='external')return await this.save(record,{phase:'preserved',directoryIdentity:await identity(record.cwd),error:'WORKSPACE_EXTERNAL_OBSERVATION_ONLY'});
+      if(record.setupStatus==='unknown'||record.phase==='setup_running')return await this.reconcileSetup(record,signal);
+      if(record.phase==='preserved')return record;
+      if(record.phase==='ready'){await this.verifyEntity(record);if(!await this.registered(record,signal))throw new Error('WORKSPACE_DIRECTORY_MISSING');return record;}
+      if(record.phase==='intent')record=await this.save(record,{phase:'occupied'});
+      if(record.phase==='occupied'){
+        const lock=await this.options.locks.acquire(record.commonDir,signal);
+        try{
+          this.current(record);await this.pin(record,`baselines/${record.lastOpId}`,signal);
+          if(!await this.registered(record,signal))await git(record.sourceCwd,['worktree','add','--detach','--no-checkout',record.cwd,record.baselineSha],signal);
+          await this.pin(record,`runs/${record.id}`,signal);
+        }finally{await lock.release();}
+        record=await this.save(record,{phase:'registered',directoryIdentity:await identity(record.cwd)});
+      }
+      await this.verifyEntity(record);if(!await this.registered(record,signal))throw new Error('WORKSPACE_DIRECTORY_MISSING');
+      if(record.phase==='registered'){await this.materialize(record,signal);record=await this.save(record,{phase:'materialized'});}
+      await this.configure(record);
+      await this.verifyMutableIsolation(record);
+      if(record.payload.setup&&record.setupStatus!=='succeeded')return await this.setup(record,signal);
+      signal?.throwIfAborted();
+      record=await this.save(record,{phase:'ready'});return record;
+    }catch(error){
+      // Keep both old intent and files; a stale owner must not write an error over its successor.
+      const actual=this.get(record.id);
+      if(actual&&actual.lastOpId===record.lastOpId&&actual.ownerEpoch===record.ownerEpoch&&actual.ownerIncarnation===record.ownerIncarnation&&!this.lost.has(record.id)){
+        const next={...actual,...(actual.phase==='ready'?{phase:'preserved' as const}:{}),error:actual.error??(error instanceof Error?error.message:'WORKSPACE_PREPARATION_FAILED')};
+        this.store.casWorkspace(actual,next);
+      }
+      throw error;
+    }finally{this.active.delete(initial.id);this.controllers.delete(initial.id);this.completions.delete(initial.id);complete();}
+  }
+  private async authorized(record:WorkspaceRecord){
+    const setup=record.payload.setup!;
+    const authorization=await this.options.authorizeSetup?.(setup,record);
+    return authorization&&this.options.runtime&&authorization.platform===process.platform&&authorization.implementationVersion===setup.implementationVersion
+      &&authorization.evidenceId===setup.evidenceId&&authorization.controlledStart===true&&authorization.ownership===true&&authorization.physicalStop===true
+      &&authorization.approvalId===setup.approvalId&&authorization.command===setup.command&&JSON.stringify(authorization.args)===JSON.stringify(setup.args)
+      &&setup.identity.workspaceId===record.id&&setup.identity.runEpoch===record.ownerEpoch&&setup.identity.ownerIncarnation===record.ownerIncarnation ? authorization:undefined;
+  }
+  private async setup(record:WorkspaceRecord,signal?:AbortSignal):Promise<WorkspaceRecord>{
+    if(!await this.authorized(record))return this.save(record,{phase:'prepared',error:record.error??'WORKSPACE_SETUP_EVIDENCE_OR_APPROVAL_REQUIRED'});
+    for(const name of ['.vane-tmp','.vane-cache','.vane-data','.vane-build']){await noLinks(join(record.cwd,name));await mkdir(join(record.cwd,name),{recursive:true});}
+    signal?.throwIfAborted();record=await this.save(record,{phase:'setup_running',setupStatus:'running'});
+    const setup=record.payload.setup!,runtime=await this.options.runtime!.start({operationId:setup.identity.runId,ownerIncarnation:record.ownerIncarnation,workspaceId:record.id,
+      recordPath:join(record.controlRoot,'.meta','runtime',`${record.id}.json`),command:setup.command,args:setup.args,cwd:record.cwd,
+      mode:'cooperative',purpose:'engineering',executionIdentity:setup.identity,discoveryRoots:[...new Set(this.list().map(workspace=>workspace.controlRoot))],cliTemporaryPaths:[join(record.cwd,'.vane-tmp')],
+      env:{TMPDIR:join(record.cwd,'.vane-tmp'),TEMP:join(record.cwd,'.vane-tmp'),TMP:join(record.cwd,'.vane-tmp'),npm_config_cache:join(record.cwd,'.vane-cache'),
+        XDG_CACHE_HOME:join(record.cwd,'.vane-cache'),CARGO_TARGET_DIR:join(record.cwd,'.vane-build'),npm_config_store_dir:join(record.cwd,'.vane-cache','pnpm'),
+        VANE_WORKSPACE_DB:join(record.cwd,'.vane-data','workspace.db')}});
+    this.runtimes.set(record.id,runtime);
+    try{
+      // Releasing the verified suspended process is the only hook execution path.
+      await runtime.release();
+      let evidence=await runtime.inspect();const deadline=Date.now()+30000;let exitCode=evidence.exitCode;
+      while(evidence.writerStopped!==true){
+        if(signal?.aborted||typeof exitCode==='number'||Date.now()>=deadline){runtime.fence();evidence=await runtime.stop({graceMs:200,deadlineMs:5000});break;}
+        await new Promise<void>(resolve=>setTimeout(resolve,20));evidence=await runtime.inspect();exitCode=evidence.exitCode;
+      }
+      if(evidence.writerStopped!==true)return await this.save(record,{phase:'preserved',setupStatus:'unknown',error:record.error??'WORKSPACE_STOP_UNCONFIRMED',payload:{...record.payload,setupEvidence:evidence}});
+      const succeeded=!signal?.aborted&&exitCode===0;
+      if(succeeded)await this.verifyMutableIsolation(record);
+      record=await this.save(record,{phase:succeeded?'ready':'preserved',setupStatus:succeeded?'succeeded':'failed',payload:{...record.payload,setupEvidence:evidence},
+        ...(succeeded?{}:{error:record.error??'WORKSPACE_SETUP_FAILED_OR_CANCELED'})});
+      await runtime.close();this.runtimes.delete(record.id);return record;
+    }catch(error){
+      runtime.fence();let evidence;try{evidence=await runtime.stop({graceMs:200,deadlineMs:5000});}catch{/* Unknown keeps the owned runtime and reservation. */}
+      record=await this.save(record,{phase:'preserved',setupStatus:'unknown',error:record.error??'WORKSPACE_SETUP_UNKNOWN',...(evidence?{payload:{...record.payload,setupEvidence:evidence}}:{})});
+      if(evidence?.writerStopped===true){await runtime.close();this.runtimes.delete(record.id);}throw error;
+    }
+  }
+  private async reconcileSetup(record:WorkspaceRecord,signal?:AbortSignal):Promise<WorkspaceRecord>{
+    if(!this.options.runtime)return this.save(record,{phase:'preserved',setupStatus:'unknown',error:record.error??'WORKSPACE_SETUP_UNKNOWN'});
+    const evidence=await this.options.runtime.reconcile({recordPath:join(record.controlRoot,'.meta','runtime',`${record.id}.json`),ownerIncarnation:record.ownerIncarnation,workspaceId:record.id});
+    if(evidence.writerStopped!==true)return this.save(record,{phase:'preserved',setupStatus:'unknown',error:record.error??'WORKSPACE_STOP_UNCONFIRMED'});
+    // A stop receipt is not successful Setup evidence. Only a verified idempotency contract permits replay.
+    const authorization=await this.authorized(record);
+    if(authorization?.idempotencyKey&&authorization.idempotencyKey===record.payload.setup?.idempotencyKey){
+      record=await this.save(record,{phase:'prepared',setupStatus:'pending'});return this.setup(record,signal);
+    }
+    return this.save(record,{phase:'preserved',setupStatus:'unknown',error:record.error??'WORKSPACE_SETUP_UNKNOWN'});
+  }
+  close():Promise<void>{
+    return this.closingPromise??=this.closeOwned().catch(error=>{this.closingPromise=undefined;throw error;});
+  }
+  private async closeOwned():Promise<void>{
+    this.closing=true;for(const controller of this.controllers.values())controller.abort();
+    await Promise.all(this.completions.values());
+    for(const [id,runtime] of this.runtimes){runtime.fence();const evidence=await runtime.stop({graceMs:200,deadlineMs:5000});
+      if(evidence.writerStopped!==true)throw new Error('WORKSPACE_STOP_UNCONFIRMED');await runtime.close();this.runtimes.delete(id);}
+    for(const [id,lease] of this.leases){await lease.release();this.leases.delete(id);}
+  }
+}
