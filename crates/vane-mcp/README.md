@@ -97,8 +97,11 @@ OS lock governs admission across record paths/DataDirs. `recordPath` retains a
 compatibility copy of the same record; it is not a second admission authority.
 Both copies use synchronized same-directory atomic replacement. On macOS the
 replacement file receives `F_FULLFSYNC`, then rename and parent-directory fsync;
-Windows uses write-through `MoveFileExW`. An interrupted `.next` is retained and
-blocks further checkpoints pending explicit reconciliation. No power-loss or
+Windows uses write-through `MoveFileExW`, with a bounded 250 ms retry for access
+or sharing conflicts. Each checkpoint uses an exclusive sibling scratch file;
+failed writes remove only that attempt's scratch. Historical `.next` files are
+preserved and cannot block new checkpoints. Durable records and sidecars still
+govern reconciliation; scratch files never authorize release or takeover. No power-loss or
 real macOS durability acceptance is claimed. Old global runtime-owner JSON files
 are only read to preserve unresolved legacy ownership; new launches never write
 that registry. An existing sidecar still requires daemon reconciliation even

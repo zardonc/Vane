@@ -289,7 +289,20 @@ fn failed_atomic_checkpoint_preserves_the_last_discoverable_process_identity() {
     assert_eq!(started["type"], "starting", "{started}");
     let path = root.join("owner.json");
     let before = std::fs::read(&path).unwrap();
-    std::fs::create_dir(root.join("owner.json.next")).unwrap();
+    #[cfg(windows)]
+    let held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(&path)
+            .unwrap()
+    };
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o500)).unwrap();
+    }
     peer.send(json!({"type":"release","operationId":"op","ownerIncarnation":"owner-a"}));
     let denied = peer.read();
     assert_eq!(denied["type"], "error", "{denied}");
@@ -300,8 +313,46 @@ fn failed_atomic_checkpoint_preserves_the_last_discoverable_process_identity() {
     assert_eq!(sidecar["phase"], "starting");
     assert_eq!(sidecar["process"], started["process"]);
     assert!(!root.join("ran").exists());
+    #[cfg(windows)]
+    drop(held);
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     peer.send(json!({"type":"reconcile","recordPath":path,"ownerIncarnation":"owner-a","workspaceId":"workspace-a"}));
     assert_eq!(peer.read()["type"], "reconciled");
+}
+
+#[cfg(windows)]
+#[test]
+fn failed_stop_checkpoint_preserves_the_original_error_and_can_be_retried() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = root();
+    let mut peer = Peer::new();
+    peer.send(launch(&root));
+    assert_eq!(peer.read()["type"], "starting");
+    peer.send(json!({"type":"release","operationId":"op","ownerIncarnation":"owner-a"}));
+    assert_eq!(peer.read()["type"], "running");
+    wait_file(&root.join("ran"));
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(3)
+        .open(root.join("owner.json"))
+        .unwrap();
+    let stop = json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":0,"deadlineMs":2000});
+    peer.send(stop.clone());
+    let error = peer.read();
+    assert_eq!(error["type"], "error", "{error}");
+    assert_eq!(
+        error["osCode"], 5,
+        "fallback must not mask original error: {error}"
+    );
+    assert_eq!(error["writerStopped"], false);
+    assert_eq!(error["takeoverAllowed"], false);
+    drop(held);
+    peer.send(stop);
+    assert_eq!(peer.read()["writerStopped"], true);
 }
 
 #[test]
@@ -810,7 +861,9 @@ fn main() {
  let code=std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
  if launched {unsafe {TerminateProcess(process.process,1);WaitForSingleObject(process.process,5000);
     CloseHandle(process.thread);CloseHandle(process.process);}}
- std::fs::write(std::path::PathBuf::from(root).join("breakaway.json"),
+ let root=std::path::PathBuf::from(root);
+ std::fs::write(root.join("breakaway.json.next"),
     format!("{{\"launched\":{launched},\"osCode\":{code}}}")).unwrap();
+ std::fs::rename(root.join("breakaway.json.next"),root.join("breakaway.json")).unwrap();
 }
 "#;

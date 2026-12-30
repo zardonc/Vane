@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -164,9 +165,6 @@ fn persist(path: &Path, record: &Record) -> io::Result<()> {
     if bytes.len() > 65536 {
         return Err(invalid("record_too_large"));
     }
-    let mut next_name = path.as_os_str().to_os_string();
-    next_name.push(".next");
-    let next = PathBuf::from(next_name);
     let mut options = OpenOptions::new();
     options.create_new(true).write(true);
     #[cfg(unix)]
@@ -174,13 +172,34 @@ fn persist(path: &Path, record: &Record) -> io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(&next)?;
-    file.write_all(&bytes)?;
-    file.sync_all()?;
-    #[cfg(target_os = "macos")]
-    full_sync(&file)?;
+    static NEXT_CHECKPOINT: AtomicU64 = AtomicU64::new(0);
+    let (next, mut file) = loop {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(format!(
+            ".next-{}-{}",
+            std::process::id(),
+            NEXT_CHECKPOINT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let next = PathBuf::from(name);
+        match options.open(&next) {
+            Ok(file) => break (next, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+    let written = (|| {
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        #[cfg(target_os = "macos")]
+        full_sync(&file)?;
+        Ok::<_, io::Error>(())
+    })();
     drop(file);
-    atomic_replace(&next, path)?;
+    if let Err(error) = written.and_then(|_| atomic_replace(&next, path)) {
+        // Only this attempt owns this scratch file. Preserve historical checkpoints.
+        let _ = std::fs::remove_file(&next);
+        return Err(error);
+    }
     #[cfg(unix)]
     {
         File::open(
@@ -199,17 +218,24 @@ fn atomic_replace(from: &Path, to: &Path) -> io::Result<()> {
     };
     let from: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
     let to: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
-    if unsafe {
-        MoveFileExW(
-            from.as_ptr(),
-            to.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
+    let end = Instant::now() + Duration::from_millis(250);
+    loop {
+        if unsafe {
+            MoveFileExW(
+                from.as_ptr(),
+                to.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        } != 0
+        {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if !matches!(error.raw_os_error(), Some(5 | 32)) || Instant::now() >= end {
+            return Err(error);
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
-    Ok(())
 }
 #[cfg(not(windows))]
 fn atomic_replace(from: &Path, to: &Path) -> io::Result<()> {
@@ -787,7 +813,8 @@ pub fn run() -> io::Result<()> {
                         Err(error) => {
                             current.record.phase = "unknown".into();
                             current.record.writer_stopped = false;
-                            current.persist()?;
+                            current.record.takeover_allowed = false;
+                            let _ = current.persist();
                             Err(error)
                         }
                     }
@@ -802,6 +829,100 @@ pub fn run() -> io::Result<()> {
                 "writerStopped":false,"takeoverAllowed":false,"cleanupAllowed":false}),
             )?,
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod checkpoint_tests {
+    use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::process::Command;
+
+    fn fixture(name: &str) -> Owned {
+        let root = std::env::current_dir()
+            .unwrap()
+            .join("../../target/pr-16-round4/fixtures")
+            .join(format!("{name}-{}-{}", std::process::id(), crate::now()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let node = Command::new("node")
+            .args(["-p", "process.execPath"])
+            .output()
+            .unwrap();
+        assert!(node.status.success());
+        start(serde_json::from_value(json!({
+            "operationId":"op","ownerIncarnation":"owner-a","workspaceId":"workspace-a",
+            "executionIdentity":{"workspaceId":"workspace-a","ownerIncarnation":"owner-a",
+                "runId":"op","runEpoch":1,"expectedTurnId":"turn-a","requirementRevision":1},
+            "recordPath":root.join("owner.json"),"command":String::from_utf8(node.stdout).unwrap().trim(),
+            "args":["-e","setInterval(()=>{},1000)"],"cwd":root,"mode":"cooperative"
+        })).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn historical_next_does_not_block_or_get_overwritten_by_a_checkpoint() {
+        let mut current = fixture("historical-next");
+        let mut next = current.record_path.as_os_str().to_os_string();
+        next.push(".next");
+        let next = PathBuf::from(next);
+        std::fs::write(&next, b"preserved historical checkpoint").unwrap();
+        current.record.phase = "stopping".into();
+        current.persist().unwrap();
+        assert_eq!(
+            std::fs::read(&next).unwrap(),
+            b"preserved historical checkpoint"
+        );
+        for path in [&current.record_path, &current.sidecar_path] {
+            let record: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            assert_eq!(record["phase"], "stopping");
+            assert_eq!(record["writerStopped"], false);
+        }
+    }
+
+    #[test]
+    fn failed_replace_cleans_owned_scratch_and_allows_a_later_checkpoint() {
+        let current = fixture("failed-replace");
+        let path = current.directory.join("checkpoint.json");
+        std::fs::create_dir(&path).unwrap();
+        let error = persist(&path, &current.record).unwrap_err();
+        assert_ne!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert!(path.is_dir());
+        let leftovers = std::fs::read_dir(&current.directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("checkpoint.json.next"))
+            .collect::<Vec<_>>();
+        assert!(
+            leftovers.is_empty(),
+            "owned failed checkpoint scratch: {leftovers:?}"
+        );
+        std::fs::remove_dir(&path).unwrap();
+        persist(&path, &current.record).unwrap();
+        let record: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(record["phase"], "starting");
+    }
+
+    #[test]
+    fn checkpoint_retries_a_short_delete_sharing_conflict() {
+        let current = fixture("delete-sharing");
+        let path = current.directory.join("checkpoint.json");
+        std::fs::write(&path, b"original checkpoint").unwrap();
+        let mut held = OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(&path)
+            .unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            let mut original = Vec::new();
+            held.read_to_end(&mut original).unwrap();
+            assert_eq!(original, b"original checkpoint");
+        });
+        let written = persist(&path, &current.record);
+        release.join().unwrap();
+        written.unwrap();
+        let record: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(record["phase"], "starting");
     }
 }
 
@@ -848,16 +969,21 @@ mod release_tests {
             .child
             .release()
             .expect_err("terminated suspended child");
+        let mut recovery_failed = false;
         let result = current
             .release_with_checkpoint(|current| {
                 if current.record.phase == "unknown" {
-                    let mut blocked = current.record_path.as_os_str().to_os_string();
-                    blocked.push(".next");
-                    std::fs::write(PathBuf::from(blocked), b"blocked recovery checkpoint")?;
+                    let result = persist(&root.join("missing-parent/owner.json"), &current.record);
+                    recovery_failed = result.is_err();
+                    return result;
                 }
                 current.persist()
             })
             .unwrap_err();
+        assert!(
+            recovery_failed,
+            "recovery checkpoint failure must be exercised"
+        );
         let record: Value =
             serde_json::from_slice(&std::fs::read(&current.record_path).unwrap()).unwrap();
         assert_ne!(
