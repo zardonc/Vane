@@ -349,14 +349,14 @@ test('external proposal sessions query the source baseline across HTTP and MCP',
   }finally{await client.close();if(daemon)await stop(daemon);f.cleanup();}
 });
 
-test('same-concept pitfall alternatives remain inspectable but are not injected together',async()=>{
+test.each([false,true])('same-concept pitfall alternatives remain inspectable but are not injected together (override=%s)',async declaredOverride=>{
   const f=fixture();let daemon:Started|undefined;
   try{
     const alternative=join(f.root,'alternative');mkdirSync(alternative);daemon=await launch(f.dataDir);
     const opened=await(await request(daemon,'/api/projects',{cwd:f.cwd,packs:[{packId:'project',directory:f.pack},{packId:'alternative',directory:alternative}]})).json() as {project:{id:string}};
     const identity={workspaceId:'workspace',ownerIncarnation:'owner',runId:'run',runEpoch:1,expectedTurnId:'turn',requirementRevision:1};
     for(const [packId,advice] of [['project','Use implementation A'],['alternative','Use implementation B']]){
-      const content=f.rule('L2',advice).replace('type: Rule','type: pitfall').replace('layer: L2','layer: L2\n  applies_to: [code.txt]');
+      const content=f.rule('L2',advice).replace('type: Rule','type: pitfall').replace('layer: L2','layer: L2\n  applies_to: [code.txt]'+(declaredOverride&&packId==='project'?'\n  overrides: shared:base':''));
       const proposal=await(await request(daemon,`/api/projects/${opened.project.id}/proposals`,{taskId:'task',identity,packId,path:'choice.md',content,appliesTo:['code.txt'],evidence:['Source and environment checked']})).json() as {id:string;artifactDigest:string;targetDigest:string};
       expect((await request(daemon,`/api/proposals/${proposal.id}/approve`,{identity,artifactDigest:proposal.artifactDigest,targetDigest:proposal.targetDigest,approvalRequestId:packId})).status).toBe(200);
     }

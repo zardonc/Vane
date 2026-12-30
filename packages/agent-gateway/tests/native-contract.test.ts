@@ -25,6 +25,17 @@ test.each(['missing', 'null', 'array', 'scalar'])('Codex ignores unknown request
   } finally { await driver.closeSession(session); }
 });
 
+test('Codex answers unknown requests before the peer replies to turn/start', async () => {
+  const driver = new CodexAppServerDriver(command('codex', 'early-future-request'));
+  const session = await driver.startSession(options);
+  try {
+    const turn = await driver.startTurn(session, { identity, prompt: 'Continue after an early future request' }), events = [];
+    for await (const event of turn.events) events.push(event);
+    expect(events).toContainEqual(expect.objectContaining({ type: 'text_delta', text: 'Hello' }));
+    expect(events).toContainEqual(expect.objectContaining({ type: 'turn_completed', status: 'completed' }));
+  } finally { await driver.closeSession(session); }
+}, 10000);
+
 test('Codex still rejects malformed parameters for a supported approval request', async () => {
   const driver = new CodexAppServerDriver(command('codex', 'malformed-approval'));
   const session = await driver.startSession(options);

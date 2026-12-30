@@ -132,8 +132,11 @@ function pitfallAlternatives(db:Database.Database,query:string,scope:KnowledgeSe
     if(!report||overridden.has(key)||eligibilityReasons(config,report,query,scope).length)continue;
     // Same-concept versions and declared overrides identify alternative advice.
     // Independent concepts can share any applicability scope.
-    const group=`concept:${config.overrides??row.concept_id}`,items=groups.get(group)??[];
-    items.push({key,sha256:config.sha256});groups.set(group,items);
+    const memberships=[`concept:${row.concept_id}`,...(config.overrides?[`override:${config.overrides}`]:[])];
+    for(const group of memberships){
+      const items=groups.get(group)??[];
+      items.push({key,sha256:config.sha256});groups.set(group,items);
+    }
   }
   return new Set([...groups.values()].filter(items=>new Set(items.map(item=>item.sha256)).size>1).flatMap(items=>items.map(item=>item.key)));
 }

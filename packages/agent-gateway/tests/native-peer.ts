@@ -9,6 +9,7 @@ const reply = (id: unknown, result: unknown) => send({ jsonrpc: '2.0', id, resul
 const notify = (method: string, params: unknown) => send({ jsonrpc: '2.0', method, params });
 const nativeUsage = { totalTokens: 24559, inputTokens: 24554, outputTokens: 5, cachedInputTokens: 3840, reasoningOutputTokens: 0 };
 let promptId: unknown;
+let earlyTurnId: unknown;
 let configured = false;
 let resumed = false;
 let sessionCwd = '';
@@ -38,7 +39,10 @@ const finish = (text = 'Hello') => {
 createInterface({ input: process.stdin }).on('line', (line) => {
   const message = JSON.parse(line);
   const { id, method, params } = message;
-  if (id === 'future-request' && message.error?.code === -32601) return finish();
+  if (id === 'future-request' && message.error?.code === -32601) {
+    if (earlyTurnId !== undefined) reply(earlyTurnId, { turn: { id: 'native-turn-1', status: 'inProgress' } });
+    return finish();
+  }
   if (!method && id === 'permission-1') {
     const allowed = protocol === 'codex' ? message.result?.decision === 'accept' : message.result?.outcome?.optionId === 'allow-once';
     return finish(allowed ? 'Approved' : 'Denied');
@@ -64,6 +68,10 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   }
   if (method === 'session/close' || method === 'thread/unsubscribe') return reply(id, {});
   if (method === 'turn/start') {
+    if (mode === 'early-future-request') {
+      earlyTurnId = id;
+      return send({ id: 'future-request', method: 'future/ping' });
+    }
     if (mode === 'early') { finish(); return reply(id, { turn: { id: 'native-turn-1', status: 'completed' } }); }
     reply(id, { turn: { id: 'native-turn-1', status: 'inProgress' } });
     if (mode === 'malformed-approval') return send({id: 'bad-approval', method: 'item/commandExecution/requestApproval'});
