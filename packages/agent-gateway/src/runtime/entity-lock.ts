@@ -2,7 +2,9 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 
-export interface NativeEntityLease {release():Promise<void>;onLost(listener:()=>void):void;readonly physicalIdentity:string;readonly canonicalPath:string}
+export interface NativeEntityLease {release():Promise<void>;onLost(listener:()=>void):void;readonly physicalIdentity:string;readonly canonicalPath:string;
+  /** Diagnostic identity of this spawned lock peer; never a writer-stop or takeover proof. */
+  readonly ownerProcessId?:number}
 /** Permanent reservation files are entities; exclusive creation of the file itself is never the lock. */
 export async function acquireEntityLock(binary:string,path:string,signal?:AbortSignal):Promise<NativeEntityLease>{
   signal?.throwIfAborted();const child=spawn(binary,['lock'],{windowsHide:true,stdio:['pipe','pipe','ignore']});
@@ -25,7 +27,7 @@ export async function acquireEntityLock(binary:string,path:string,signal?:AbortS
       child.stdin.write(JSON.stringify({type:'acquire',operationId,ownerIncarnation,deadline:Date.now()+3000,kind:'target',path,mode:'exclusive'})+'\n');
     });
     signal?.removeEventListener('abort',abort);
-    return {...acquired,onLost(listener){if(child.exitCode!==null||child.signalCode!==null)listener();else child.once('close',()=>{if(!released)listener();});},
+    return {...acquired,...(child.pid?{ownerProcessId:child.pid}:{}),onLost(listener){if(child.exitCode!==null||child.signalCode!==null)listener();else child.once('close',()=>{if(!released)listener();});},
       async release(){if(released)return;released=true;child.stdin.end(JSON.stringify({type:'release',operationId,ownerIncarnation})+'\n');
         const timer=setTimeout(()=>child.kill(),3000);await completion;clearTimeout(timer);lines.close();}};
   }catch(error){child.stdin.end();child.kill();await completion;lines.close();throw error;}

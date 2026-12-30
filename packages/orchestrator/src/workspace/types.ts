@@ -13,7 +13,9 @@ export interface WorkspacePayload {
   readonly setup?:SetupPlan;
   readonly configuration?:readonly string[];
   readonly setupEvidence?:RuntimeEvidence;
+  readonly execution?:{readonly phase:'reserved'|'finalized'|'idle'|'unknown';readonly identity:ExecutionIdentity;readonly protectedDigest:string};
 }
+export interface WorkspaceConfirmation {readonly workspaceId:string;readonly cwd:string;readonly baselineSha:string;readonly writeBoundary:string}
 export interface WorkspaceRecord {
   readonly id:string; readonly taskId:string; readonly mode:'worktree'|'read_only'; readonly ownership:'managed'|'external';
   readonly sourceCwd:string; readonly cwd:string; readonly controlRoot:string; readonly rootIdentity:string;

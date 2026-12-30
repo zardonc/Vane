@@ -7,8 +7,8 @@ export interface RuntimeStart {
   readonly recordPath:string; readonly command:string; readonly args?:readonly string[]; readonly cwd:string;
   readonly env?:Readonly<Record<string,string>>; readonly mode:'cooperative'|'os_sandbox';
   readonly cliTemporaryPaths?:readonly string[]; readonly gitMetadataPaths?:readonly string[]; readonly outputPath?:string;
-  /** Engineering exercises system primitives; it never authorizes a production write task. */
-  readonly purpose:'engineering';
+  /** Code writes additionally require trusted host authorization; native evidence alone never grants it. */
+  readonly purpose:'engineering'|'code_write';
   readonly executionIdentity:ExecutionIdentity;
   /** The selected CLI's declared staging dependencies; absence remains unknown. */
   readonly cliGitDependencies?:{readonly gitAdd:boolean;readonly gitCommit:boolean;readonly indexLock:boolean};
@@ -100,13 +100,13 @@ class Peer {
   }
 }
 
-/** Single vane-mcp executable. No scheduling, sandbox or R09 approval is inferred. */
+/** Single vane-mcp executable. A trusted dispatch callback gates code writes; no sandbox or R09 approval is inferred. */
 export class NativeRuntimePlatform implements RuntimePlatformPort {
   private readonly knownWorkspaceRoots:readonly string[];
-  constructor(private readonly binary:string,knownWorkspaceRoots:readonly string[]=[]) {this.knownWorkspaceRoots=Object.freeze([...knownWorkspaceRoots]);}
+  constructor(private readonly binary:string,knownWorkspaceRoots:readonly string[]=[],private readonly authorizeCodeWrite?:(request:RuntimeStart)=>Promise<boolean>) {this.knownWorkspaceRoots=Object.freeze([...knownWorkspaceRoots]);}
   async start(input:RuntimeStart):Promise<OwnedRuntime> {
     const request=freezeRuntime(structuredClone({...input,discoveryRoots:[...this.knownWorkspaceRoots,...(input.discoveryRoots??[])]}));
-    if(request.purpose!=='engineering')throw new Error('CODE_WRITE_DISABLED');
+    if(request.purpose!=='engineering'&&(request.purpose!=='code_write'||!await this.authorizeCodeWrite?.(request)))throw new Error('CODE_WRITE_DISABLED');
     if(!isExecutionIdentity(request.executionIdentity))throw new Error('EXECUTION_IDENTITY_REQUIRED');
     const {purpose,...native}=request;void purpose;
     const peer=new Peer(this.binary);

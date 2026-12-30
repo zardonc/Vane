@@ -4,9 +4,9 @@ import { constants } from 'node:fs';
 import { copyFile, lstat, mkdir, open, readFile, readdir, realpath, rename } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
-import type { OwnedRuntime, RuntimePlatformPort } from '@vane/agent-gateway';
+import { sameExecutionIdentity, type ExecutionIdentity, type OwnedRuntime, type RuntimePlatformPort } from '@vane/agent-gateway';
 import type { RuntimeStore } from '../store/runtime-store.js';
-import type { SetupPlan, WorkspacePort, WorkspacePrepare, WorkspaceRecord } from './types.js';
+import type { SetupPlan, WorkspaceConfirmation, WorkspacePort, WorkspacePrepare, WorkspaceRecord } from './types.js';
 
 const execute=promisify(execFile),digest=(value:string)=>createHash('sha256').update(value).digest('hex');
 export interface WorkspaceLease { release():Promise<void>; onLost(listener:()=>void):void }
@@ -22,6 +22,7 @@ export interface WorkspaceOptions {
   /** The trusted application resolves approval/receipt bindings; request booleans are never evidence. */
   readonly authorizeSetup?:(setup:SetupPlan,workspace:WorkspaceRecord)=>Promise<SetupAuthorization|undefined>;
   readonly checkpoint?:(workspace:WorkspaceRecord)=>Promise<void>;
+  readonly acquireVerify?:(workspace:WorkspaceRecord,signal?:AbortSignal)=>Promise<{release():void}>;
 }
 async function exists(path:string){try{await lstat(path);return true;}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return false;throw error;}}
 async function noLinks(path:string):Promise<void> {
@@ -56,7 +57,9 @@ export class WorkspaceService implements WorkspacePort {
   private readonly leases=new Map<string,WorkspaceLease>();
   private readonly active=new Set<string>();
   private readonly lost=new Set<string>();
+  private readonly executionLost=new Map<string,Set<()=>void>>();
   private readonly runtimes=new Map<string,OwnedRuntime>();
+  private readonly verifyLeases=new Map<string,{release():void}>();
   private readonly controllers=new Map<string,AbortController>();
   private readonly completions=new Map<string,Promise<void>>();
   private closing=false;
@@ -64,20 +67,54 @@ export class WorkspaceService implements WorkspacePort {
   constructor(private readonly store:RuntimeStore,private readonly options:WorkspaceOptions){}
   get(id:string){return this.store.getWorkspace(id);}
   list(taskId?:string){return this.store.listWorkspaces(taskId);}
+  onExecutionLost(id:string,listener:()=>void):()=>void{
+    const listeners=this.executionLost.get(id)??new Set();listeners.add(listener);this.executionLost.set(id,listeners);
+    if(this.lost.has(id))listener();return ()=>{listeners.delete(listener);if(!listeners.size)this.executionLost.delete(id);};
+  }
+  /** The live native reservation, physical directory and mutable boundaries are mandatory. */
+  async validateExecution(confirmation:WorkspaceConfirmation,signal?:AbortSignal):Promise<WorkspaceRecord>{
+    const record=await this.reconcile(confirmation.workspaceId,signal);
+    if(record.phase!=='ready'||record.ownership!=='managed'||record.mode!=='worktree'||!this.leases.has(record.id)
+      ||record.cwd!==confirmation.cwd||record.baselineSha!==confirmation.baselineSha||record.cwd!==confirmation.writeBoundary
+      ||record.payload.execution&&record.payload.execution.phase!=='idle')throw new Error('WORKSPACE_EXECUTION_BLOCKED');
+    await this.verifyMutableIsolation(record);this.current(record);return record;
+  }
+  async reserveExecution(record:WorkspaceRecord,identity:ExecutionIdentity,protectedDigest:string):Promise<WorkspaceRecord>{
+    if(record.phase!=='ready'||record.taskId!==this.store.getTask(record.taskId)?.id||identity.workspaceId!==record.id
+      ||record.payload.execution&&record.payload.execution.phase!=='idle')throw new Error('WORKSPACE_EXECUTION_BLOCKED');
+    return this.save(record,{ownerEpoch:identity.runEpoch,ownerIncarnation:identity.ownerIncarnation,runId:identity.runId,
+      payload:{...record.payload,execution:{phase:'reserved',identity,protectedDigest}}},{identity,phase:'pending'});
+  }
+  async finalizeExecution(record:WorkspaceRecord,identity:ExecutionIdentity):Promise<WorkspaceRecord>{
+    const run=this.store.getRun(identity.runId);
+    if(!run||run.taskId!==record.taskId||!sameExecutionIdentity(run.identity,identity)||run.status!=='starting'
+      ||record.payload.execution?.phase!=='reserved'||!sameExecutionIdentity(record.payload.execution.identity,identity))throw new Error('WORKSPACE_FINALIZE_BINDING');
+    await this.verifyEntity(record);if(!await this.registered(record))throw new Error('WORKSPACE_DIRECTORY_MISSING');await this.verifyMutableIsolation(record);
+    for(const name of ['.vane-tmp','.vane-cache','.vane-data','.vane-build']){await noLinks(join(record.cwd,name));await mkdir(join(record.cwd,name),{recursive:true});}
+    return this.save(record,{payload:{...record.payload,execution:{...record.payload.execution,phase:'finalized'}}},{identity,phase:'sending'});
+  }
+  async settleExecution(record:WorkspaceRecord,identity:ExecutionIdentity,stopped:boolean):Promise<void>{
+    if(!record.payload.execution||!sameExecutionIdentity(record.payload.execution.identity,identity))throw new Error('WORKSPACE_STALE_OWNER');
+    let valid=stopped;
+    try{await this.verifyEntity(record);valid=valid&&await this.registered(record);await this.verifyMutableIsolation(record);}catch{valid=false;}
+    await this.save(record,{phase:valid?'ready':'preserved',payload:{...record.payload,execution:{...record.payload.execution,phase:valid?'idle':'unknown'}},
+      ...(valid?{}:{error:'WORKSPACE_EXECUTION_STOP_OR_DRIFT_UNCONFIRMED'})});
+    if(!valid)throw new Error('WORKSPACE_EXECUTION_STOP_OR_DRIFT_UNCONFIRMED');
+  }
   private sidecar(record:WorkspaceRecord){return join(record.controlRoot,'.meta','workspaces',`${record.id}.json`);}
   private current(record:WorkspaceRecord){
     if(this.lost.has(record.id)||JSON.stringify(this.get(record.id))!==JSON.stringify(record))throw new Error('WORKSPACE_STALE_OWNER');
   }
-  private async save(record:WorkspaceRecord,changes:Partial<WorkspaceRecord>):Promise<WorkspaceRecord>{
+  private async save(record:WorkspaceRecord,changes:Partial<WorkspaceRecord>,execution?:{identity:ExecutionIdentity;phase:'pending'|'sending'}):Promise<WorkspaceRecord>{
     this.current(record);const next={...record,...changes};
     await atomic(this.sidecar(record),next);
-    if(!this.store.casWorkspace(record,next))throw new Error('WORKSPACE_STALE_OWNER');
+    if(!(execution?this.store.casWorkspaceExecution(record,next,execution.identity,execution.phase):this.store.casWorkspace(record,next)))throw new Error('WORKSPACE_STALE_OWNER');
     await this.options.checkpoint?.(next);return next;
   }
   private async acquire(record:WorkspaceRecord,signal?:AbortSignal){
     if(this.leases.has(record.id)){this.current(record);return;}
     const lease=await this.options.locks.acquire(record.reservationPath,signal);
-    lease.onLost(()=>this.lost.add(record.id));this.leases.set(record.id,lease);this.current(record);
+    lease.onLost(()=>{this.lost.add(record.id);for(const listener of this.executionLost.get(record.id)??[])listener();});this.leases.set(record.id,lease);this.current(record);
   }
   async prepare(request:WorkspacePrepare,signal?:AbortSignal):Promise<WorkspaceRecord>{
     if(this.closing)throw new Error('WORKSPACE_SERVICE_CLOSED');
@@ -115,7 +152,7 @@ export class WorkspaceService implements WorkspacePort {
   }
   async reconcile(id:string,signal?:AbortSignal):Promise<WorkspaceRecord>{
     if(this.closing)throw new Error('WORKSPACE_SERVICE_CLOSED');
-    const record=this.get(id);if(!record)throw new Error('WORKSPACE_NOT_FOUND');return this.advance(record,true,signal);
+    const record=this.get(id);if(!record)throw new Error('WORKSPACE_NOT_FOUND');return this.advance(record,!this.leases.has(id),signal);
   }
   private async preflight(source:string,commit:string,signal?:AbortSignal){
     if((await git(source,['cat-file','-t',commit],signal)).trim()!=='commit')throw new Error('WORKSPACE_LOCAL_COMMIT_REQUIRED');
@@ -206,6 +243,7 @@ export class WorkspaceService implements WorkspacePort {
         for(const key of ['id','taskId','lastOpId','cwd','controlRoot','rootIdentity','repoKey','baselineSha','reservationPath'] as const)
           if(sidecar[key]!==record[key])throw new Error('WORKSPACE_SIDECAR_MISMATCH');
         if(sidecar.ownerEpoch>record.ownerEpoch||sidecar.ownerIncarnation!==record.ownerIncarnation)throw new Error('WORKSPACE_STALE_OWNER');
+        if(sidecar.payload.execution&&sidecar.payload.execution.phase!=='idle'&&JSON.stringify(sidecar.payload.execution)!==JSON.stringify(record.payload.execution))throw new Error('WORKSPACE_EXECUTION_SIDECAR_UNRESOLVED');
         if(sidecar.setupStatus==='running'||sidecar.setupStatus==='unknown')record=await this.save(record,{setupStatus:'unknown',phase:'preserved',error:record.error??'WORKSPACE_SETUP_UNKNOWN'});
         if(sidecar.directoryIdentity&&record.directoryIdentity===undefined){
           if(await identity(record.cwd)!==sidecar.directoryIdentity)throw new Error('WORKSPACE_DIRECTORY_REPLACED');
@@ -216,7 +254,7 @@ export class WorkspaceService implements WorkspacePort {
         await atomic(this.sidecar(record),record);
         await this.options.checkpoint?.(record);
       }
-      if(recovery&&record.setupStatus!=='unknown'&&record.phase!=='setup_running')record=await this.save(record,{ownerEpoch:record.ownerEpoch+1});
+      if(recovery&&record.setupStatus!=='unknown'&&record.phase!=='setup_running'&&!record.payload.execution)record=await this.save(record,{ownerEpoch:record.ownerEpoch+1});
       if(record.ownership==='external')return await this.save(record,{phase:'preserved',directoryIdentity:await identity(record.cwd),error:'WORKSPACE_EXTERNAL_OBSERVATION_ONLY'});
       if(record.setupStatus==='unknown'||record.phase==='setup_running')return await this.reconcileSetup(record,signal);
       if(record.phase==='preserved')return record;
@@ -258,14 +296,16 @@ export class WorkspaceService implements WorkspacePort {
   }
   private async setup(record:WorkspaceRecord,signal?:AbortSignal):Promise<WorkspaceRecord>{
     if(!await this.authorized(record))return this.save(record,{phase:'prepared',error:record.error??'WORKSPACE_SETUP_EVIDENCE_OR_APPROVAL_REQUIRED'});
-    for(const name of ['.vane-tmp','.vane-cache','.vane-data','.vane-build']){await noLinks(join(record.cwd,name));await mkdir(join(record.cwd,name),{recursive:true});}
-    signal?.throwIfAborted();record=await this.save(record,{phase:'setup_running',setupStatus:'running'});
+    const verify=await this.options.acquireVerify?.(record,signal);if(verify)this.verifyLeases.set(record.id,verify);
+    try{for(const name of ['.vane-tmp','.vane-cache','.vane-data','.vane-build']){await noLinks(join(record.cwd,name));await mkdir(join(record.cwd,name),{recursive:true});}
+      signal?.throwIfAborted();record=await this.save(record,{phase:'setup_running',setupStatus:'running'});
+    }catch(error){verify?.release();this.verifyLeases.delete(record.id);throw error;}
     const setup=record.payload.setup!,runtime=await this.options.runtime!.start({operationId:setup.identity.runId,ownerIncarnation:record.ownerIncarnation,workspaceId:record.id,
       recordPath:join(record.controlRoot,'.meta','runtime',`${record.id}.json`),command:setup.command,args:setup.args,cwd:record.cwd,
       mode:'cooperative',purpose:'engineering',executionIdentity:setup.identity,discoveryRoots:[...new Set(this.list().map(workspace=>workspace.controlRoot))],cliTemporaryPaths:[join(record.cwd,'.vane-tmp')],
       env:{TMPDIR:join(record.cwd,'.vane-tmp'),TEMP:join(record.cwd,'.vane-tmp'),TMP:join(record.cwd,'.vane-tmp'),npm_config_cache:join(record.cwd,'.vane-cache'),
         XDG_CACHE_HOME:join(record.cwd,'.vane-cache'),CARGO_TARGET_DIR:join(record.cwd,'.vane-build'),npm_config_store_dir:join(record.cwd,'.vane-cache','pnpm'),
-        VANE_WORKSPACE_DB:join(record.cwd,'.vane-data','workspace.db')}});
+        VANE_WORKSPACE_DB:join(record.cwd,'.vane-data','workspace.db')}}).catch(error=>{verify?.release();this.verifyLeases.delete(record.id);throw error;});
     this.runtimes.set(record.id,runtime);
     try{
       // Releasing the verified suspended process is the only hook execution path.
@@ -280,11 +320,11 @@ export class WorkspaceService implements WorkspacePort {
       if(succeeded)await this.verifyMutableIsolation(record);
       record=await this.save(record,{phase:succeeded?'ready':'preserved',setupStatus:succeeded?'succeeded':'failed',payload:{...record.payload,setupEvidence:evidence},
         ...(succeeded?{}:{error:record.error??'WORKSPACE_SETUP_FAILED_OR_CANCELED'})});
-      await runtime.close();this.runtimes.delete(record.id);return record;
+      await runtime.close();this.runtimes.delete(record.id);verify?.release();this.verifyLeases.delete(record.id);return record;
     }catch(error){
       runtime.fence();let evidence;try{evidence=await runtime.stop({graceMs:200,deadlineMs:5000});}catch{/* Unknown keeps the owned runtime and reservation. */}
       record=await this.save(record,{phase:'preserved',setupStatus:'unknown',error:record.error??'WORKSPACE_SETUP_UNKNOWN',...(evidence?{payload:{...record.payload,setupEvidence:evidence}}:{})});
-      if(evidence?.writerStopped===true){await runtime.close();this.runtimes.delete(record.id);}throw error;
+      if(evidence?.writerStopped===true){await runtime.close();this.runtimes.delete(record.id);verify?.release();this.verifyLeases.delete(record.id);}throw error;
     }
   }
   private async reconcileSetup(record:WorkspaceRecord,signal?:AbortSignal):Promise<WorkspaceRecord>{
@@ -305,7 +345,8 @@ export class WorkspaceService implements WorkspacePort {
     this.closing=true;for(const controller of this.controllers.values())controller.abort();
     await Promise.all(this.completions.values());
     for(const [id,runtime] of this.runtimes){runtime.fence();const evidence=await runtime.stop({graceMs:200,deadlineMs:5000});
-      if(evidence.writerStopped!==true)throw new Error('WORKSPACE_STOP_UNCONFIRMED');await runtime.close();this.runtimes.delete(id);}
+      if(evidence.writerStopped!==true)throw new Error('WORKSPACE_STOP_UNCONFIRMED');await runtime.close();this.runtimes.delete(id);this.verifyLeases.get(id)?.release();this.verifyLeases.delete(id);}
+    for(const [id,verify] of this.verifyLeases){if(!this.runtimes.has(id)){verify.release();this.verifyLeases.delete(id);}}
     for(const [id,lease] of this.leases){await lease.release();this.leases.delete(id);}
   }
 }

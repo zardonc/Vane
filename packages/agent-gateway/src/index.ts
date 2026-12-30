@@ -8,3 +8,4 @@ export * from './drivers/acp/index.js';
 export * from './drivers/stdio/transport.js';
 export * from './runtime/platform.js';
 export * from './runtime/entity-lock.js';
+export * from './runtime/dynamic-service.js';

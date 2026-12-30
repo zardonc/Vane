@@ -83,6 +83,18 @@ export class RuntimeStore {
       next.phase,next.ownerEpoch,next.ownerIncarnation,JSON.stringify(next.payload),JSON.stringify(next),
       previous.id,previous.lastOpId,previous.phase,previous.ownerEpoch,previous.ownerIncarnation,JSON.stringify(previous)).changes===1;
   }
+  /** Dispatch reservation/finalization are short SQLite CAS gates over both Task and Workspace identities. */
+  casWorkspaceExecution(previous:WorkspaceRecord,next:WorkspaceRecord,identity:ExecutionIdentity,phase:'pending'|'sending'):boolean{
+    return this.db.transaction(()=>{
+      const task=this.getTask(previous.taskId) as (TaskBinding&{dispatch?:{phase:string;identity:ExecutionIdentity};workspace?:{id:string;confirmation?:{cwd:string;baselineSha:string;writeBoundary:string}}})|undefined;
+      if(!task?.dispatch||task.dispatch.phase!==phase||!sameExecutionIdentity(task.dispatch.identity,identity)||task.requirementRevision!==identity.requirementRevision
+        ||task.cwd!==previous.cwd||task.workspace?.id!==previous.id||task.workspace.confirmation?.cwd!==previous.cwd
+        ||task.workspace.confirmation.baselineSha!==previous.baselineSha||task.workspace.confirmation.writeBoundary!==previous.cwd)return false;
+      if(phase==='sending'){const run=this.getRun(identity.runId);if(!run||run.status!=='starting'||run.taskId!==task.id||!sameExecutionIdentity(run.identity,identity))return false;}
+      else if(identity.runEpoch<=previous.ownerEpoch)return false;
+      return this.casWorkspace(previous,next);
+    }).immediate();
+  }
   bindWorkspaceRun(workspaceId:string,runId:string):void {
     const workspace=this.getWorkspace(workspaceId),run=this.getRun(runId);
     if(!workspace||workspace.phase!=='ready'||!run||run.taskId!==workspace.taskId||run.identity.workspaceId!==workspaceId

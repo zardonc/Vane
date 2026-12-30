@@ -6,7 +6,7 @@ import type { OwnedRuntime, RuntimePlatformPort, RuntimeStart } from '../../runt
 import { OwnedStdioConnection } from './owned.js';
 
 export interface StdioOptions {
-  /** Explicit engineering process binding; production code_write is rejected by the port. */
+  /** The actual provider is bound to this runtime. Code writes require the platform's trusted dispatch callback. */
   readonly owned?:{readonly platform:RuntimePlatformPort;readonly request:RuntimeStart};
   readonly command: string;
   readonly args?: readonly string[];

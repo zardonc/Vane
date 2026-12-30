@@ -3,6 +3,12 @@ import { sameExecutionIdentity, type ExecutionIdentity, type PermissionDecision,
 import type { RuntimeStore, TaskBinding } from '../store/runtime-store.js';
 import type { SessionManager } from '../session/session-manager.js';
 import type { KnowledgeSearchScope } from '@vane/knowledge-factory';
+import type { WorkspaceConfirmation,WorkspaceRecord } from '../workspace/types.js';
+export interface TaskExecutionGate {
+  begin(task:ManagedTask,signal:AbortSignal,onOwnershipLost?:()=>void):Promise<void>;
+  finalize(task:ManagedTask):Promise<void>;
+  finish(task:ManagedTask,stopped:boolean):Promise<void>;
+}
 
 export type TaskState = 'draft' | 'queued' | 'active' | 'done' | 'canceled';
 /** Diagnostics crossing ledger/UI boundaries contain a category and correlation only. */
@@ -41,7 +47,7 @@ export interface ManagedTask extends TaskBinding {
   readonly frozenPaths:readonly string[];
   readonly repeatMetrics:{readonly sameBasisRepeats:number;readonly necessaryRechecks:number};
   readonly lastFailure?:{readonly scope:string;readonly reason:string};
-  readonly workspace: { readonly id: string; readonly mode: 'read_only' | 'external_proposal'; readonly sourceCwd: string };
+  readonly workspace: { readonly id: string; readonly mode: 'read_only' | 'external_proposal'|'worktree'; readonly sourceCwd: string;readonly confirmation?:WorkspaceConfirmation };
   readonly requirementRevision: number;
   readonly trigger_meta_json: TaskTriggerMetadata | null;
   readonly completionPolicy: 'automatic' | 'human_review';
@@ -65,7 +71,7 @@ export interface CreateTaskInput {
   readonly knowledge?:TaskKnowledgeSelection;
   readonly acceptance?: readonly string[]; readonly kind?: TaskBinding['kind']; readonly cwd: string;
   readonly frozenPaths?:readonly string[];
-  readonly workspaceMode?: 'read_only' | 'external_proposal'; readonly sourceCwd: string;
+  readonly workspaceMode?: 'read_only' | 'external_proposal'|'worktree'; readonly sourceCwd: string;
   readonly completionPolicy?: ManagedTask['completionPolicy']; readonly triggerMeta?: TaskTriggerMetadata | null;
   readonly completionMode?:ManagedTask['completionMode'];
   readonly quotas?: Partial<ManagedTask['quotas']>;
@@ -76,6 +82,7 @@ export class TaskService {
   private readonly settlement = new Map<string, Set<(task: ManagedTask) => void>>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly executions = new Map<string, Promise<void>>();
+  private readonly executionAborts=new Map<string,AbortController>();
   private readonly permissions = new Map<string, {readonly identity:ExecutionIdentity;readonly requestId:string;readonly resolve:(decision: PermissionDecision) => void}>();
   private closed = false;
   constructor(private readonly store: RuntimeStore, private readonly sessions: SessionManager,
@@ -83,7 +90,8 @@ export class TaskService {
     private readonly prepare: (task: ManagedTask) => Promise<{ prompt: string; evidence: unknown }>,
     private readonly changed: () => void,
     private readonly observation?: (task:ManagedTask,event:Extract<NormalizedAgentEvent,{type:'command_completed'}>,basis:unknown)=>Promise<unknown>,
-    private readonly currentHandoff:(task:ManagedTask)=>TaskHandoff=task=>task.handoff) {
+    private readonly currentHandoff:(task:ManagedTask)=>TaskHandoff=task=>task.handoff,
+    private readonly executionGate?:TaskExecutionGate) {
     for (const stored of this.list()) {
       const task=this.settleClock(stored);
       if(task!==stored)this.save(task);
@@ -137,7 +145,8 @@ export class TaskService {
     const task = this.require(id), action = this.primaryAction(task);
     if (this.closed || task.resource.status !== 'idle' || task.state === 'done' || task.state === 'canceled'
       || (action !== null && action !== 'resend')) throw new Error('TASK_BLOCKED');
-    const epoch = this.store.listRuns().filter(run => run.taskId === id).length + 1;
+    if(task.workspace.mode==='worktree'&&!task.workspace.confirmation)throw new Error('WORKSPACE_CONFIRMATION_REQUIRED');
+    const epoch = Math.max(this.store.listRuns().filter(run => run.taskId === id).length,this.store.getWorkspace(task.workspace.id)?.ownerEpoch??0) + 1;
     const identity: ExecutionIdentity = { workspaceId: task.workspace.id, ownerIncarnation: this.ownerIncarnation,
       runId: randomUUID(), runEpoch: epoch, expectedTurnId: randomUUID(), requirementRevision: task.requirementRevision };
     if (task.turns >= task.quotas.turns || task.elapsedMs >= task.quotas.wallClockMs) {
@@ -151,6 +160,13 @@ export class TaskService {
         for(const resolve of this.settlement.get(id)??[])resolve(this.require(id));this.settlement.delete(id); });
       this.executions.set(id, execution);
     }, delay));
+  }
+  bindWorkspace(id:string,record:WorkspaceRecord,confirmation:WorkspaceConfirmation):void{
+    const task=this.require(id);
+    if(task.resource.status!=='idle'||this.executions.has(id)||this.timers.has(id)||this.primaryAction(task)!==null||['done','canceled'].includes(task.state)
+      ||record.taskId!==id||record.phase!=='ready'||record.id!==confirmation.workspaceId||record.cwd!==confirmation.cwd
+      ||record.baselineSha!==confirmation.baselineSha||record.cwd!==confirmation.writeBoundary)throw new Error('WORKSPACE_TASK_BINDING');
+    this.save({...task,cwd:record.cwd,workspace:{id:record.id,mode:'worktree',sourceCwd:record.sourceCwd,confirmation}});
   }
   /** Observes one dispatch through the public task boundary, without holding a Runner. */
   waitForSettlement(id: string): Promise<ManagedTask> {
@@ -179,8 +195,13 @@ export class TaskService {
     let task = this.require(id);
     if (this.closed || task.dispatch?.phase !== 'pending') return;
     const identity = task.dispatch.identity;
+    const controller=new AbortController();this.executionAborts.set(id,controller);
     let deadline:ReturnType<typeof setTimeout>|undefined;
     try {
+      if(task.workspace.mode==='worktree'&&!this.executionGate)throw new Error('WORKSPACE_CODE_WRITE_DISABLED');
+      this.save({...task,resource:{status:'idle',reason:'waiting_runner_slot'}});
+      await this.executionGate?.begin(task,controller.signal,()=>{void this.stop(id,identity,'workspace_ownership_lost').catch(()=>this.store.recordDriverAudit(identity.runId,{category:'WORKSPACE_OWNERSHIP_LOST_STOP_FAILED'}));});
+      if(controller.signal.aborted||!this.currentExecution(id,identity))return;
       const prepared = await this.prepare({...task,handoff:this.currentHandoff(task)});
       task = this.require(id);
       if (task.dispatch?.phase !== 'pending' || !sameExecutionIdentity(identity, task.dispatch.identity) || this.closed) return;
@@ -194,6 +215,7 @@ export class TaskService {
         handoff: { ...task.handoff, verified: [...task.handoff.verified, prepared.evidence] } });
       deadline=setTimeout(()=>{void this.stop(id,identity,'wall_clock_quota').catch(()=>this.store.recordDriverAudit(identity.runId,{reason:failure('TASK_STOP_FAILED')}));},Math.max(1,deadlineAt-Date.now()));
       const result = await this.sessions.startRun({ taskId: id, runnerId: task.runnerId, identity, prompt: prepared.prompt,
+        resetSession:task.workspace.mode==='worktree',beforeDriverStart:()=>this.executionGate?.finalize(this.require(id))??Promise.resolve(),
         deadlineAt,canStart:()=>!this.closed&&this.currentExecution(id,identity)&&!this.require(id).stopStatus,
         handoffCard: JSON.stringify(this.currentHandoff(task)),
         onPermission: (request, reportedIdentity) => {
@@ -233,34 +255,55 @@ export class TaskService {
             handoff: { ...task.handoff, unresolved: [...task.handoff.unresolved, 'Disconnected execution requires reconciliation; do not replay.'] } });
           }
           if (event.type === 'turn_completed') {
-            task=this.settleClock(this.require(id),identity.runId);
+            task=task.workspace.mode==='worktree'?this.require(id):this.settleClock(this.require(id),identity.runId);
             const { waitingHuman: _waiting,lastFailure:_failure, ...withoutWaiting } = task; void _waiting;void _failure;
             const unknown = task.resource.status === 'unknown'||(task.stopStatus==='requested'&&event.status==='completed');
             const reason = turnReason(event.reason,event.status);
             if(task.stopStatus==='requested'&&event.status==='completed')this.store.recordDriverAudit(identity.runId,event);
-            this.save({ ...withoutWaiting, state: event.status === 'completed' && task.completionPolicy === 'automatic' && !unknown ? 'done' : 'active',
+            this.save({ ...withoutWaiting, state: event.status === 'completed' && task.completionPolicy === 'automatic' && !unknown &&task.workspace.mode!=='worktree' ? 'done' : 'active',
               ...(event.status==='failed'&&scope?{lastFailure:{scope,reason}}:{}),
               ...(task.stopStatus==='requested'?{stopStatus:unknown?'unknown' as const:'confirmed' as const}:{}),
-              resource: unknown ? {status:'unknown',reason:'stop_or_receipt_requires_reconciliation'} : { status: 'idle' },
+              resource: unknown ? {status:'unknown',reason:'stop_or_receipt_requires_reconciliation'} : { status: task.workspace.mode==='worktree'?'active':'idle' },
               ...(event.status === 'completed' && task.completionPolicy === 'human_review' ? { inReview: true } : {}),
               ...(event.status !== 'completed' ? { pauseReason: task.pauseReason ?? reason } : {}),
               handoff: { ...task.handoff, verified: [...task.handoff.verified, { runId: identity.runId, identity, cwd: task.cwd,
-                status: event.status, verification: 'execution_receipt_only', protection: 'read_only_driver', frozenPathsProtection: 'prompt_only' }] } });
+                status: event.status, verification: 'execution_receipt_only', protection: task.workspace.mode==='worktree'?'cooperative_code_write':'read_only_driver', frozenPathsProtection: 'prompt_only' }] } });
           }
         }
       } finally { if(this.permissions.get(id)?.identity.runId===identity.runId)this.permissions.delete(id); }
-    } catch {
+    } catch(error) {
       const reason = failure('TASK_EXECUTION_FAILED');
-      this.store.recordDriverAudit(identity.runId,{reason});
+      const category=error instanceof Error&&/^[A-Z_]{1,80}$/.test(error.message)?error.message:
+        error instanceof Error&&['owned_start_failed','owned_provider_exited','rpc_timeout','connection_closed','missing_session_id','provider_exited','driver_unavailable','invalid_timeout','codex_timeout','codex_disconnected'].includes(error.message)?error.message.toUpperCase():undefined;
+      this.store.recordDriverAudit(identity.runId,{reason,...(category?{category}:{})});
       if(!this.currentExecution(id,identity))return;
       task = this.require(id);
       if(task.dispatch?.phase!=='pending')this.store.putAttentionItem({id:`dispatch:${id}`,taskId:id,data:{kind:'dispatch_reconciliation',unresolved:true,identity}});
-      this.save({ ...task, pauseReason: reason, resource: task.dispatch?.phase === 'pending' ? { status: 'idle' } : { status: 'unknown', reason: 'execution_or_cleanup_failed' },
+      this.save({ ...task, pauseReason: reason, resource: task.dispatch?.phase === 'pending' ? { status: 'idle',...(category?{reason:category}:{}) } : { status: 'unknown', reason: 'execution_or_cleanup_failed' },
         handoff: { ...task.handoff, unresolved: [...task.handoff.unresolved, reason] } });
     } finally {
       if(deadline)clearTimeout(deadline);
       const permission=this.permissions.get(id);if(permission&&sameExecutionIdentity(permission.identity,identity)){this.permissions.delete(id);permission.resolve('deny');}
-      const current=this.require(id),settled=this.settleClock(current,identity.runId);if(settled!==current)this.save(settled);
+      const current=this.require(id),settled=current.workspace.mode==='worktree'?current:this.settleClock(current,identity.runId);if(settled!==current)this.save(settled);
+      this.executionAborts.delete(id);
+      if(this.executionGate){
+        let stopped=false;
+        try{
+          const run=this.store.getRun(identity.runId);
+          stopped=task.workspace.mode==='worktree'?(!run||run.status==='queued'||await this.sessions.reconcileRun(identity.runId,identity)):
+            this.require(id).resource.status==='idle';
+          await this.executionGate.finish({...this.require(id),dispatch:{phase:'sent',dueAt:0,identity}},stopped);
+          const latest=this.require(id);
+          if(latest.workspace.mode==='worktree'&&stopped&&this.currentExecution(id,identity))this.save({...this.settleClock(latest,identity.runId),resource:{status:'idle',
+            ...(latest.dispatch?.phase==='pending'&&latest.resource.reason?{reason:latest.resource.reason}:{})},
+            state:run?.status==='completed'&&latest.completionPolicy==='automatic'&&!latest.pauseReason?'done':latest.state});
+        }catch{
+          const latest=this.require(id);if(this.currentExecution(id,identity)){
+            this.store.putAttentionItem({id:`dispatch:${id}`,taskId:id,data:{kind:'dispatch_reconciliation',unresolved:true,identity}});
+            this.save({...latest,state:'active',stopStatus:stopped?'confirmed':'unknown',resource:{status:'unknown',reason:'workspace_stop_or_drift_unconfirmed'}});
+          }
+        }
+      }
     }
   }
   async stop(id: string, identity?: ExecutionIdentity, reason = 'stop_requested'): Promise<void> {
@@ -268,6 +311,7 @@ export class TaskService {
     if (identity && (!task.dispatch || !sameExecutionIdentity(identity, task.dispatch.identity))) throw new Error('STALE_IDENTITY');
     const timer = this.timers.get(id);
     if (timer || task.dispatch?.phase === 'pending') {
+      this.executionAborts.get(id)?.abort();
       if (timer) clearTimeout(timer); this.timers.delete(id);
       const { dispatch: _dispatch, ...rest } = task; void _dispatch;
       this.save({ ...rest, state: 'canceled', resource: { status: 'idle' } });
@@ -345,6 +389,7 @@ export class TaskService {
     const task=this.control(id,identity);
     const confirmed=await this.sessions.reconcileRun(identity.runId,identity);
     if(!confirmed){this.save({...task,resource:{status:'unknown',reason:'physical_stop_unconfirmed'},stopStatus:'unknown'});return;}
+    await this.executionGate?.finish(task,true);
     const attention=this.store.getAttentionItem(`dispatch:${id}`);
     if(attention)this.store.putAttentionItem({...attention,data:{...attention.data,unresolved:false}});
     const {waitingHuman:_waiting,inReview:_review,...rest}=this.require(id);void _waiting;void _review;
@@ -352,6 +397,7 @@ export class TaskService {
   }
   async close(): Promise<void> {
     this.closed = true;
+    for(const controller of this.executionAborts.values())controller.abort();
     for (const timer of this.timers.values()) clearTimeout(timer); this.timers.clear();
     for (const pending of this.permissions.values()) pending.resolve('deny'); this.permissions.clear();
     await this.sessions.close(); await Promise.allSettled(this.executions.values());

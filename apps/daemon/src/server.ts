@@ -1,9 +1,9 @@
 import { createServer } from 'node:http';
 import { existsSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash,randomUUID } from 'node:crypto';
 import {fileURLToPath} from 'node:url';
-import { RuntimeStore, RunnerRegistry, SessionManager, TaskService, ProposalService, WorkspaceService, RunbookService, isExecutingRun, type SetupAuthorization, type SetupPlan, type WorkspaceRecord } from '@vane/orchestrator';
+import { RuntimeStore, RunnerRegistry, SessionManager, TaskService, ProposalService, WorkspaceService, WorkspaceDispatcher, ResourceCoordinator, RunbookService, isExecutingRun, type ManagedTask,type RunnerConfig, type SetupAuthorization, type SetupPlan, type WorkspaceRecord } from '@vane/orchestrator';
 import { AcpDriver, CodexAppServerDriver, ReplayDriver, NativeRuntimePlatform, acquireEntityLock, sameExecutionIdentity, type ReplayStep } from '@vane/agent-gateway';
 import { z } from 'zod';
 import { acquireDataDir, acquireTarget } from './native-lock.js';
@@ -15,7 +15,7 @@ import { previewContext } from './context.js';
 import {selectMcpTransport} from './transport.js';
 import {proposalSchema,observationSchema,knowledgeScopeSchema} from './request-schemas.js';
 import {optionalExecutionBasis,recordObservation,executionObservations,type ExecutionBasis,type ExecutionObservation} from './execution-evidence.js';
-import { body,json,serveStatic,requestError } from './http.js';
+import { body,json,serveStatic,requestError,type RouteHandler } from './http.js';
 import { createTaskRoutes } from './task-routes.js';
 import { createProposalRoutes } from './proposal-routes.js';
 import { createRunnerRoutes } from './runner-routes.js';
@@ -29,6 +29,9 @@ export interface DaemonOptions {
   readonly automatic?: boolean; readonly idleMs?: number; readonly staticDirectory?: string;
   readonly workspaceRoots?:readonly string[];
   readonly authorizeSetup?:(setup:SetupPlan,workspace:WorkspaceRecord)=>Promise<SetupAuthorization|undefined>;
+  /** Trusted host policy binds command, operation approval and versioned native evidence. Never supplied by HTTP/Worker. */
+  readonly nativeImplementationVersion?:string;
+  readonly authorizeCodeWrite?:(task:ManagedTask,workspace:WorkspaceRecord,runner:RunnerConfig)=>Promise<(SetupAuthorization&{readonly nativeBinarySha256:string})|undefined>;
   readonly openWorkspaceIde?:(cwd:string)=>Promise<void>;
 }
 export interface Daemon {
@@ -54,7 +57,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       requireRegularFile(join(dataDir, name));
     store = new RuntimeStore(join(dataDir, 'workspace.db'));
     const ledger = store, projects = new Projects(ledger, dataDir), credentials = new Credentials();
-    const workspaces=new WorkspaceService(ledger,{locks:{acquire:(path,signal)=>acquireEntityLock(options.nativeBinary,path,signal)},
+    const resources=new ResourceCoordinator();
+    const workspaces=new WorkspaceService(ledger,{locks:{acquire:async(path,signal)=>{
+      const ownerToken=randomUUID(),permit=path.endsWith('.lock')?undefined:await resources.acquire({kind:'GitCommonLock',key:path,ownerToken,deadline:Date.now()+30000,...(signal?{abort:signal}:{})});
+      try{const lease=await acquireEntityLock(options.nativeBinary,path,signal);return {onLost:lease.onLost,release:async()=>{try{await lease.release();}finally{permit?.release(ownerToken);}}};}
+      catch(error){permit?.release(ownerToken);throw error;}
+    }},
+      acquireVerify:async(workspace,signal)=>{const ownerToken=JSON.stringify(workspace.payload.setup!.identity),permit=await resources.acquire({kind:'VerifySemaphore',key:'setup-verify',ownerToken,deadline:Date.now()+30000,...(signal?{abort:signal}:{})});return {release:()=>{permit.release(ownerToken);}};},
       runtime:new NativeRuntimePlatform(options.nativeBinary,options.workspaceRoots??[]),...(options.authorizeSetup?{authorizeSetup:options.authorizeSetup}:{})});
     const taskCredentials=new Map<string,{token:string;env:Readonly<Record<string,string>>}>();
     const executionEnvironment=(id:string)=>({...process.env,...taskCredentials.get(id)?.env});
@@ -106,12 +115,20 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     });
     const notify = () => connections.notify();
     const registry=new RunnerRegistry(ledger);
+    const nativeBinarySha256=createHash('sha256').update(readFileSync(options.nativeBinary)).digest('hex');
+    const dispatcher=new WorkspaceDispatcher(ledger,workspaces,resources,async(task,workspace,runner)=>{
+      const approval=await options.authorizeCodeWrite?.(task,workspace,runner);
+      return approval&&approval.nativeBinarySha256===nativeBinarySha256&&approval.implementationVersion===options.nativeImplementationVersion?approval:undefined;
+    });
+    const codeRuntime=new NativeRuntimePlatform(options.nativeBinary,options.workspaceRoots??[],async request=>dispatcher.isAuthorized(request));
     const sessions=new SessionManager(ledger,registry,(runner,task)=>{
+      const managed=task as ManagedTask,ownedRequest=dispatcher.runtimeRequest(managed);
+      const owned=ownedRequest?{platform:codeRuntime,request:ownedRequest}:undefined;
       if(runner.driverType==='replay')return new ReplayDriver(runner.command[0]
         ? JSON.parse(readFileSync(runner.command[0],'utf8')) as ReplayStep[] : []);
       if(runner.driverType==='codex_app_server')return new CodexAppServerDriver({command:runner.command[0]??'codex',
-        args:runner.command.length>1?runner.command.slice(1):['app-server'],sandbox:'read-only',approvalPolicy:'never',
-        env:taskCredentials.get(task.id)?.env??{},
+        args:runner.command.length>1?runner.command.slice(1):['app-server'],sandbox:owned?'workspace-write':'read-only',approvalPolicy:'never',
+        ...(owned?{owned}:{}),env:{...taskCredentials.get(task.id)?.env,...ownedRequest?.env},
         vaneMcp:{url:`${origin}/mcp`,bearerTokenEnvironment:'VANE_SESSION_TOKEN',bridge:{command:process.execPath,
           args:import.meta.url.endsWith('.ts')?['--import',new URL('../../../node_modules/tsx/dist/loader.mjs',import.meta.url).href,fileURLToPath(new URL('./bridge.ts',import.meta.url))]:[fileURLToPath(new URL('./bridge.js',import.meta.url))],
           env:taskCredentials.get(task.id)?.env??{}}},
@@ -142,9 +159,10 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         const receipt=item as ExecutionObservation;
         return current.find(value=>value.runId===receipt.runId&&value.commandId===receipt.commandId)??{...receipt,state:'unknown'};
       })};
-    });
+    },dispatcher);
     const proposals=new ProposalService(ledger,join(dataDir,'knowledge-artifacts'),(projectId,packId)=>projects.writablePack(projectId,packId),
-      root=>acquireTarget(options.nativeBinary,root),async(proposal,approval)=>{
+      async root=>{const ownerToken=randomUUID(),permit=await resources.acquire({kind:'TargetRWLock',key:root,ownerToken,deadline:Date.now()+30000,mode:'write'});
+        try{const lease=await acquireTarget(options.nativeBinary,root);return {onLost:lease.onLost,release:async()=>{try{await lease.release();}finally{permit.release(ownerToken);}}};}catch(error){permit.release(ownerToken);throw error;}},async(proposal,approval)=>{
         if(proposal.targetKind&&proposal.targetKind!=='knowledge'){await projects.indexInitialization(proposal);return;}
         projects.approveKnowledge(proposal.projectId,proposal.taskId,proposal.packId,proposal.path,proposal.content,approval.approvalRequestId,proposal.appliesTo);
       },notify,proposal=>projects.hasPendingLegacyWrite(proposal));
@@ -152,10 +170,11 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const proposalAccess=(principal:Principal,identity:{runId:string;workspaceId:string})=>{
       if(principal.kind==='session'&&(identity.runId!==principal.scope.runId||identity.workspaceId!==principal.scope.workspaceId))throw new Error('FORBIDDEN');
     };
-    const routes = [
+    const routes:RouteHandler[] = [
       createWorkspaceRoutes(ledger,workspaces,credentials,()=>notify(),options.openWorkspaceIde),
       createRunbookRoutes(runbooks,projects,proposals,credentials),
-      createTaskRoutes({dataDir,tasks,projects},credentials),
+      async({url,principal,response,method})=>{if(url.pathname!=='/api/resources')return false;credentials.managementOnly(principal);if(method!=='GET')throw new Error('METHOD_NOT_ALLOWED');json(response,200,resources.snapshot());return true;},
+      createTaskRoutes({dataDir,tasks,projects,workspaces},credentials),
       createRunnerRoutes(registry,credentials),
       createProposalRoutes({ledger,projects,proposals},{credentials,projectAccess,proposalAccess}),
       createProjectRoutes(projects,proposals,{credentials,projectAccess,sourceCwd},{invoke,observations,notify}),
@@ -207,7 +226,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         connections.close();
         try {
           await new Promise<void>(resolve => { server.close(()=>resolve()); server.closeAllConnections(); });
-          try { await runbooks.close();await tasks.close();await runbooks.settle(); } finally { try { await workspaces.close(); } finally { try { projects.close(); } finally { ledger.close(); } } }
+          try { await runbooks.close();await tasks.close();await runbooks.settle(); } finally { resources.close();try { await workspaces.close(); } finally { try { projects.close(); } finally { ledger.close(); } } }
           if (origin) rmSync(join(dataDir, 'daemon.json'), { force: true });
         } finally { try { await lock.release(); } finally { resolveClosed(); } }
         if (markerError) throw new Error('SHUTDOWN_MARKER_FAILED');
