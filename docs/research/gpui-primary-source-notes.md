@@ -228,4 +228,3 @@ Metadata/快照查询：
 - https://api.github.com/repos/zed-industries/zed/commits?until=2026-12-25T23:59:59Z&per_page=1
 - https://api.github.com/repos/longbridge/gpui-kit/releases?per_page=5
 - https://api.github.com/repos/longbridge/gpui-kit/git/trees/3f6890d576e66bb58e0d15294c7213e71d253a61?recursive=1
-

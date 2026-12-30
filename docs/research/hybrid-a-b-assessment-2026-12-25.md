@@ -163,4 +163,3 @@ B相对同宿主A的额外收益 ≈ TS daemon总开销 − Rust daemon总开销
 - [E11] napi-rs AsyncTask：[napi-async](https://github.com/napi-rs/website/blob/main/content/docs/more/async-concurrency.cn.mdx)（blob `46079eafa593f57805826e6b55ca703e37ba3569`）。
 
 MCP SDK本次读取的[LICENSE](https://github.com/modelcontextprotocol/rust-sdk/blob/main/LICENSE)说明MIT→Apache-2.0的贡献许可迁移（blob `4a93985763241755401a10678395303de4e720ba`）；不将仓库全部代码简单概括为一种许可，也不据此作发行法律判断。
-
