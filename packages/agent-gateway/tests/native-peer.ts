@@ -2,6 +2,8 @@
  * text, IDs and subsequent behavior are controlled, never recorded model output. */
 import { createInterface } from 'node:readline';
 import { spawn, execFileSync } from 'node:child_process';
+import {writeFileSync} from 'node:fs';
+import {join} from 'node:path';
 const protocol = process.argv[2];
 const mode = process.argv[3] ?? 'text';
 const send = (message: unknown) => process.stdout.write(JSON.stringify(message) + '\n');
@@ -54,6 +56,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   }
   if (method === 'thread/start' || method === 'thread/resume') {
     sessionCwd = params.cwd;
+    if(mode==='capture-context-no-close')writeFileSync(join(sessionCwd,`peer-${process.pid}`),'ready');
     vaneServer=params.config?.mcp_servers?.vane;
     configured = params.config?.mcp_servers?.vane_test?.command === process.execPath;
     if (mode.startsWith('mcp-')) configured = mode === 'mcp-http' ? params.config?.mcp_servers?.vane?.url === 'http://127.0.0.1:1420/mcp' : params.config?.mcp_servers?.vane?.command === process.execPath;
@@ -66,6 +69,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     if (mode === 'resume-error') return send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'secret-diagnostic' } });
     resumed = true; return reply(id, {});
   }
+  if (method === 'thread/unsubscribe'&&mode==='capture-context-no-close') return;
   if (method === 'session/close' || method === 'thread/unsubscribe') return reply(id, {});
   if (method === 'turn/start') {
     if (mode === 'early-future-request') {
@@ -80,7 +84,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       return send({id: 'future-request', method: 'future/ping',
         ...(value === 'missing' ? {} : {params: value === 'null' ? null : value === 'array' ? [] : 'opaque'})});
     }
-    if(mode==='capture-context')return finish(params.input[0].text);
+    if(mode==='capture-context'||mode==='capture-context-no-close')return finish(params.input[0].text);
     if(mode.startsWith('mcp-propose-'))return void proposeOverMcp(params.input[0].text).then(()=>finish('Proposal submitted with scoped MCP')).catch(()=>finish('MCP unavailable'));
     if (mode === 'disconnect' || mode === 'orphan') return process.exit(1);
     if (mode === 'permission' || mode === 'stale-permission') return send({ id: 'permission-1', method: 'item/commandExecution/requestApproval', params: { threadId: 'thread-1', turnId: mode === 'stale-permission' ? 'old-turn' : 'native-turn-1', itemId: 'item-1', startedAtMs: 1, command: 'secret-command', cwd: 'secret-path' } });

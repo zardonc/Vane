@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { CodexAppServerDriver, StdioTransport } from '../src/index.js';
 import { alive, ownedTree } from './owned-processes.js';
 
@@ -31,6 +31,38 @@ test('successful transport close removes every captured owned process', async ()
   await transport.close();
   expect(owned.filter(alive)).toEqual([]);
   reader.releaseLock();
+});
+
+test.skipIf(process.platform!=='win32')('close rechecks an inaccessible exited process instead of failing its stop fence',async()=>{
+  const transport=new StdioTransport({command:process.execPath,args:['-e','process.stdout.write(JSON.stringify({method:"ready",params:{}})+"\\n");setInterval(()=>{},1000)']},process.cwd());
+  const reader=transport.stream.readable.getReader();let denied=0;
+  const kill=process.kill.bind(process);
+  try{
+    expect((await reader.read()).value).toMatchObject({method:'ready'});
+    const owned=await ownedTree(transport.processId!);
+    const probe=vi.spyOn(process,'kill').mockImplementation((pid,signal)=>{
+      if(signal===0&&owned.includes(pid)){denied++;throw Object.assign(new Error('kill EPERM'),{code:'EPERM'});}
+      return kill(pid,signal);
+    });
+    try{await transport.close();}finally{probe.mockRestore();}
+    expect(denied).toBeGreaterThan(0);expect(owned.filter(alive)).toEqual([]);
+  }finally{vi.restoreAllMocks();await transport.close().catch(()=>{});reader.releaseLock();}
+});
+
+test.skipIf(process.platform!=='win32')('close does not confirm an inaccessible PID still present in the process inventory',async()=>{
+  const transport=new StdioTransport({command:process.execPath,args:['-e','process.stdout.write(JSON.stringify({method:"ready",params:{}})+"\\n");setInterval(()=>{},1000)']},process.cwd());
+  const reader=transport.stream.readable.getReader(),kill=process.kill.bind(process);
+  try{
+    expect((await reader.read()).value).toMatchObject({method:'ready'});
+    const owned=await ownedTree(transport.processId!);
+    vi.spyOn(process,'kill').mockImplementation((pid,signal)=>{
+      if(signal===0&&owned.includes(pid))throw Object.assign(new Error('kill EPERM'),{code:'EPERM'});
+      return kill(pid,signal);
+    });
+    vi.spyOn(transport as unknown as {windowsProcessIds():Promise<ReadonlySet<number>>},'windowsProcessIds')
+      .mockResolvedValue(new Set(owned));
+    await expect(transport.close()).rejects.toThrow('cleanup_timeout');
+  }finally{vi.restoreAllMocks();await transport.close().catch(()=>{});reader.releaseLock();}
 });
 
 test('concurrent close callers wait until the captured provider and grandchild tree is gone', async () => {

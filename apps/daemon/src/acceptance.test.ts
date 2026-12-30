@@ -1,7 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {directoryKnowledgeSource,directoryKnowledgeWriter} from '@vane/knowledge-factory';
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {rm} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -31,7 +32,8 @@ function fixture(runStatus:'completed'|'running'='completed') {
   store.putRun({id:'run',taskId:'task',runnerId:'runner',status:runStatus,holdsSlot:runStatus==='running',
     identity:{workspaceId:'workspace',ownerIncarnation:'owner',runId:'run',runEpoch:1,expectedTurnId:'turn',requirementRevision:1}});
   store.close();
-  return {root,dataDir,cwd,pack,rule,cleanup:()=>rmSync(root,{recursive:true,force:true})};
+  // Await removal so retries can outlive a short Windows cwd/handle release delay.
+  return {root,dataDir,cwd,pack,rule,cleanup:()=>rm(root,{recursive:true,force:true,maxRetries:3,retryDelay:50})};
 }
 interface Started {readonly child:ChildProcessWithoutNullStreams;readonly origin:string;readonly token:string;readonly exited:Promise<number|null>;readonly logs:()=>string}
 async function launch(dataDir:string,idleMs=30000,ui=false,environment:NodeJS.ProcessEnv={}):Promise<Started> {
@@ -66,7 +68,10 @@ async function waitForTask(daemon:Started,taskId:string,ready:(task:TaskResponse
 }
 async function stop(daemon:Started) {
   if(daemon.child.exitCode===null){try{await request(daemon,'/api/shutdown',{});}catch{/* Already stopping. */}}
-  const timer=setTimeout(()=>daemon.child.kill(),5000);try{await daemon.exited;}finally{clearTimeout(timer);}
+  let timedOut=false;
+  // Several idle Sessions close sequentially; one Driver can use a five-second fence.
+  const timer=setTimeout(()=>{timedOut=true;daemon.child.kill();},45000);
+  try{await daemon.exited;if(timedOut)throw new Error('Daemon cleanup deadline exceeded');}finally{clearTimeout(timer);}
 }
 async function holdTarget(path:string){
   const child=spawn(binary,['lock'],{windowsHide:true,stdio:'pipe'}),lines=createInterface({input:child.stdout});
@@ -105,7 +110,7 @@ test('read-only task dispatch completes through the daemon with five-state lifec
     const credential=await (await request(daemon,'/api/session-credentials',{projectId,taskId:'task',runId:'run',workspaceId:'workspace',role:'Worker',accessMode:'read_only'})).json() as {token:string};
     expect((await request(daemon,'/api/tasks',{projectId,runnerId:'runner',goal:'Forged task'},credential.token)).status).toBe(403);
     expect((await request(daemon,'/api/tasks',{projectId,runnerId:'runner',goal:'Unsafe mode',workspaceMode:'worktree'})).status).toBe(400);
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('human review completes explicitly and budget grants allow an identity-bound necessary rerun',async()=>{
@@ -123,7 +128,7 @@ test('human review completes explicitly and budget grants allow an identity-boun
     expect(task.turns).toBe(2);
     expect((await request(daemon,`/api/tasks/${created.id}/review`,{identity:task.dispatch!.identity,decision:'accept',note:'Acceptance checked against the source'})).status).toBe(200);
     expect(await(await request(daemon,`/api/tasks/${created.id}`)).json()).toMatchObject({state:'done',primaryAction:null,resource:{status:'idle'}});
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('Run command observations distinguish zero assertions and invalidate verified facts after source changes',async()=>{
@@ -148,7 +153,7 @@ test('Run command observations distinguish zero assertions and invalidate verifi
     expect(defaults.executionObservations).toEqual([]);
     const handoff=await(await request(daemon,`/api/tasks/${created.id}`)).json() as ManagedTask;
     expect(handoff.handoff.verified.filter(item=>!!item&&typeof item==='object'&&'kind' in item&&item.kind==='execution_observation')).toEqual(expect.arrayContaining([expect.objectContaining({state:'stale'})]));
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test.each(['inert-text','local-helper','alias-helper','loop-loader','loop-ambient','parameter-loader','static-ambient','reflection-ambient','reflection-pattern','external','external-read','ambient','computed-ambient','computed-loader','file-snapshot','package-scope','package-bound','directory-target','typescript','typescript-helper','directory','excluded','dependency','environment'] as const)('execution receipt coverage handles %s inputs without retaining false freshness',async kind=>{
@@ -207,7 +212,7 @@ test.each(['inert-text','local-helper','alias-helper','loop-loader','loop-ambien
       else{await stop(daemon);daemon=await launch(f.dataDir,30000,false,{NODE_OPTIONS:'--max-old-space-size=2048'});}
       expect((await lookup()).executionObservations[0]?.state).toBe('stale');}
     expect((await(await request(daemon,`/api/projects/${projectId}/facts?query=coverage`)).json() as {executionObservations:unknown[]}).executionObservations).toEqual([]);
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test.each(['http','stdio'])('self-managed native Tasks submit proposals through scoped MCP %s across Runs',async transport=>{
@@ -224,7 +229,7 @@ test.each(['http','stdio'])('self-managed native Tasks submit proposals through 
     expect(proposals).toHaveLength(2);expect(proposals.map(proposal=>proposal.identity.runId)).toEqual(expect.arrayContaining([first.runId,task.dispatch!.identity.runId]));
     expect(proposals.every(proposal=>proposal.status==='proposed')).toBe(true);expect(existsSync(join(f.pack,'native-card.md'))).toBe(false);
     expect(readFileSync(join(f.dataDir,'daemon.json'),'utf8')).not.toContain('VANE_SESSION_TOKEN');
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('wall-clock quota includes native Session startup and prevents an expired turn',async()=>{
@@ -238,7 +243,7 @@ test('wall-clock quota includes native Session startup and prevents an expired t
     expect(task.elapsedMs).toBeGreaterThanOrEqual(2000);
     expect((await request(daemon,`/api/tasks/${created.id}/continue`,{identity:task.dispatch!.identity,reason:'Do not reset consumed startup time'})).status).toBe(200);
     expect(await(await request(daemon,`/api/tasks/${created.id}`)).json()).toMatchObject({turns:0,pauseReason:'quota_exceeded'});
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('manual initialization defaults off and managed instructions use the same non-destructive Diff approval',async()=>{
@@ -255,7 +260,7 @@ test('manual initialization defaults off and managed instructions use the same n
     expect((await request(daemon,`/api/proposals/${proposal.id}/approve`,approval)).status).toBe(200);
     const written=readFileSync(join(f.cwd,'AGENTS.md'),'utf8');expect(written.startsWith(original)).toBe(true);expect(written).toContain('<!-- vane:start -->');
     expect((await request(daemon,`/api/proposals/${proposal.id}/approve`,approval)).status).toBe(200);expect(readFileSync(join(f.cwd,'AGENTS.md'),'utf8')).toBe(written);
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('lost Replay receipts require reconciliation before continuation and wall-clock stops are confirmed separately',async()=>{
@@ -276,7 +281,7 @@ test('lost Replay receipts require reconciliation before continuation and wall-c
     const bounded=await create('waiting',{wallClockMs:30});
     task=await waitForTask(daemon,bounded.id,task=>task.stopStatus==='confirmed');
     expect(task).toMatchObject({state:'active',pauseReason:'wall_clock_quota',stopStatus:'confirmed',resource:{status:'idle'}});
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('restarted waiting Replay runs reconcile using their recorded driver despite runner edits',async()=>{
@@ -293,7 +298,7 @@ test('restarted waiting Replay runs reconcile using their recorded driver despit
     daemon=await launch(f.dataDir);
     expect((await request(daemon,`/api/tasks/${created.id}/reconcile`,{identity:task.dispatch!.identity})).status).toBe(200);
     expect(await(await request(daemon,`/api/tasks/${created.id}`)).json()).toMatchObject({resource:{status:'idle'},stopStatus:'confirmed',elapsedMs:expect.any(Number)});
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('complementary pitfall cards sharing scope are both recalled and injected',async()=>{
@@ -317,7 +322,7 @@ test('complementary pitfall cards sharing scope are both recalled and injected',
     expect(response.status).toBe(200);const preview=await response.json() as ContextPreview;
     const context=preview.tiers.map(tier=>tier.text).join('\n');
     expect(context).toContain('validate input');expect(context).toContain('release resources');
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('external proposal sessions query the source baseline across HTTP and MCP',async()=>{
@@ -347,7 +352,7 @@ test('external proposal sessions query the source baseline across HTTP and MCP',
     writeFileSync(join(f.cwd,'code.txt'),'Source changed');
     expect((await search()).hits[0]?.freshness.state).toBe('stale');
     expect((await(await request(daemon,`/api/projects/${projectId}/search?query=safe`,undefined,token)).json() as {hits:unknown[]}).hits).toHaveLength(0);
-  }finally{await client.close();if(daemon)await stop(daemon);f.cleanup();}
+  }finally{await client.close();if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test.each([
@@ -374,7 +379,7 @@ test.each([
     expect(response.status).toBe(200);const preview=await response.json() as ContextPreview;
     const context=preview.tiers.map(tier=>tier.text).join('\n');
     for(const advice of ['Use implementation A','Use implementation B'])expect(context.includes(advice)).toBe(!excluded);
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('content-declared pitfall applicability is included in approved dependency evidence',async()=>{
@@ -391,7 +396,7 @@ test('content-declared pitfall applicability is included in approved dependency 
     writeFileSync(join(f.cwd,'code.txt'),'changed declared applicability');
     expect((await search()).hits.some(hit=>hit.document.key[1]==='scoped')).toBe(false);
     expect((await search('inspect')).hits.find(hit=>hit.document.key[1]==='scoped')?.freshness.state).toBe('stale');
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test.each(['node:test','E_DATABASE_LOCKED','packages/db/**'])('actual task dispatch recalls approved scoped pitfall %s and excludes changed source',async selector=>{
@@ -421,7 +426,56 @@ test.each(['node:test','E_DATABASE_LOCKED','packages/db/**'])('actual task dispa
     expect(await dispatch()).toContain(advice);
     writeFileSync(join(f.cwd,'code.txt'),'before\nchanged\nafter');
     expect(await dispatch()).not.toContain(advice);
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
+});
+
+test('daemon shutdown waits for every idle Driver before removing its fixture',async()=>{
+  const f=fixture();let daemon:Started|undefined;
+  const pids:number[]=[];
+  try{
+    daemon=await launch(f.dataDir);const projectId=await openProject(daemon,f);
+    expect((await request(daemon,'/api/runners',{id:'shutdown',name:'Shutdown peer',driverType:'codex_app_server',
+      command:[process.execPath,'--import',pathToFileURL(join(repo,'node_modules/tsx/dist/loader.mjs')).href,
+        join(repo,'packages/agent-gateway/tests/native-peer.ts'),'codex','capture-context-no-close'],
+      maxConcurrency:10,contextPolicy:{contextWindowTokens:8192}})).status).toBe(201);
+    for(let i=0;i<10;i++){
+      const response=await request(daemon,'/api/tasks',{projectId,runnerId:'shutdown',goal:`Complete task ${i}.`,dispatch:true});
+      expect(response.status).toBe(201);const task=await response.json() as {id:string};
+      await waitForTask(daemon,task.id,value=>value.state==='done');
+    }
+    pids.push(...readdirSync(f.cwd).filter(name=>name.startsWith('peer-')).map(name=>Number(name.slice(5))));
+    expect(pids).toHaveLength(10);
+    await stop(daemon);expect(daemon.child.signalCode,'shutdown must not kill the daemon before Driver cleanup').toBe(null);daemon=undefined;
+    expect(pids.filter(pid=>{try{process.kill(pid,0);return true;}catch{return false;}}),'shutdown must release every Driver cwd before cleanup').toEqual([]);
+    await f.cleanup();expect(existsSync(f.root)).toBe(false);
+  }finally{
+    if(daemon)await stop(daemon);
+    for(const pid of pids){try{process.kill(pid);}catch{/* Already stopped. */}}
+    await f.cleanup();
+  }
+});
+
+test.skipIf(process.platform!=='win32')('fixture cleanup waits for a transient cwd owner to exit',async()=>{
+  const f=fixture(),child=spawn(process.execPath,['-e',"process.stdout.write('ready\\n');setInterval(()=>{},1000)"],
+    {cwd:f.cwd,windowsHide:true,stdio:'pipe'});
+  const exited=new Promise<void>(resolve=>child.once('close',()=>resolve()));
+  let release:ReturnType<typeof setTimeout>|undefined;
+  try{
+    await new Promise<void>((resolve,reject)=>{child.stdout.once('data',()=>resolve());child.once('error',reject);});
+    release=setTimeout(()=>child.kill(),200);
+    await f.cleanup();await exited;expect(existsSync(f.root)).toBe(false);
+  }finally{clearTimeout(release);child.kill();await exited;await f.cleanup();}
+});
+
+test.skipIf(process.platform!=='win32')('fixture cleanup reports a cwd owner that outlives its retry budget',async()=>{
+  const f=fixture(),child=spawn(process.execPath,['-e',"process.stdout.write('ready\\n');setInterval(()=>{},1000)"],
+    {cwd:f.cwd,windowsHide:true,stdio:'pipe'});
+  const exited=new Promise<void>(resolve=>child.once('close',()=>resolve()));
+  try{
+    await new Promise<void>((resolve,reject)=>{child.stdout.once('data',()=>resolve());child.once('error',reject);});
+    await expect(f.cleanup()).rejects.toMatchObject({code:expect.stringMatching(/^(EPERM|EBUSY)$/)});
+    expect(existsSync(f.root)).toBe(true);
+  }finally{child.kill();await exited;await f.cleanup();}
 });
 
 test.each(['packages/db/**','node:test','E_DATABASE_LOCKED'])('pitfall selector %s approves and rechecks scoped source inputs',async selector=>{
@@ -439,7 +493,7 @@ test.each(['packages/db/**','node:test','E_DATABASE_LOCKED'])('pitfall selector 
     writeFileSync(join(f.cwd,'packages','db','new.cjs'),'module.exports=43;');
     expect((await search()).hits.some(hit=>hit.document.key[1]==='selector')).toBe(false);
     expect((await search('inspect')).hits.find(hit=>hit.document.key[1]==='selector')?.freshness.state).toBe('stale');
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test.each(['project','legacy'])('new approval preserves legacy pending write scopes through daemon restart for pack %s',async legacyPackId=>{
@@ -457,7 +511,7 @@ test.each(['project','legacy'])('new approval preserves legacy pending write sco
     expect((await request(daemon,`/api/proposals/${proposal.id}/approve`,approval)).ok).toBe(false);expect(readFileSync(join(f.pack,'rule.md'),'utf8')).toBe(f.rule());
     await stop(daemon);daemon=await launch(f.dataDir);
     expect((await request(daemon,`/api/proposals/${proposal.id}/approve`,approval)).ok).toBe(false);expect(readFileSync(join(f.pack,'rule.md'),'utf8')).toBe(f.rule());
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('manual pack and Librarian starter-card proposals write only after approval',async()=>{
@@ -476,7 +530,7 @@ test('manual pack and Librarian starter-card proposals write only after approval
     const after=await(await request(daemon,`/api/projects/${projectId}/search?query=starter`)).json() as {hits:{document:{key:string[]}}[]};
     expect(after.hits.filter(hit=>hit.document.key[1]==='starter')).toHaveLength(0);
     expect(existsSync(join(f.cwd,'executed'))).toBe(false);
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('failed read-only Runs retain failure scope and a repaired source permits a necessary recheck',async()=>{
@@ -490,7 +544,7 @@ test('failed read-only Runs retain failure scope and a repaired source permits a
     writeFileSync(join(f.cwd,'code.txt'),'repaired source');expect((await request(daemon,`/api/tasks/${created.id}/continue`,{identity:task.dispatch!.identity,reason:'Source repaired; necessary recheck'})).status).toBe(200);
     task=await waitForTask(daemon,created.id,task=>task.primaryAction==='waiting_human');expect(task.repeatMetrics).toEqual({sameBasisRepeats:0,necessaryRechecks:1});
     expect((await request(daemon,`/api/tasks/${created.id}/answer`,{identity:task.dispatch!.identity,requestId:'question',decision:'allow'})).status).toBe(200);await waitForTask(daemon,created.id,task=>task.primaryAction==='in_review');
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('budget grants restore continuation and review rejection queues a new requirement revision',async()=>{
@@ -513,7 +567,7 @@ test('budget grants restore continuation and review rejection queues a new requi
     expect((await request(daemon,`/api/tasks/${created.id}/budget`,{identity:task.dispatch!.identity,reason:'Fund the revised requirement',turns:3})).status).toBe(200);
     expect((await request(daemon,`/api/tasks/${created.id}/continue`,{identity:task.dispatch!.identity,reason:'Dispatch the funded revision'})).status).toBe(200);
     task=await waitForTask(daemon,created.id,task=>!!task.inReview);expect(task.inReview).toBe(true);expect(task.dispatch!.identity.requirementRevision).toBe(2);expect(task.dispatch!.identity.runId).not.toBe(old.runId);
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('automatic continuation quota counts dispatched continuations and revision rejects prior control identities',async()=>{
@@ -529,7 +583,7 @@ test('automatic continuation quota counts dispatched continuations and revision 
     expect((await request(daemon,`/api/tasks/${created.id}/revise`,{identity:latest,goal:'Revised goal',acceptance:['Review the new requirement'],runnerId:'runner'})).status).toBe(200);
     expect((await request(daemon,`/api/tasks/${created.id}/stop`,{identity:latest})).ok).toBe(false);
     expect((await request(daemon,`/api/tasks/${created.id}/dispatch`,{})).status).toBe(200);task=await waitForTask(daemon,created.id,task=>task.primaryAction==='in_review');expect(task.requirementRevision).toBe(2);
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('scoped pitfall notes enter L1 with evidence and invalidation context without writing knowledge',async()=>{
@@ -544,7 +598,7 @@ test('scoped pitfall notes enter L1 with evidence and invalidation context witho
     const observations=await(await request(daemon,`/api/projects/${projectId}/observations`)).json() as unknown[];
     expect(observations).toEqual(expect.arrayContaining([expect.objectContaining({layer:'L1',observationKind:'pitfall',appliesTo:['code.txt'],invalidatedBy:note.invalidatedBy,verification:'unverified'})]));
     expect(readFileSync(join(f.pack,'rule.md'),'utf8')).toBe(before);
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('unavailable execution evidence does not block safe read-only dispatch or invent verification',async()=>{
@@ -557,7 +611,7 @@ test('unavailable execution evidence does not block safe read-only dispatch or i
     expect(task).toMatchObject({state:'done',resource:{status:'idle'}});
     expect(task.handoff.verified).toEqual(expect.arrayContaining([expect.objectContaining({basis:expect.objectContaining({sourceDigest:'unknown'})})]));
     expect(readFileSync(opaque,'utf8')).toBe('unknown source alias');
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('batch countdown is cancelable and restart offers resend only for a confirmed unsent intent',async()=>{
@@ -575,7 +629,7 @@ test('batch countdown is cancelable and restart offers resend only for a confirm
     expect(recovered).toMatchObject({state:'queued',primaryAction:'resend',turns:0,resource:{status:'idle'},dispatch:{phase:'canceled_by_restart'}});
     expect((await request(daemon,`/api/tasks/${pending.id}/dispatch`,{})).status).toBe(200);
     expect(readFileSync(join(f.cwd,'code.txt'),'utf8')).toBe('before\nhello\nafter');
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('human blocking uses exact identity and continuation stops at the turn quota',async()=>{
@@ -600,7 +654,7 @@ test('human blocking uses exact identity and continuation stops at the turn quot
     expect((await request(daemon,`/api/tasks/${task.id}/continue`,{identity:reviewed.dispatch.identity,reason:'Check again'})).status).toBe(200);
     const paused=await (await request(daemon,`/api/tasks/${task.id}`)).json();
     expect(paused).toMatchObject({state:'active',primaryAction:'paused',turns:1,pauseReason:'quota_exceeded',dispatch:{identity:reviewed.dispatch.identity}});
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('single-file knowledge proposal requires exact human approval and equal-content proposals deduplicate',async()=>{
@@ -624,7 +678,7 @@ test('single-file knowledge proposal requires exact human approval and equal-con
     expect(await approved.json()).toMatchObject({status:'effective'});expect(readFileSync(join(f.pack,'rule.md'),'utf8')).toBe(content);
     expect(await (await request(daemon,`/api/proposals/${proposal.id}/approve`,approval)).json()).toMatchObject({status:'effective'});
     const search=await (await request(daemon,`/api/projects/${projectId}/search?query=atomic`)).json() as {hits:unknown[]};expect(search.hits.length).toBe(1);
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('single-file indexing recovery reconciles written bytes and preserves an external edit',async()=>{
@@ -669,7 +723,7 @@ test('single-file indexing recovery reconciles written bytes and preserves an ex
     expect((await request(daemon,`/api/proposals/${conflicting.id}/approve`,second)).ok).toBe(false);
     const rebased=await(await request(daemon,`/api/proposals/${conflicting.id}/rebase`,{identity})).json() as {diff:{before:string};targetDigest:string};
     expect(rebased.diff.before).toBe(conflict.content);expect(rebased.targetDigest).toBe(conflict.targetDigest);
-  }finally{await held?.release();if(daemon)await stop(daemon);f.cleanup();}
+  }finally{await held?.release();if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('workbench proposal inventory restores an approval ID after an intent-only crash window',async()=>{
@@ -688,7 +742,7 @@ test('workbench proposal inventory restores an approval ID after an intent-only 
     expect(recovered).toMatchObject({approvalRequestId:'intent-only-original',status:'writing'});
     expect(await(await request(daemon,`/api/proposals/${proposal.id}/approve`,{...approval,approvalRequestId:recovered.approvalRequestId})).json()).toMatchObject({status:'effective'});
     expect(readFileSync(join(f.pack,'rule.md'),'utf8')).toBe(f.rule('L2','Recover original approval'));
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('approval rejects a physically replaced pack even when target bytes are identical',async()=>{
@@ -703,7 +757,7 @@ test('approval rejects a physically replaced pack even when target bytes are ide
     expect((await request(daemon,`/api/proposals/${proposal.id}/approve`,{identity,artifactDigest:proposal.artifactDigest,
       targetDigest:proposal.targetDigest,approvalRequestId:'pack-replaced'})).ok).toBe(false);
     expect(readFileSync(join(f.pack,'rule.md'),'utf8')).toBe(f.rule());expect(readFileSync(join(f.root,'original-pack','rule.md'),'utf8')).toBe(f.rule());
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('equal proposal content from a later Run keeps a usable current approval identity',async()=>{
@@ -723,7 +777,7 @@ test('equal proposal content from a later Run keeps a usable current approval id
     expect(proposal.identity).toEqual(second.dispatch.identity);
     expect((await request(daemon,`/api/proposals/${proposal.id}/approve`,{identity:second.dispatch.identity,
       artifactDigest:proposal.artifactDigest,targetDigest:proposal.targetDigest,approvalRequestId:'current-run'})).status).toBe(200);
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('new knowledge writes reject legacy-only metadata and shared L3 targets',async()=>{
@@ -738,7 +792,7 @@ test('new knowledge writes reject legacy-only metadata and shared L3 targets',as
     writeFileSync(join(f.pack,'rule.md'),f.rule('L3','Shared existing card'));
     expect((await propose(f.rule('L2','Cannot replace shared target'))).ok).toBe(false);
     expect(readFileSync(join(f.pack,'rule.md'),'utf8')).toBe(f.rule('L3','Shared existing card'));
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('native unvalidated command approval is denied by the read-only task host',async()=>{
@@ -753,7 +807,7 @@ test('native unvalidated command approval is denied by the read-only task host',
     const task=await waitForTask(daemon,created.id,task=>task.primaryAction==='paused'&&task.resource.status==='idle');
     expect(task).toMatchObject({state:'active',primaryAction:'paused',pauseReason:'permission_not_authorized',resource:{status:'idle'}});
     expect(task.waitingHuman).toBeUndefined();expect(existsSync(join(f.cwd,'executed'))).toBe(false);
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('answered questions clear immediately and delayed duplicates cannot answer the next question',async()=>{
@@ -773,7 +827,7 @@ test('answered questions clear immediately and delayed duplicates cannot answer 
     const resumed=await response.json() as {primaryAction:string|null;waitingHuman?:unknown};expect(resumed.waitingHuman).toBeUndefined();expect(resumed.primaryAction).toBe(null);
     const second=await wait('second');expect((await request(daemon,`/api/tasks/${created.id}/answer`,answer)).ok).toBe(false);
     expect((await request(daemon,`/api/tasks/${created.id}/answer`,{identity:second.dispatch.identity,requestId:'second',decision:'allow'})).status).toBe(200);
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('approval waiting on a real Target lock rejects an execution identity that changed during the wait',async()=>{
@@ -791,7 +845,7 @@ test('approval waiting on a real Target lock rejects an execution identity that 
     expect(await Promise.race([pending.then(()=>true),delay(100).then(()=>false)])).toBe(false);
     expect((await request(daemon,`/api/tasks/${created.id}/continue`,{identity:task.dispatch.identity,reason:'New requirement'})).status).toBe(200);
     await held.release();held=undefined;expect((await pending).ok).toBe(false);expect(readFileSync(join(f.pack,'rule.md'),'utf8')).toBe(f.rule());
-  }finally{await held?.release();if(daemon)await stop(daemon);f.cleanup();}
+  }finally{await held?.release();if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('approval waiting on a real Target lock rejects a remounted knowledge pack',async()=>{
@@ -809,7 +863,7 @@ test('approval waiting on a real Target lock rejects a remounted knowledge pack'
     expect((await request(daemon,'/api/projects',{cwd:f.cwd,packs:[{packId:'project',directory:next}]})).status).toBe(201);
     await held.release();held=undefined;expect((await pending).ok).toBe(false);
     expect(readFileSync(join(f.pack,'rule.md'),'utf8')).toBe(f.rule());expect(readFileSync(join(next,'rule.md'),'utf8')).toBe(f.rule());
-  }finally{await held?.release();if(daemon)await stop(daemon);f.cleanup();}
+  }finally{await held?.release();if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('active stop requires the exact execution identity while pending countdown cancellation remains separate',async()=>{
@@ -826,7 +880,7 @@ test('active stop requires the exact execution identity while pending countdown 
     expect((await request(daemon,`/api/tasks/${created.id}/stop`,{identity:{...task.dispatch.identity,runEpoch:99}})).ok).toBe(false);
     expect(await (await request(daemon,`/api/tasks/${created.id}`)).json()).toMatchObject({primaryAction:'waiting_human'});
     expect((await request(daemon,`/api/tasks/${created.id}/stop`,{identity:task.dispatch.identity})).status).toBe(200);
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('real daemon preserves a nonempty ledger and denies unauthenticated and forged HTTP identities',async()=>{
@@ -856,7 +910,7 @@ test('real daemon preserves a nonempty ledger and denies unauthenticated and for
     const transport=await (await request(daemon,'/api/mcp-transport',{streamableHttp:'unknown',stdio:'supported'})).json() as {transport:string};
     expect(transport.transport).toBe('stdio_bridge');
     expect(existsSync(join(f.cwd,'executed'))).toBe(false);expect(daemon.logs().includes(daemon.token)).toBe(false);expect(daemon.logs().includes(token)).toBe(false);
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('simultaneous cold starters attach to one native-locked writer',async()=>{
@@ -868,7 +922,7 @@ test('simultaneous cold starters attach to one native-locked writer',async()=>{
     const attached=results.find(result=>result.status==='rejected') as PromiseRejectedResult;
     expect(String(attached.reason).includes('"type":"attached"')).toBe(true);
     expect((await request(daemon,'/api/status')).status).toBe(200);
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('a malformed incumbent connection record produces a safe CLI failure without leaking credentials',async()=>{
@@ -880,7 +934,7 @@ test('a malformed incumbent connection record produces a safe CLI failure withou
     try {await launch(f.dataDir);throw new Error('Malformed record was accepted');}
     catch(error){expect(String(error).includes(marker)).toBe(false);expect(String(error).includes('"error":"DAEMON_UNAVAILABLE"')).toBe(true);}
     finally{writeFileSync(path,original);}
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('unsafe linked ledgers and failed credential publication release the startup lock safely',async()=>{
@@ -893,7 +947,7 @@ test('unsafe linked ledgers and failed credential publication release the startu
     daemon=await launch(f.dataDir);
     const projects=await (await request(daemon,'/api/projects')).json() as {id:string}[];
     expect(projects.map(project=>project.id)).toEqual(['existing']);
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 async function connect(daemon:Started,token=daemon.token) {
@@ -913,7 +967,7 @@ test('real UI WebSockets reconnect and tray leases keep the daemon alive until i
     socket.close();socket=undefined;await delay(1200);expect(daemon.child.exitCode).toBe(null);
     await request(daemon,'/api/lifecycle',{tray:false});expect(await daemon.exited).toBe(0);
     expect(existsSync(join(f.dataDir,'daemon.json'))).toBe(false);expect(existsSync(join(f.dataDir,'explicit_shutdown'))).toBe(false);
-  }finally{socket?.terminate();if(daemon)await stop(daemon);f.cleanup();}
+  }finally{socket?.terminate();if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('active Runs keep the daemon alive and explicit shutdown prevents automatic wake',async()=>{
@@ -926,7 +980,7 @@ test('active Runs keep the daemon alive and explicit shutdown prevents automatic
     let error='';automatic.stderr.on('data',chunk=>{error+=String(chunk);});
     const code=await new Promise<number|null>(resolve=>automatic.once('close',resolve));expect(code).toBe(1);expect(error).toContain('DAEMON_UNAVAILABLE');
     daemon=await launch(f.dataDir);expect(existsSync(join(f.dataDir,'explicit_shutdown'))).toBe(false);
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('the shared UI client normalizes a trailing slash and keeps the real daemon alive',async()=>{
@@ -940,7 +994,7 @@ test('the shared UI client normalizes a trailing slash and keeps the real daemon
     expect(events).toContain('connected');expect(daemon.child.exitCode).toBe(null);
     await client.request('/api/status');unsubscribe!();unsubscribe=undefined;
     expect(await daemon.exited).toBe(0);
-  }finally{unsubscribe?.();if(daemon)await stop(daemon);f.cleanup();}
+  }finally{unsubscribe?.();if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test.skipIf(process.platform!=='win32')('Doctor launches a Windows command wrapper through the real daemon',async()=>{
@@ -957,7 +1011,7 @@ test.skipIf(process.platform!=='win32')('Doctor launches a Windows command wrapp
     const reports=await response.json() as {entries:{version?:string;support:string;handshake:{status:string}}[]}[];
     expect(reports[0]?.entries).toHaveLength(1);
     expect(reports[0]?.entries[0]).toMatchObject({version:'1.2.3',support:'supported',handshake:{status:'ok'}});
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test.skipIf(process.platform!=='darwin')('daemon bootstrap and Doctor retain the recovered macOS login PATH',async()=>{
@@ -974,7 +1028,7 @@ test.skipIf(process.platform!=='darwin')('daemon bootstrap and Doctor retain the
     const reports=await response.json() as {entries:{version?:string;support:string;handshake:{status:string}}[]}[];
     expect(reports[0]?.entries).toHaveLength(1);
     expect(reports[0]?.entries[0]).toMatchObject({version:'1.2.3',support:'supported',handshake:{status:'ok'}});
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('standard MCP HTTP and stdio clients use current schemas and deny cross-project tools',async()=>{
@@ -1000,7 +1054,7 @@ test('standard MCP HTTP and stdio clients use current schemas and deny cross-pro
     expect((await stdio.callTool({name:'search_knowledge',arguments:{projectId:id,query:'safe'}})).isError).not.toBe(true);
     expect((await stdio.callTool({name:'search_knowledge',arguments:{projectId:'other',query:'safe'}})).isError).toBe(true);
     expect(logs.includes(token)).toBe(false);expect(logs.includes(daemon.token)).toBe(false);
-  }finally{for(const client of clients)await client.close();if(daemon)await stop(daemon);f.cleanup();}
+  }finally{for(const client of clients)await client.close();if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('context previews stabilize Tier 0–1, budget Tier 2, and recheck pinned knowledge and declared facts',async()=>{
@@ -1023,7 +1077,7 @@ test('context previews stabilize Tier 0–1, budget Tier 2, and recheck pinned k
     writeFileSync(join(f.cwd,'package.json'),'{"scripts":{"test":"vitest changed-target"}}');const facts=await preview({});
     expect(facts.facts.find(fact=>fact.id==='package.json#scripts.test')?.value).toBe('vitest changed-target');expect(facts.visibility.cacheReadTokens).toBe(null);
     expect(facts.runEvidenceContract.executionGrading).toBe('declared_observed_verified');
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('queried facts beyond the bounded inventory remain visible, budgeted and rechecked',async()=>{
@@ -1045,7 +1099,7 @@ test('queried facts beyond the bounded inventory remain visible, budgeted and re
     const changed=await preview({query:'z-target'});
     expect(changed.facts.find(fact=>fact.id==='package.json#scripts.z-target')?.value).toBe('echo changed-declaration');
     expect(changed.tiers[2]!.text).not.toContain('echo unique-last-declaration');
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('a scoped preview verifies the bound Task directory instead of the primary project directory',async()=>{
@@ -1066,7 +1120,7 @@ test('a scoped preview verifies the bound Task directory instead of the primary 
     const preview=await response.json() as ContextPreview;expect(preview.actual.cwd).toBe(cwd);expect(preview.actual.workspaceId).toBe('replica');
     expect(preview.entries.find(entry=>entry.key?.[1]==='rule')).toMatchObject({selected:false,reasons:expect.arrayContaining(['freshness:stale'])});
     expect(preview.facts.find(fact=>fact.id==='package.json#scripts.test')?.value).toBe('vitest workspace-target');
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('stable core beyond the bounded inventory stays in Tier 2 when discovered by a query',async()=>{
@@ -1078,7 +1132,7 @@ test('stable core beyond the bounded inventory stays in Tier 2 when discovered b
     const first=await preview('special-last-rule'),second=await preview('core rule');
     expect(first.tiers.slice(0,2).map(tier=>tier.text)).toEqual(second.tiers.slice(0,2).map(tier=>tier.text));
     expect(first.entries.find(entry=>entry.key?.[1]==='a100')).toMatchObject({tier:2,selected:true});
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('stable core sorts raw layer, pack and concept IDs including prefix punctuation',async()=>{
@@ -1088,7 +1142,7 @@ test('stable core sorts raw layer, pack and concept IDs including prefix punctua
     expect((await request(daemon,'/api/projects',{cwd:f.cwd,packs:[{packId:'a',directory:f.pack},{packId:'a!',directory:f.pack}]})).status).toBe(201);
     const preview=await (await request(daemon,'/api/projects/existing/context',{})).json() as ContextPreview;
     expect(preview.entries.filter(entry=>entry.tier===1&&entry.selected).map(entry=>entry.key?.[0])).toEqual(['a','a!']);
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('L3 snapshot changes require management confirmation and survive daemon restart',async()=>{
@@ -1105,7 +1159,7 @@ test('L3 snapshot changes require management confirmation and survive daemon res
     writeFileSync(join(f.pack,'rule.md'),f.rule('L3','Changed safe rule'));
     expect((await search()).hits[0]?.exclusionReasons).toContain('mount:L3-unconfirmed');
     expect((await request(daemon,`/api/projects/${id}/mounts`,{packId,sha256})).status).toBe(400);
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 test('explicit shared source bindings admit only L3 knowledge and are checked again on lookup',async()=>{
@@ -1122,7 +1176,7 @@ test('explicit shared source bindings admit only L3 knowledge and are checked ag
     writeFileSync(join(f.pack,'rule.md'),f.rule('L2'));
     expect((await request(daemon,'/api/projects/existing/search?query=safe')).status).toBe(400);
     expect((await request(daemon,'/api/projects',{cwd:f.cwd,packs:[{packId:'shared',directory:f.pack,sourceBinding:'shared',anchorDirectory}]})).status).toBe(400);
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
 const browserChannel=process.env.VANE_UI_BROWSER ?? (process.platform==='win32'&&existsSync('C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe')?'msedge':undefined);
@@ -1167,7 +1221,7 @@ test.skipIf(!browserChannel&&!existsSync(chromium.executablePath()))('knowledge 
     await page.getByLabel('Knowledge search mode',{exact:true}).selectOption('default');expect((await search()).result.hits).toHaveLength(0);
     await page.getByLabel('Knowledge search mode',{exact:true}).selectOption('inspect');
     expect((await search()).result.hits.every(hit=>hit.freshness.state==='stale')).toBe(true);
-  }finally{await browser?.close();if(daemon)await stop(daemon);f.cleanup();}
+  }finally{await browser?.close();if(daemon)await stop(daemon);await f.cleanup();}
 });
 test('task trigger metadata records only recognized bounded source descriptors',async()=>{
   const f=fixture();let daemon:Started|undefined;
@@ -1181,7 +1235,7 @@ test('task trigger metadata records only recognized bounded source descriptors',
       expect(response.status).toBe(201);
       expect(await response.json()).toMatchObject({trigger_meta_json:{source}});
     }
-  }finally{if(daemon)await stop(daemon);f.cleanup();}
+  }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 test.skipIf(!browserChannel&&!existsSync(chromium.executablePath())).each(['scope','search','preempt'] as const)('workbench exposes %s through actual daemon requests',async kind=>{
   const f=fixture();let daemon:Started|undefined,browser:Browser|undefined;
@@ -1221,7 +1275,7 @@ test.skipIf(!browserChannel&&!existsSync(chromium.executablePath())).each(['scop
       await page.locator('li').filter({hasText:'Cancelable preempt'}).getByRole('button',{name:'Cancel dispatch',exact:true}).click();
       expect(await(await request(daemon,`/api/tasks/${task.id}`)).json()).toMatchObject({state:'canceled'});
     }
-  }finally{await browser?.close();if(daemon)await stop(daemon);f.cleanup();}
+  }finally{await browser?.close();if(daemon)await stop(daemon);await f.cleanup();}
 });
 test.skipIf(!browserChannel&&!existsSync(chromium.executablePath()))('shared four-panel workbench opens, searches and previews through the real daemon',async()=>{
   const f=fixture();let daemon:Started|undefined,browser:Browser|undefined;
@@ -1293,5 +1347,5 @@ test.skipIf(!browserChannel&&!existsSync(chromium.executablePath()))('shared fou
     expect(await page.locator('li').filter({hasText:'Old project late task'}).count()).toBe(0);
     expect(await page.locator('li').filter({hasText:'Selected other-project task'}).count()).toBe(1);
     expect(await page.locator('article').count()).toBe(0);expect(errors).toEqual([]);
-  }finally{await browser?.close();if(daemon)await stop(daemon);f.cleanup();}
+  }finally{await browser?.close();if(daemon)await stop(daemon);await f.cleanup();}
 });

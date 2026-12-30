@@ -136,16 +136,26 @@ export class StdioTransport {
           phase = 'wait-close';
           await Promise.race([this.completion, deadline]);
           phase = 'verify-owned';
+          let inaccessible = false;
           const alive = (pid: number) => {
             try { process.kill(pid, 0); return true; }
             catch (error) {
               if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false;
+              if ((error as NodeJS.ErrnoException).code === 'EPERM') { inaccessible = true; return true; }
               throw new Error('cleanup_inspection_failed', { cause: error });
             }
           };
           for (;;) {
+            inaccessible = false;
             remainingOwned = owned.filter(alive);
             if (!remainingOwned.length) break;
+            // Windows can deny OpenProcess during exit. Confirm absence through a
+            // fresh OS inventory; EPERM alone never proves a writer has stopped.
+            if (inaccessible) {
+              const present = await Promise.race([this.windowsProcessIds(), deadline]);
+              remainingOwned = remainingOwned.filter(pid => present.has(pid));
+              if (!remainingOwned.length) break;
+            }
             await Promise.race([new Promise<void>((resolve) => setTimeout(resolve, 10)), deadline]);
           }
           if (!inspected) throw new Error('cleanup_inspection_failed');
@@ -156,6 +166,16 @@ export class StdioTransport {
       }
       if (!this.failureValue) { this.failureValue = new Error('transport_closed'); this.failResolve(this.failureValue); this.controller.error(this.failureValue); }
     } finally { clearTimeout(timer); }
+  }
+  private async windowsProcessIds(): Promise<ReadonlySet<number>> {
+    try {
+      const { stdout } = await promisify(execFile)('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        'ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process | Select-Object -ExpandProperty ProcessId)'],
+      { windowsHide: true, timeout: 2500, maxBuffer: 1_048_576 });
+      const rows: unknown = JSON.parse(stdout);
+      if (!Array.isArray(rows) || rows.some(pid => !Number.isSafeInteger(pid) || pid < 0)) throw new Error();
+      return new Set(rows as number[]);
+    } catch { throw new Error('cleanup_inspection_failed'); }
   }
   private async windowsTree(root: number): Promise<number[]> {
     try {
