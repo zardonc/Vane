@@ -1,0 +1,83 @@
+{
+  "source": "real-installed-cli",
+  "driver": "codex",
+  "modelCalls": 1,
+  "ok": false,
+  "failure": "live_cleanup_failed",
+  "configUnchanged": true,
+  "configHashes": {
+    "before": [
+      "ac48e6a0c60d16ba7c5e821d6694fa2277a9dec59f55a45a23f183da8d4fe6c6",
+      "38935ac9bd01a9a91be32d16fc131d8b9d46fbcede88855e85c01f31c7347615"
+    ],
+    "after": [
+      "ac48e6a0c60d16ba7c5e821d6694fa2277a9dec59f55a45a23f183da8d4fe6c6",
+      "38935ac9bd01a9a91be32d16fc131d8b9d46fbcede88855e85c01f31c7347615"
+    ]
+  },
+  "ownedProcessCount": 23,
+  "residualOwnedProcesses": 0,
+  "events": [
+    {
+      "type": "turn_started",
+      "identity": {
+        "runId": "id-1",
+        "runEpoch": 1,
+        "expectedTurnId": "id-2",
+        "requirementRevision": 1
+      },
+      "sessionId": "id-3",
+      "sequence": 1
+    },
+    {
+      "type": "text_delta",
+      "text": "[redacted]",
+      "identity": {
+        "runId": "id-1",
+        "runEpoch": 1,
+        "expectedTurnId": "id-2",
+        "requirementRevision": 1
+      },
+      "sessionId": "id-3",
+      "sequence": 2
+    },
+    {
+      "type": "usage",
+      "lifetime": {
+        "totalTokens": 24586,
+        "inputTokens": 24581,
+        "outputTokens": 5,
+        "cachedInputTokens": 24064,
+        "reasoningOutputTokens": 0
+      },
+      "lastCall": {
+        "totalTokens": 24586,
+        "inputTokens": 24581,
+        "outputTokens": 5,
+        "cachedInputTokens": 24064,
+        "reasoningOutputTokens": 0
+      },
+      "contextWindowTokens": 258400,
+      "identity": {
+        "runId": "id-1",
+        "runEpoch": 1,
+        "expectedTurnId": "id-2",
+        "requirementRevision": 1
+      },
+      "sessionId": "id-3",
+      "sequence": 3
+    },
+    {
+      "type": "turn_completed",
+      "status": "completed",
+      "identity": {
+        "runId": "id-1",
+        "runEpoch": 1,
+        "expectedTurnId": "id-2",
+        "requirementRevision": 1
+      },
+      "sessionId": "id-3",
+      "sequence": 4
+    }
+  ]
+}

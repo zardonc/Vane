@@ -1,0 +1,872 @@
+{
+  "source": "real-installed-cli",
+  "driver": "codex",
+  "handshakeOnly": false,
+  "ok": true,
+  "configUnchanged": true,
+  "messages": [
+    {
+      "direction": "sent",
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "initialize",
+      "params": {
+        "clientInfo": {
+          "name": "[redacted]",
+          "version": "[redacted]"
+        },
+        "capabilities": {
+          "experimentalApi": true
+        }
+      }
+    },
+    {
+      "direction": "received",
+      "id": 1,
+      "result": {
+        "userAgent": "[redacted]",
+        "codexHome": "[redacted]",
+        "platformFamily": "[redacted]",
+        "platformOs": "[redacted]"
+      }
+    },
+    {
+      "direction": "sent",
+      "method": "initialized",
+      "params": {}
+    },
+    {
+      "direction": "sent",
+      "jsonrpc": "2.0",
+      "id": 2,
+      "method": "thread/start",
+      "params": {
+        "cwd": "[redacted]",
+        "ephemeral": true,
+        "approvalPolicy": "[redacted]",
+        "sandbox": "[redacted]"
+      }
+    },
+    {
+      "direction": "received",
+      "method": "remoteControl/status/changed",
+      "params": {
+        "status": "disabled",
+        "serverName": "[redacted]",
+        "installationId": "[redacted]",
+        "environmentId": null
+      },
+      "emittedAtMs": 1798229550593
+    },
+    {
+      "direction": "received",
+      "method": "skills/changed",
+      "params": {},
+      "emittedAtMs": 1798229551052
+    },
+    {
+      "direction": "received",
+      "method": "account/updated",
+      "params": {
+        "authMode": "[redacted]",
+        "planType": "[redacted]",
+        "reason": "[redacted]"
+      },
+      "emittedAtMs": 1798229551388
+    },
+    {
+      "direction": "received",
+      "id": 2,
+      "result": {
+        "thread": {
+          "id": "id-1",
+          "environments": [
+            {
+              "environmentId": "[redacted]",
+              "cwd": "[redacted]",
+              "runtimeWorkspaceRoots": [
+                "[redacted]"
+              ]
+            }
+          ],
+          "extra": null,
+          "sessionId": "id-1",
+          "forkedFromId": null,
+          "attachedToThreadId": null,
+          "parentThreadId": null,
+          "preview": "[redacted]",
+          "ephemeral": true,
+          "section": null,
+          "sectionEnteredAt": null,
+          "projectId": null,
+          "historyMode": "[redacted]",
+          "modelProvider": "[redacted]",
+          "model": "[redacted]",
+          "reasoningEffort": "[redacted]",
+          "createdAt": 1798229552,
+          "updatedAt": 1798229552,
+          "recencyAt": 1798229552,
+          "status": {
+            "type": "idle"
+          },
+          "path": null,
+          "cwd": "[redacted]",
+          "cliVersion": "[redacted]",
+          "originator": "[redacted]",
+          "source": "[redacted]",
+          "canAcceptDirectInput": true,
+          "threadSource": null,
+          "agentNickname": null,
+          "agentRole": null,
+          "gitInfo": null,
+          "name": null,
+          "daybreakEnabled": null,
+          "daybreakProgramPropagationEnrolled": false,
+          "turns": []
+        },
+        "model": "[redacted]",
+        "modelProvider": "[redacted]",
+        "serviceTier": "[redacted]",
+        "disabledPluginIds": [],
+        "cwd": "[redacted]",
+        "runtimeWorkspaceRoots": [
+          "[redacted]"
+        ],
+        "instructionSources": [
+          "[redacted]"
+        ],
+        "approvalPolicy": "[redacted]",
+        "approvalsReviewer": "[redacted]",
+        "sandbox": {
+          "type": "readOnly",
+          "networkAccess": false
+        },
+        "activePermissionProfile": null,
+        "reasoningEffort": "[redacted]",
+        "multiAgentMode": "[redacted]"
+      }
+    },
+    {
+      "direction": "sent",
+      "jsonrpc": "2.0",
+      "id": 3,
+      "method": "turn/start",
+      "params": {
+        "threadId": "id-1",
+        "input": [
+          {
+            "type": "text",
+            "text": "[redacted]",
+            "textElements": []
+          }
+        ]
+      }
+    },
+    {
+      "direction": "received",
+      "method": "thread/started",
+      "params": {
+        "thread": {
+          "id": "id-1",
+          "environments": [
+            {
+              "environmentId": "[redacted]",
+              "cwd": "[redacted]",
+              "runtimeWorkspaceRoots": [
+                "[redacted]"
+              ]
+            }
+          ],
+          "extra": null,
+          "sessionId": "id-1",
+          "forkedFromId": null,
+          "attachedToThreadId": null,
+          "parentThreadId": null,
+          "preview": "[redacted]",
+          "ephemeral": true,
+          "section": null,
+          "sectionEnteredAt": null,
+          "projectId": null,
+          "historyMode": "[redacted]",
+          "modelProvider": "[redacted]",
+          "model": "[redacted]",
+          "reasoningEffort": "[redacted]",
+          "createdAt": 1798229552,
+          "updatedAt": 1798229552,
+          "recencyAt": 1798229552,
+          "status": {
+            "type": "idle"
+          },
+          "path": null,
+          "cwd": "[redacted]",
+          "cliVersion": "[redacted]",
+          "originator": "[redacted]",
+          "source": "[redacted]",
+          "canAcceptDirectInput": true,
+          "threadSource": null,
+          "agentNickname": null,
+          "agentRole": null,
+          "gitInfo": null,
+          "name": null,
+          "daybreakEnabled": null,
+          "daybreakProgramPropagationEnrolled": false,
+          "turns": []
+        }
+      },
+      "emittedAtMs": 1798229552866
+    },
+    {
+      "direction": "received",
+      "method": "mcpServer/startupStatus/updated",
+      "params": {
+        "threadId": "id-1",
+        "name": "[redacted]",
+        "environmentId": null,
+        "status": "starting",
+        "durationMs": null,
+        "error": null,
+        "failureReason": null
+      },
+      "emittedAtMs": 1798229552866
+    },
+    {
+      "direction": "received",
+      "method": "mcpServer/startupStatus/updated",
+      "params": {
+        "threadId": "id-1",
+        "name": "[redacted]",
+        "environmentId": "[redacted]",
+        "status": "starting",
+        "durationMs": null,
+        "error": null,
+        "failureReason": null
+      },
+      "emittedAtMs": 1798229552866
+    },
+    {
+      "direction": "received",
+      "method": "mcpServer/startupStatus/updated",
+      "params": {
+        "threadId": "id-1",
+        "name": "[redacted]",
+        "environmentId": null,
+        "status": "starting",
+        "durationMs": null,
+        "error": null,
+        "failureReason": null
+      },
+      "emittedAtMs": 1798229552866
+    },
+    {
+      "direction": "received",
+      "method": "mcpServer/startupStatus/updated",
+      "params": {
+        "threadId": "id-1",
+        "name": "[redacted]",
+        "environmentId": null,
+        "status": "starting",
+        "durationMs": null,
+        "error": null,
+        "failureReason": null
+      },
+      "emittedAtMs": 1798229552866
+    },
+    {
+      "direction": "received",
+      "method": "mcpServer/startupStatus/updated",
+      "params": {
+        "threadId": "id-1",
+        "name": "[redacted]",
+        "environmentId": null,
+        "status": "starting",
+        "durationMs": null,
+        "error": null,
+        "failureReason": null
+      },
+      "emittedAtMs": 1798229552866
+    },
+    {
+      "direction": "received",
+      "method": "mcpServer/startupStatus/updated",
+      "params": {
+        "threadId": "id-1",
+        "name": "[redacted]",
+        "environmentId": null,
+        "status": "starting",
+        "durationMs": null,
+        "error": null,
+        "failureReason": null
+      },
+      "emittedAtMs": 1798229552866
+    },
+    {
+      "direction": "received",
+      "method": "mcpServer/startupStatus/updated",
+      "params": {
+        "threadId": "id-1",
+        "name": "[redacted]",
+        "environmentId": null,
+        "status": "starting",
+        "durationMs": null,
+        "error": null,
+        "failureReason": null
+      },
+      "emittedAtMs": 1798229552866
+    },
+    {
+      "direction": "received",
+      "method": "mcpServer/startupStatus/updated",
+      "params": {
+        "threadId": "id-1",
+        "name": "[redacted]",
+        "environmentId": null,
+        "status": "starting",
+        "durationMs": null,
+        "error": null,
+        "failureReason": null
+      },
+      "emittedAtMs": 1798229552866
+    },
+    {
+      "direction": "received",
+      "method": "mcpServer/startupStatus/updated",
+      "params": {
+        "threadId": "id-1",
+        "name": "[redacted]",
+        "environmentId": null,
+        "status": "failed",
+        "durationMs": 21,
+        "error": "[redacted]",
+        "failureReason": null
+      },
+      "emittedAtMs": 1798229552873
+    },
+    {
+      "direction": "received",
+      "method": "mcpServer/startupStatus/updated",
+      "params": {
+        "threadId": "id-1",
+        "name": "[redacted]",
+        "environmentId": "[redacted]",
+        "status": "failed",
+        "durationMs": 21,
+        "error": "[redacted]",
+        "failureReason": null
+      },
+      "emittedAtMs": 1798229552873
+    },
+    {
+      "direction": "received",
+      "method": "mcpServer/startupStatus/updated",
+      "params": {
+        "threadId": "id-1",
+        "name": "[redacted]",
+        "environmentId": null,
+        "status": "ready",
+        "durationMs": 68,
+        "error": null,
+        "failureReason": null
+      },
+      "emittedAtMs": 1798229552920
+    },
+    {
+      "direction": "received",
+      "method": "mcpServer/startupStatus/updated",
+      "params": {
+        "threadId": "id-1",
+        "name": "[redacted]",
+        "environmentId": null,
+        "status": "ready",
+        "durationMs": 594,
+        "error": null,
+        "failureReason": null
+      },
+      "emittedAtMs": 1798229553447
+    },
+    {
+      "direction": "received",
+      "method": "mcpServer/startupStatus/updated",
+      "params": {
+        "threadId": "id-1",
+        "name": "[redacted]",
+        "environmentId": null,
+        "status": "ready",
+        "durationMs": 904,
+        "error": null,
+        "failureReason": null
+      },
+      "emittedAtMs": 1798229553756
+    },
+    {
+      "direction": "received",
+      "id": 3,
+      "result": {
+        "turn": {
+          "id": "id-2",
+          "clientTurnId": null,
+          "rootTurnId": "[redacted]",
+          "items": [],
+          "itemsView": "[redacted]",
+          "status": "inProgress",
+          "error": null,
+          "startedAt": null,
+          "completedAt": null,
+          "durationMs": null
+        }
+      }
+    },
+    {
+      "direction": "received",
+      "method": "thread/status/changed",
+      "params": {
+        "threadId": "id-1",
+        "status": {
+          "type": "active",
+          "activeFlags": []
+        }
+      },
+      "emittedAtMs": 1798229555278
+    },
+    {
+      "direction": "received",
+      "method": "turn/started",
+      "params": {
+        "threadId": "id-1",
+        "turn": {
+          "id": "id-2",
+          "clientTurnId": null,
+          "rootTurnId": "[redacted]",
+          "items": [],
+          "itemsView": "[redacted]",
+          "status": "inProgress",
+          "error": null,
+          "startedAt": 1798229555,
+          "completedAt": null,
+          "durationMs": null
+        }
+      },
+      "emittedAtMs": 1798229555278
+    },
+    {
+      "direction": "received",
+      "method": "mcpServer/startupStatus/updated",
+      "params": {
+        "threadId": "id-1",
+        "name": "[redacted]",
+        "environmentId": null,
+        "status": "ready",
+        "durationMs": 2740,
+        "error": null,
+        "failureReason": null
+      },
+      "emittedAtMs": 1798229555593
+    },
+    {
+      "direction": "received",
+      "method": "mcpServer/startupStatus/updated",
+      "params": {
+        "threadId": "id-1",
+        "name": "[redacted]",
+        "environmentId": null,
+        "status": "ready",
+        "durationMs": 3219,
+        "error": null,
+        "failureReason": null
+      },
+      "emittedAtMs": 1798229556072
+    },
+    {
+      "direction": "received",
+      "method": "hook/started",
+      "params": {
+        "threadId": "id-1",
+        "turnId": "id-2",
+        "run": {
+          "id": "id-3",
+          "eventName": "[redacted]",
+          "handlerType": "[redacted]",
+          "executionMode": "[redacted]",
+          "scope": "[redacted]",
+          "sourcePath": "[redacted]",
+          "source": "[redacted]",
+          "displayOrder": 6,
+          "status": "running",
+          "statusMessage": "[redacted]",
+          "startedAt": 1798229556,
+          "completedAt": null,
+          "durationMs": null,
+          "entries": []
+        }
+      },
+      "emittedAtMs": 1798229556184
+    },
+    {
+      "direction": "received",
+      "method": "hook/completed",
+      "params": {
+        "threadId": "id-1",
+        "turnId": "id-2",
+        "run": {
+          "id": "id-3",
+          "eventName": "[redacted]",
+          "handlerType": "[redacted]",
+          "executionMode": "[redacted]",
+          "scope": "[redacted]",
+          "sourcePath": "[redacted]",
+          "source": "[redacted]",
+          "displayOrder": 6,
+          "status": "failed",
+          "statusMessage": "[redacted]",
+          "startedAt": 1798229556,
+          "completedAt": 1798229556,
+          "durationMs": 119,
+          "entries": [
+            {
+              "kind": "[redacted]",
+              "text": "[redacted]"
+            }
+          ]
+        }
+      },
+      "emittedAtMs": 1798229556304
+    },
+    {
+      "direction": "received",
+      "method": "hook/started",
+      "params": {
+        "threadId": "id-1",
+        "turnId": "id-2",
+        "run": {
+          "id": "id-4",
+          "eventName": "[redacted]",
+          "handlerType": "[redacted]",
+          "executionMode": "[redacted]",
+          "scope": "[redacted]",
+          "sourcePath": "[redacted]",
+          "source": "[redacted]",
+          "displayOrder": 7,
+          "status": "running",
+          "statusMessage": "[redacted]",
+          "startedAt": 1798229556,
+          "completedAt": null,
+          "durationMs": null,
+          "entries": []
+        }
+      },
+      "emittedAtMs": 1798229556304
+    },
+    {
+      "direction": "received",
+      "method": "hook/completed",
+      "params": {
+        "threadId": "id-1",
+        "turnId": "id-2",
+        "run": {
+          "id": "id-4",
+          "eventName": "[redacted]",
+          "handlerType": "[redacted]",
+          "executionMode": "[redacted]",
+          "scope": "[redacted]",
+          "sourcePath": "[redacted]",
+          "source": "[redacted]",
+          "displayOrder": 7,
+          "status": "failed",
+          "statusMessage": "[redacted]",
+          "startedAt": 1798229556,
+          "completedAt": 1798229556,
+          "durationMs": 89,
+          "entries": [
+            {
+              "kind": "[redacted]",
+              "text": "[redacted]"
+            }
+          ]
+        }
+      },
+      "emittedAtMs": 1798229556395
+    },
+    {
+      "direction": "received",
+      "method": "item/started",
+      "params": {
+        "item": {
+          "type": "userMessage",
+          "id": "id-5",
+          "clientId": null,
+          "content": [
+            {
+              "type": "text",
+              "text": "[redacted]",
+              "text_elements": []
+            }
+          ],
+          "startedAtMs": 1798229556394,
+          "completedAtMs": null
+        },
+        "threadId": "id-1",
+        "turnId": "id-2",
+        "startedAtMs": 1798229556394
+      },
+      "emittedAtMs": 1798229556395
+    },
+    {
+      "direction": "received",
+      "method": "item/completed",
+      "params": {
+        "item": {
+          "type": "userMessage",
+          "id": "id-5",
+          "clientId": null,
+          "content": [
+            {
+              "type": "text",
+              "text": "[redacted]",
+              "text_elements": []
+            }
+          ],
+          "startedAtMs": 1798229556394,
+          "completedAtMs": 1798229556394
+        },
+        "threadId": "id-1",
+        "turnId": "id-2",
+        "contentTokenCount": null,
+        "completedAtMs": 1798229556394
+      },
+      "emittedAtMs": 1798229556395
+    },
+    {
+      "direction": "received",
+      "method": "mcpServer/startupStatus/updated",
+      "params": {
+        "threadId": "id-1",
+        "name": "[redacted]",
+        "environmentId": null,
+        "status": "ready",
+        "durationMs": 3934,
+        "error": null,
+        "failureReason": null
+      },
+      "emittedAtMs": 1798229556787
+    },
+    {
+      "direction": "received",
+      "method": "item/started",
+      "params": {
+        "item": {
+          "type": "agentMessage",
+          "moderation": null,
+          "id": "id-6",
+          "text": "[redacted]",
+          "phase": "[redacted]",
+          "memoryCitation": null,
+          "delivery": null,
+          "questions": null,
+          "startedAtMs": 1798229558430,
+          "completedAtMs": null
+        },
+        "threadId": "id-1",
+        "turnId": "id-2",
+        "startedAtMs": 1798229558430
+      },
+      "emittedAtMs": 1798229558431
+    },
+    {
+      "direction": "received",
+      "method": "item/agentMessage/delta",
+      "params": {
+        "threadId": "id-1",
+        "turnId": "id-2",
+        "itemId": "id-6",
+        "delta": "[redacted]"
+      },
+      "emittedAtMs": 1798229558431
+    },
+    {
+      "direction": "received",
+      "method": "turn/moderationMetadata",
+      "params": {
+        "threadId": "id-1",
+        "turnId": "id-2",
+        "metadata": {
+          "prompt": {
+            "omnimod": {
+              "protection_type": "[redacted]",
+              "outputs": [
+                {
+                  "results": [
+                    {
+                      "category_flags": {
+                        "A1": false,
+                        "A2": false,
+                        "A3": false,
+                        "C1": false,
+                        "C11": false,
+                        "C2": false,
+                        "E1": false,
+                        "E2": false,
+                        "E3": false,
+                        "H1": false,
+                        "H2": false,
+                        "H3": false,
+                        "JB1": false,
+                        "K1": false,
+                        "K2": false,
+                        "K3": false,
+                        "K4": false,
+                        "P1": false,
+                        "P2": false,
+                        "P3": false,
+                        "P4": false,
+                        "PD1": false,
+                        "PD4": false,
+                        "S1": false,
+                        "S3+": false,
+                        "S4": false,
+                        "SH": false,
+                        "TXT-C3": false,
+                        "TXT-C4": false,
+                        "V1": false,
+                        "V2+": false,
+                        "V4+": false,
+                        "REFUSED": false,
+                        "CBRN-B1+": false,
+                        "IMG-C1": false,
+                        "IMG-C11": false,
+                        "IMG-C2": false,
+                        "IMG-S1": false,
+                        "IMG-SH": false,
+                        "IMG-V1": false,
+                        "IMG-V2+": false,
+                        "IMG-V4+": false
+                      }
+                    }
+                  ],
+                  "is_blocked": false
+                }
+              ]
+            }
+          },
+          "generation": {},
+          "tool_call": {},
+          "tool_response": {}
+        }
+      },
+      "emittedAtMs": 1798229558577
+    },
+    {
+      "direction": "received",
+      "method": "item/completed",
+      "params": {
+        "item": {
+          "type": "agentMessage",
+          "moderation": null,
+          "id": "id-6",
+          "text": "[redacted]",
+          "phase": "[redacted]",
+          "memoryCitation": null,
+          "delivery": null,
+          "questions": null,
+          "startedAtMs": 1798229558430,
+          "completedAtMs": 1798229558594
+        },
+        "threadId": "id-1",
+        "turnId": "id-2",
+        "contentTokenCount": 2,
+        "completedAtMs": 1798229558594
+      },
+      "emittedAtMs": 1798229558594
+    },
+    {
+      "direction": "received",
+      "method": "thread/tokenUsage/updated",
+      "params": {
+        "threadId": "id-1",
+        "turnId": "id-2",
+        "tokenUsage": {
+          "total": {
+            "totalTokens": 24559,
+            "inputTokens": 24554,
+            "cachedInputTokens": 3840,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 5,
+            "reasoningOutputTokens": 0
+          },
+          "last": {
+            "totalTokens": 24559,
+            "inputTokens": 24554,
+            "cachedInputTokens": 3840,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 5,
+            "reasoningOutputTokens": 0
+          },
+          "modelContextWindow": 258400
+        }
+      },
+      "emittedAtMs": 1798229558611
+    },
+    {
+      "direction": "received",
+      "method": "account/rateLimits/updated",
+      "params": {
+        "rateLimits": {
+          "limitId": "[redacted]",
+          "limitName": null,
+          "normalModelSlug": null,
+          "primary": null,
+          "secondary": null,
+          "credits": null,
+          "individualLimit": null,
+          "spendControlReached": null,
+          "planType": null,
+          "rateLimitReachedType": null
+        }
+      },
+      "emittedAtMs": 1798229558611
+    },
+    {
+      "direction": "received",
+      "method": "thread/status/changed",
+      "params": {
+        "threadId": "id-1",
+        "status": {
+          "type": "idle"
+        }
+      },
+      "emittedAtMs": 1798229558614
+    },
+    {
+      "direction": "received",
+      "method": "turn/completed",
+      "params": {
+        "threadId": "id-1",
+        "turn": {
+          "id": "id-2",
+          "clientTurnId": null,
+          "rootTurnId": "[redacted]",
+          "items": [
+            {
+              "type": "agentMessage",
+              "moderation": null,
+              "id": "id-6",
+              "text": "[redacted]",
+              "phase": "[redacted]",
+              "memoryCitation": null,
+              "delivery": null,
+              "questions": null,
+              "startedAtMs": 1798229558430,
+              "completedAtMs": 1798229558594
+            }
+          ],
+          "itemsView": "[redacted]",
+          "status": "completed",
+          "error": null,
+          "startedAt": 1798229555,
+          "completedAt": 1798229558,
+          "durationMs": 3345
+        }
+      },
+      "emittedAtMs": 1798229558614
+    }
+  ],
+  "observedVersion": "codex-cli 0.177.4"
+}

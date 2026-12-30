@@ -1,0 +1,539 @@
+{
+  "status": "published-verified",
+  "repository": "zardonc/Vane",
+  "spec": {
+    "title": "Phase 1 架构调整：跨 Session 复用与安全双副本（Phase 0 + 1A-0）",
+    "label": "ready-for-agent",
+    "bodyFile": "spec.md",
+    "number": 17,
+    "url": "https://github.com/zardonc/Vane/issues/17",
+    "publishedAt": "2026-12-27T12:17:34.7232873-07:00"
+  },
+  "tickets": [
+    {
+      "code": "R01",
+      "title": "[P1R-01] OKF 兼容导入与脏仓零侵入接入",
+      "label": "ready-for-agent",
+      "blockedBy": [],
+      "bodyFile": "issues/01-knowledge-intake.md",
+      "number": 18,
+      "url": "https://github.com/zardonc/Vane/issues/18",
+      "parent": 17,
+      "blockedByNumbers": [],
+      "publishedAt": "2026-12-27T12:18:04.6864683-07:00"
+    },
+    {
+      "code": "R02",
+      "title": "[P1R-02] 双哈希复检与 L2/L3 安全检索",
+      "label": "ready-for-agent",
+      "blockedBy": [
+        "R01"
+      ],
+      "bodyFile": "issues/02-trusted-search.md",
+      "number": 19,
+      "url": "https://github.com/zardonc/Vane/issues/19",
+      "parent": 17,
+      "blockedByNumbers": [
+        18
+      ],
+      "publishedAt": "2026-12-27T12:18:14.0561991-07:00"
+    },
+    {
+      "code": "R03",
+      "title": "[P1R-03] 能力握手与 Session 轮换契约复用",
+      "label": "ready-for-agent",
+      "blockedBy": [],
+      "bodyFile": "issues/03-driver-session-compatibility.md",
+      "number": 20,
+      "url": "https://github.com/zardonc/Vane/issues/20",
+      "parent": 17,
+      "blockedByNumbers": [],
+      "publishedAt": "2026-12-27T12:18:23.3216729-07:00"
+    },
+    {
+      "code": "R07",
+      "title": "[P1R-07] 单一 vane-mcp 最小 OS 文件锁能力",
+      "label": "ready-for-agent",
+      "blockedBy": [],
+      "bodyFile": "issues/04-native-locks.md",
+      "number": 21,
+      "url": "https://github.com/zardonc/Vane/issues/21",
+      "parent": 17,
+      "blockedByNumbers": [],
+      "publishedAt": "2026-12-27T12:18:32.128041-07:00"
+    },
+    {
+      "code": "R04",
+      "title": "[P1R-04] 鉴权守护进程与固定四面板项目入口",
+      "label": "ready-for-agent",
+      "blockedBy": [
+        "R02",
+        "R07"
+      ],
+      "bodyFile": "issues/05-daemon-workbench.md",
+      "number": 22,
+      "url": "https://github.com/zardonc/Vane/issues/22",
+      "parent": 17,
+      "blockedByNumbers": [
+        19,
+        21
+      ],
+      "publishedAt": "2026-12-27T12:18:42.1098829-07:00"
+    },
+    {
+      "code": "R05",
+      "title": "[P1R-05] 分级工程事实与 Tier 0～3 上下文预览",
+      "label": "ready-for-agent",
+      "blockedBy": [
+        "R04"
+      ],
+      "bodyFile": "issues/06-context-facts.md",
+      "number": 23,
+      "url": "https://github.com/zardonc/Vane/issues/23",
+      "parent": 17,
+      "blockedByNumbers": [
+        22
+      ],
+      "publishedAt": "2026-12-27T12:18:51.6623501-07:00"
+    },
+    {
+      "code": "R06",
+      "title": "[P1R-06] 只读派单、额度与三栏接续闭环",
+      "label": "ready-for-agent",
+      "blockedBy": [
+        "R03",
+        "R05"
+      ],
+      "bodyFile": "issues/07-readonly-task-handoff.md",
+      "number": 24,
+      "url": "https://github.com/zardonc/Vane/issues/24",
+      "parent": 17,
+      "blockedByNumbers": [
+        20,
+        23
+      ],
+      "publishedAt": "2026-12-27T12:19:15.0518219-07:00"
+    },
+    {
+      "code": "R08",
+      "title": "[P1R-08] 知识影子提案与踩坑人审快环",
+      "label": "ready-for-agent",
+      "blockedBy": [
+        "R06"
+      ],
+      "bodyFile": "issues/08-proposal-pitfall-approval.md",
+      "number": 25,
+      "url": "https://github.com/zardonc/Vane/issues/25",
+      "parent": 17,
+      "blockedByNumbers": [
+        24
+      ],
+      "publishedAt": "2026-12-27T12:19:24.5009586-07:00"
+    },
+    {
+      "code": "R09",
+      "title": "[P1R-09] T02 三条件价值试验与第一阶段决策",
+      "label": "ready-for-human",
+      "blockedBy": [
+        "R08"
+      ],
+      "bodyFile": "issues/09-t02-value-gate.md",
+      "number": 26,
+      "url": "https://github.com/zardonc/Vane/issues/26",
+      "parent": 17,
+      "blockedByNumbers": [
+        25
+      ],
+      "publishedAt": "2026-12-27T12:19:34.288221-07:00"
+    },
+    {
+      "code": "R10",
+      "title": "[P1R-10] 同一 vane-mcp 受控启动与物理停止门槛",
+      "label": "ready-for-agent",
+      "blockedBy": [
+        "R03",
+        "R07"
+      ],
+      "bodyFile": "issues/10-owned-process-control.md",
+      "number": 27,
+      "url": "https://github.com/zardonc/Vane/issues/27",
+      "parent": 17,
+      "blockedByNumbers": [
+        20,
+        21
+      ],
+      "publishedAt": "2026-12-27T12:19:43.9058129-07:00"
+    },
+    {
+      "code": "R11",
+      "title": "[P1R-11] 干净仓 detach Workspace 五步准备与恢复",
+      "label": "ready-for-agent",
+      "blockedBy": [
+        "R09"
+      ],
+      "bodyFile": "issues/11-clean-workspace-prepare.md",
+      "number": 28,
+      "url": "https://github.com/zardonc/Vane/issues/28",
+      "parent": 17,
+      "blockedByNumbers": [
+        26
+      ],
+      "publishedAt": "2026-12-27T12:19:53.5333545-07:00"
+    },
+    {
+      "code": "R12",
+      "title": "[P1R-12] 双副本代码派单与四类资源协调",
+      "label": "ready-for-agent",
+      "blockedBy": [
+        "R10",
+        "R11"
+      ],
+      "bodyFile": "issues/12-parallel-workspace-run.md",
+      "number": 29,
+      "url": "https://github.com/zardonc/Vane/issues/29",
+      "parent": 17,
+      "blockedByNumbers": [
+        27,
+        28
+      ],
+      "publishedAt": "2026-12-27T12:20:12.0698575-07:00"
+    },
+    {
+      "code": "R13",
+      "title": "[P1R-13] 完整成果冻结、干净交付与安全保全",
+      "label": "ready-for-agent",
+      "blockedBy": [
+        "R12"
+      ],
+      "bodyFile": "issues/13-artifact-delivery.md",
+      "number": 30,
+      "url": "https://github.com/zardonc/Vane/issues/30",
+      "parent": 17,
+      "blockedByNumbers": [
+        29
+      ],
+      "publishedAt": "2026-12-27T12:20:21.592299-07:00"
+    },
+    {
+      "code": "R14",
+      "title": "[P1R-14] ACP 与提案—审校/知识替代链闭环",
+      "label": "ready-for-agent",
+      "blockedBy": [
+        "R09"
+      ],
+      "bodyFile": "issues/14-acp-review-runbook.md",
+      "number": 31,
+      "url": "https://github.com/zardonc/Vane/issues/31",
+      "parent": 17,
+      "blockedByNumbers": [
+        26
+      ],
+      "publishedAt": "2026-12-27T12:20:30.8891414-07:00"
+    },
+    {
+      "code": "R15",
+      "title": "[P1R-15] 双平台公开入口端到端证据集",
+      "label": "ready-for-agent",
+      "blockedBy": [
+        "R13",
+        "R14"
+      ],
+      "bodyFile": "issues/15-dual-platform-evidence.md",
+      "number": 32,
+      "url": "https://github.com/zardonc/Vane/issues/32",
+      "parent": 17,
+      "blockedByNumbers": [
+        30,
+        31
+      ],
+      "publishedAt": "2026-12-27T12:20:40.5984502-07:00"
+    },
+    {
+      "code": "R16",
+      "title": "[P1R-16] H4b 双副本净收益与 Phase 1A 放行",
+      "label": "ready-for-human",
+      "blockedBy": [
+        "R15"
+      ],
+      "bodyFile": "issues/16-h4b-phase1a-gate.md",
+      "number": 33,
+      "url": "https://github.com/zardonc/Vane/issues/33",
+      "parent": 17,
+      "blockedByNumbers": [
+        32
+      ],
+      "publishedAt": "2026-12-27T12:20:50.2156564-07:00"
+    }
+  ],
+  "approvedAt": "2026-12-27",
+  "replacements": [
+    {
+      "number": 2,
+      "url": "https://github.com/zardonc/Vane/issues/2",
+      "replacedBy": [
+        "R01",
+        "R03"
+      ],
+      "replacedByNumbers": [
+        18,
+        20
+      ],
+      "state": "CLOSED",
+      "stateReason": "NOT_PLANNED",
+      "label": "wontfix"
+    },
+    {
+      "number": 3,
+      "url": "https://github.com/zardonc/Vane/issues/3",
+      "replacedBy": [
+        "R01"
+      ],
+      "replacedByNumbers": [
+        18
+      ],
+      "state": "CLOSED",
+      "stateReason": "NOT_PLANNED",
+      "label": "wontfix"
+    },
+    {
+      "number": 4,
+      "url": "https://github.com/zardonc/Vane/issues/4",
+      "replacedBy": [
+        "R02",
+        "R05"
+      ],
+      "replacedByNumbers": [
+        19,
+        23
+      ],
+      "state": "CLOSED",
+      "stateReason": "NOT_PLANNED",
+      "label": "wontfix"
+    },
+    {
+      "number": 5,
+      "url": "https://github.com/zardonc/Vane/issues/5",
+      "replacedBy": [
+        "R02",
+        "R08"
+      ],
+      "replacedByNumbers": [
+        19,
+        25
+      ],
+      "state": "CLOSED",
+      "stateReason": "NOT_PLANNED",
+      "label": "wontfix"
+    },
+    {
+      "number": 6,
+      "url": "https://github.com/zardonc/Vane/issues/6",
+      "replacedBy": [
+        "R03"
+      ],
+      "replacedByNumbers": [
+        20
+      ],
+      "state": "CLOSED",
+      "stateReason": "NOT_PLANNED",
+      "label": "wontfix"
+    },
+    {
+      "number": 7,
+      "url": "https://github.com/zardonc/Vane/issues/7",
+      "replacedBy": [
+        "R03",
+        "R06",
+        "R14"
+      ],
+      "replacedByNumbers": [
+        20,
+        24,
+        31
+      ],
+      "state": "CLOSED",
+      "stateReason": "NOT_PLANNED",
+      "label": "wontfix"
+    },
+    {
+      "number": 8,
+      "url": "https://github.com/zardonc/Vane/issues/8",
+      "replacedBy": [
+        "R04",
+        "R06",
+        "R11",
+        "R12"
+      ],
+      "replacedByNumbers": [
+        22,
+        24,
+        28,
+        29
+      ],
+      "state": "CLOSED",
+      "stateReason": "NOT_PLANNED",
+      "label": "wontfix"
+    },
+    {
+      "number": 9,
+      "url": "https://github.com/zardonc/Vane/issues/9",
+      "replacedBy": [
+        "R06",
+        "R12",
+        "R13"
+      ],
+      "replacedByNumbers": [
+        24,
+        29,
+        30
+      ],
+      "state": "CLOSED",
+      "stateReason": "NOT_PLANNED",
+      "label": "wontfix"
+    },
+    {
+      "number": 10,
+      "url": "https://github.com/zardonc/Vane/issues/10",
+      "replacedBy": [
+        "R08",
+        "R14"
+      ],
+      "replacedByNumbers": [
+        25,
+        31
+      ],
+      "state": "CLOSED",
+      "stateReason": "NOT_PLANNED",
+      "label": "wontfix"
+    },
+    {
+      "number": 11,
+      "url": "https://github.com/zardonc/Vane/issues/11",
+      "replacedBy": [
+        "R04",
+        "R07",
+        "R10"
+      ],
+      "replacedByNumbers": [
+        22,
+        21,
+        27
+      ],
+      "state": "CLOSED",
+      "stateReason": "NOT_PLANNED",
+      "label": "wontfix"
+    },
+    {
+      "number": 12,
+      "url": "https://github.com/zardonc/Vane/issues/12",
+      "replacedBy": [
+        "R04",
+        "R05",
+        "R06"
+      ],
+      "replacedByNumbers": [
+        22,
+        23,
+        24
+      ],
+      "state": "CLOSED",
+      "stateReason": "NOT_PLANNED",
+      "label": "wontfix"
+    },
+    {
+      "number": 13,
+      "url": "https://github.com/zardonc/Vane/issues/13",
+      "replacedBy": [
+        "R08",
+        "R13"
+      ],
+      "replacedByNumbers": [
+        25,
+        30
+      ],
+      "state": "CLOSED",
+      "stateReason": "NOT_PLANNED",
+      "label": "wontfix"
+    },
+    {
+      "number": 14,
+      "url": "https://github.com/zardonc/Vane/issues/14",
+      "replacedBy": [
+        "R15"
+      ],
+      "replacedByNumbers": [
+        32
+      ],
+      "state": "CLOSED",
+      "stateReason": "NOT_PLANNED",
+      "label": "wontfix"
+    },
+    {
+      "number": 15,
+      "url": "https://github.com/zardonc/Vane/issues/15",
+      "replacedBy": [
+        "R09",
+        "R16"
+      ],
+      "replacedByNumbers": [
+        26,
+        33
+      ],
+      "state": "CLOSED",
+      "stateReason": "NOT_PLANNED",
+      "label": "wontfix"
+    }
+  ],
+  "verification": {
+    "status": "passed",
+    "date": "2026-12-27",
+    "repository": "zardonc/Vane",
+    "spec": 17,
+    "newIssues": 17,
+    "tickets": 16,
+    "nativeParents": 16,
+    "nativeDependencies": 18,
+    "replacedOldIssues": 14,
+    "linkedIssues": 31,
+    "oldParentPreserved": true,
+    "oldChildBodiesPreserved": true,
+    "oldUnrelatedLabelsPreserved": true,
+    "archivePreserved": true,
+    "specHeaders": 7,
+    "userStories": 38,
+    "acceptanceCriteria": 97,
+    "sourceHead": "01023b3a3ff95ecd84abaa6b7b0eb9f486247f6637975c0bb2356a08969d3214",
+    "designHead": "152314aabb92f7ed04c4dfe1a9cda703c7575131",
+    "productionSourceChanges": 0,
+    "newArchitectureAcceptance": "not-run",
+    "publicationRecheck": {
+      "status": "passed",
+      "date": "2026-12-27",
+      "verifiedAt": "2026-12-27T20:37:12.014Z",
+      "issuesChecked": 32,
+      "updatedIssueBodies": [
+        17,
+        22,
+        26,
+        28,
+        31,
+        33
+      ],
+      "tickets": 16,
+      "nativeParents": 16,
+      "nativeDependencies": 18,
+      "acceptanceCriteria": 97,
+      "userStories": 38,
+      "sourceHead": "01023b3a3ff95ecd84abaa6b7b0eb9f486247f6637975c0bb2356a08969d3214",
+      "oldParentAndBodiesPreserved": true,
+      "nativeGraphChanged": false,
+      "productionSourceChanges": 0,
+      "historicalCommitAndRefsReadable": true,
+      "originalWorktreePath": "unconfirmed",
+      "originalDirtyIgnored": "unconfirmed",
+      "newArchitectureAcceptance": "not-run",
+      "report": "publication-recheck.md",
+      "evidenceRoot": "target/architecture-realignment/recheck"
+    }
+  }
+}

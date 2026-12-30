@@ -1,0 +1,6 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "rootDir": "src", "outDir": "dist", "composite": true },
+  "include": ["src"],
+  "references": [{ "path": "../../packages/orchestrator" }, { "path": "../../packages/knowledge-factory" }, { "path": "../../packages/agent-gateway" }]
+}

@@ -11,7 +11,9 @@
   },
   "scripts": {
     "build": "tsc -b",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --root ../.. packages/orchestrator/tests",
+    "demo:session": "tsx src/session/demo.ts"
   },
   "dependencies": {
     "@vane/agent-gateway": "workspace:*",
