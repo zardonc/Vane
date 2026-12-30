@@ -89,6 +89,40 @@ fn wait_file(path: &std::path::Path) {
     }
 }
 
+fn service_leaf() -> &'static str {
+    "const fs=require('node:fs'); const net=require('node:net'); const s=net.createServer(); s.listen(0,'127.0.0.1',()=>{fs.writeFileSync('service.json.next',JSON.stringify({pid:process.pid,port:s.address().port}));fs.renameSync('service.json.next','service.json')})"
+}
+
+#[test]
+fn service_fixture_is_published_only_after_payload_write() {
+    let root = root();
+    let mut peer = Peer::new();
+    let mut request = launch(&root);
+    request["args"] = json!([
+        "-e",
+        format!(
+            "const fs=require('node:fs'),write=fs.writeFileSync;fs.writeFileSync=(path,data)=>{{const fd=fs.openSync(path,'w');write('payload-open','yes');const end=Date.now()+5000;while(!fs.existsSync('allow-payload')){{if(Date.now()>=end)throw new Error('fixture barrier deadline');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10)}}fs.writeSync(fd,data);fs.closeSync(fd)}};(()=>{{{}}})();",
+            service_leaf()
+        )
+    ]);
+    peer.send(request);
+    assert_eq!(peer.read()["type"], "starting");
+    peer.send(json!({"type":"release","operationId":"op","ownerIncarnation":"owner-a"}));
+    assert_eq!(peer.read()["type"], "running");
+    wait_file(&root.join("payload-open"));
+    assert!(
+        !root.join("service.json").exists(),
+        "consumer must not see an opened but unwritten payload"
+    );
+    std::fs::write(root.join("allow-payload"), b"release payload write").unwrap();
+    wait_file(&root.join("service.json"));
+    let service: Value =
+        serde_json::from_slice(&std::fs::read(root.join("service.json")).unwrap()).unwrap();
+    assert!(std::net::TcpStream::connect(format!("127.0.0.1:{}", service["port"])).is_ok());
+    peer.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":0,"deadlineMs":2000}));
+    assert_eq!(peer.read()["writerStopped"], true);
+}
+
 #[test]
 fn starting_identity_is_durable_before_any_child_instruction() {
     let root = root();
@@ -517,7 +551,7 @@ fn descendants_and_tcp_service_exit_even_after_the_root_exits() {
     let root = root();
     let mut peer = Peer::new();
     let mut request = launch(&root);
-    let leaf = "const fs=require('node:fs'); const net=require('node:net'); const s=net.createServer(); s.listen(0,'127.0.0.1',()=>fs.writeFileSync('service.json',JSON.stringify({pid:process.pid,port:s.address().port})))";
+    let leaf = service_leaf();
     request["args"] = json!([
         "-e",
         format!(
@@ -802,7 +836,10 @@ fn nested_job_and_owner_death_kill_real_descendants() {
     let mut request = launch(&root);
     request["args"] = json!([
         "-e",
-        "require('node:child_process').spawn(process.execPath,['-e',\"require('node:net').createServer().listen(0,'127.0.0.1',function(){require('node:fs').writeFileSync('service.json',JSON.stringify({pid:process.pid,port:this.address().port}))})\"],{stdio:'ignore'});setInterval(()=>{},1000)"
+        format!(
+            "require('node:child_process').spawn(process.execPath,['-e',{}],{{stdio:'ignore'}});setInterval(()=>{{}},1000)",
+            serde_json::to_string(service_leaf()).unwrap()
+        )
     ]);
     peer.send(request);
     assert_eq!(peer.read()["type"], "starting");
