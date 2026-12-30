@@ -225,6 +225,130 @@ fn live_owner_rejects_same_physical_workspace_even_with_another_record() {
     assert!(!root.join("other-owner.json").exists());
 }
 
+// Observe real filesystem events, including probes removed before start returns.
+struct ProbeWatch(Child);
+impl ProbeWatch {
+    fn new(directory: &std::path::Path) -> Self {
+        let mut child = Command::new("node")
+            .args(["-e", r#"
+const fs = require('node:fs'); let count = 0;
+const watcher = fs.watch(process.argv[1], (_, name) => { if (String(name).startsWith('.vane-preflight-')) count++; });
+process.stdout.write('ready\n');
+process.stdin.once('data', () => setTimeout(() => { watcher.close(); process.stdout.write(String(count) + '\n'); process.stdin.destroy(); }, 150));
+"#])
+            .arg(directory)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        BufReader::new(child.stdout.as_mut().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert_eq!(ready.trim(), "ready");
+        Self(child)
+    }
+    fn finish(mut self) -> usize {
+        self.0
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"finish\n")
+            .unwrap();
+        let mut count = String::new();
+        BufReader::new(self.0.stdout.as_mut().unwrap())
+            .read_line(&mut count)
+            .unwrap();
+        assert!(self.0.wait().unwrap().success());
+        count.trim().parse().unwrap()
+    }
+}
+impl Drop for ProbeWatch {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn rejected_start_never_probes_a_workspace_with_an_existing_owner_or_record() {
+    for gate in ["live", "sidecar", "discovery", "record"] {
+        let original = root();
+        let mut workspace = original.clone();
+        let mut prior = Peer::new();
+        if gate != "record" {
+            prior.send(launch(&original));
+            assert_eq!(prior.read()["type"], "starting");
+            if gate != "live" {
+                prior.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":0,"deadlineMs":2000}));
+                assert_eq!(prior.read()["writerStopped"], true);
+            }
+        }
+        let mut live = if gate == "live" {
+            Some(prior)
+        } else {
+            drop(prior);
+            None
+        };
+        if gate == "discovery" {
+            workspace = root().join("moved");
+            std::fs::rename(&original, &workspace).unwrap();
+        }
+        let mut request = launch(&workspace);
+        request["recordPath"] = json!(workspace.join("new-owner.json"));
+        request["cliTemporaryPaths"] = json!([workspace]);
+        if gate == "discovery" {
+            request["discoveryRoots"] = json!([original.parent().unwrap()]);
+        }
+        if gate == "record" {
+            std::fs::write(
+                workspace.join("new-owner.json"),
+                b"preserve existing record",
+            )
+            .unwrap();
+        }
+        let watch = ProbeWatch::new(&workspace);
+        let mut next = Peer::new();
+        next.send(request);
+        let denied = next.read();
+        let expected = match gate {
+            "live" => "workspace_owned",
+            "record" => "record_exists_requires_reconciliation",
+            _ => "previous_owner_requires_reconciliation",
+        };
+        assert_eq!(denied["code"], expected, "{gate}: {denied}");
+        assert_eq!(watch.finish(), 0, "{gate}: rejected start wrote a probe");
+        if let Some(prior) = &mut live {
+            prior.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":0,"deadlineMs":2000}));
+            assert_eq!(prior.read()["writerStopped"], true);
+        }
+    }
+}
+
+#[test]
+fn admitted_start_checks_temporary_dependency_writability_and_removes_the_probe() {
+    let workspace = root();
+    let watch = ProbeWatch::new(&workspace);
+    let mut request = launch(&workspace);
+    request["cliTemporaryPaths"] = json!([workspace]);
+    let mut peer = Peer::new();
+    peer.send(request);
+    assert_eq!(peer.read()["type"], "starting");
+    assert!(
+        watch.finish() > 0,
+        "admitted start must actually probe writability"
+    );
+    assert!(std::fs::read_dir(&workspace).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".vane-preflight-")
+    }));
+    peer.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":0,"deadlineMs":2000}));
+    assert_eq!(peer.read()["writerStopped"], true);
+}
+
 #[test]
 fn failed_record_preparation_does_not_poison_the_first_workspace_launch() {
     let root = root();

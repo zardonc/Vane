@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { alive, ownedTree } from './owned-processes.js';
-import { AcpDriver, CodexAppServerDriver, ReplayDriver, type AgentDriver, type ExecutionIdentity } from '../src/index.js';
+import { AcpDriver, CodexAppServerDriver, ReplayDriver, StdioTransport, type AgentDriver, type ExecutionIdentity, type SessionHandle } from '../src/index.js';
 const identity: ExecutionIdentity = { workspaceId: 'workspace-1', ownerIncarnation: 'owner-1', runId: 'run-1', runEpoch: 1, expectedTurnId: 'turn-1', requirementRevision: 1 };
 const options = { taskId: 'task-1', runnerId: 'runner-1', cwd: process.cwd() };
 export const command = (protocol: string, mode = 'text') => ({ command: process.execPath,
@@ -11,6 +11,25 @@ const drivers: [string, () => AgentDriver][] = [
   ['Codex', () => new CodexAppServerDriver(command('codex'))],
   ['ACP', () => new AcpDriver(command('acp'))],
 ];
+
+test.skipIf(process.platform !== 'win32').each(drivers.filter(([name]) => name !== 'Replay'))('%s retries failed process cleanup while keeping its Session closed', async (_, create) => {
+  const driver = create(); let session: SessionHandle | undefined, passed = false;
+  let restore: (() => void) | undefined;
+  try {
+    session = await driver.startSession(options);
+    const cleanup = vi.spyOn(StdioTransport.prototype as unknown as { windowsTree(root: number): Promise<number[]> }, 'windowsTree')
+      .mockRejectedValue(new Error('cleanup_inspection_failed'));
+    restore = () => cleanup.mockRestore();
+    await expect(driver.closeSession(session)).rejects.toThrow('cleanup_inspection_failed');
+    await expect(driver.resumeSession(session, options)).rejects.toThrow('session_not_reusable');
+    cleanup.mockRestore();
+    await driver.closeSession(session);
+    passed = true;
+  } finally {
+    restore?.();
+    if(session){if(passed)await driver.closeSession(session);else await driver.closeSession(session).catch(()=>{});}
+  }
+});
 
 test.each(['missing', 'null', 'array', 'scalar'])('Codex ignores unknown requests with %s params before decoding them', async shape => {
   const driver = new CodexAppServerDriver(command('codex', `future-request-${shape}`));

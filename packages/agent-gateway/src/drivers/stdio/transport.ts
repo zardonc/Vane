@@ -24,6 +24,10 @@ export function snapshotOptions<T extends StdioOptions>(options: T): T {
     ...(options.owned?{owned:Object.freeze({platform:options.owned.platform,request:Object.freeze(structuredClone(options.owned.request))})}:{}) });
 }
 
+// Batch requests queued in the same turn. Once OS collection has started, a
+// later close or verification needs a newer snapshot, even before this one ends.
+const activeWindowsInventories: Partial<Record<'ids' | 'tree', { started: boolean; result: Promise<unknown> }>> = {};
+
 /** Bounded NDJSON transport. Raw messages exist only in transit, never in logs/history. */
 export class StdioTransport {
   readonly stream: Stream;
@@ -40,7 +44,10 @@ export class StdioTransport {
   private buffer = '';
   private received = 0;
   private count = 0;
-  private closing?: Promise<void>;
+  private closing: Promise<void> | undefined;
+  private closeStarted = false;
+  private windowsOwned?: number[];
+  private windowsInspectionPending = false;
 
   constructor(options: StdioOptions, cwd: string) {
     this.failure = new Promise((resolve) => { this.failResolve = resolve; });
@@ -71,7 +78,7 @@ export class StdioTransport {
     if (this.processId) { try { options.onProcessStarted?.(this.processId); } catch { this.fail('process_observer_failed'); } }
   }
   private consume(chunk: string): void {
-    if (this.failureValue || this.closing) return;
+    if (this.failureValue || this.closeStarted) return;
     this.received += Buffer.byteLength(chunk);
     if (this.received > 4_194_304) return this.fail('transport_limit');
     this.buffer += chunk;
@@ -95,21 +102,22 @@ export class StdioTransport {
   }
   async send(message: unknown): Promise<void> {
     await this.nativeReady;
-    if (this.failureValue || this.closing) return Promise.reject(new Error('transport_closed'));
+    if (this.failureValue || this.closeStarted) return Promise.reject(new Error('transport_closed'));
     const line = JSON.stringify(message) + '\n';
     if (Buffer.byteLength(line) > 262_144) return Promise.reject(new Error('message_too_large'));
     if(this.native)return this.native.send(line);
     return new Promise((resolve, reject) => this.child!.stdin!.write(line, (error) => error ? reject(new Error('child_stdin_failed')) : resolve()));
   }
   private fail(reason: string): void {
-    if (this.failureValue || this.closing) return;
+    if (this.failureValue || this.closeStarted) return;
     this.failureValue = new Error(reason);
     this.failResolve(this.failureValue);
     this.controller.error(this.failureValue);
     if(!this.native||this.native.runtime.current.phase==='running')void this.close().catch(() => {});
   }
   close(): Promise<void> {
-    return this.closing ??= this.stop();
+    this.closeStarted = true;
+    return this.closing ??= this.stop().catch(error => { this.closing = undefined; throw error; });
   }
   private async stop(): Promise<void> {
     if(this.nativeReady){await this.nativeReady;await this.native!.close();return;}
@@ -123,10 +131,17 @@ export class StdioTransport {
         remainingOwned: [...remainingOwned] },
     })), 5000); });
     try {
+      if (this.windowsInspectionPending && (child.exitCode !== null || child.signalCode !== null)) {
+        throw new Error('cleanup_inspection_failed', { cause: { inventory: 'tree', reason: 'ownership_lost_before_capture' } });
+      }
       if (this.processId && child.exitCode === null && child.signalCode === null) {
         if (process.platform === 'win32') {
-          let inspected = true;
-          const owned = await this.windowsTree(this.processId).catch(() => { inspected = false; return [this.processId!]; });
+          // Do not destroy the root before an inventory succeeds: otherwise a
+          // retry could no longer discover its orphaned descendants.
+          this.windowsInspectionPending = true;
+          const owned = await Promise.race([this.windowsTree(this.processId), deadline]);
+          this.windowsOwned = [...new Set([...(this.windowsOwned ?? []), ...owned])];
+          this.windowsInspectionPending = false;
           phase = 'terminate';
           const killer = spawn('taskkill.exe', ['/pid', String(this.processId), '/t', '/f'], { windowsHide: true, stdio: 'ignore' });
           await Promise.race([new Promise<void>((resolve, reject) => { killer.once('error', () => reject(new Error('cleanup_failed'))); killer.once('close', (code) => { killExitCode = code; resolve(); }); }), deadline]);
@@ -135,6 +150,13 @@ export class StdioTransport {
           // event and any pending descendant exits within the original deadline.
           phase = 'wait-close';
           await Promise.race([this.completion, deadline]);
+        } else {
+          try { process.kill(-this.processId, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+        }
+        await Promise.race([this.completion, deadline]);
+      }
+      if (process.platform === 'win32' && this.windowsOwned) {
+          // Retain this cohort across failed attempts, even after the root exits.
           phase = 'verify-owned';
           let inaccessible = false;
           const alive = (pid: number) => {
@@ -147,7 +169,7 @@ export class StdioTransport {
           };
           for (;;) {
             inaccessible = false;
-            remainingOwned = owned.filter(alive);
+            remainingOwned = this.windowsOwned.filter(alive);
             if (!remainingOwned.length) break;
             // Windows can deny OpenProcess during exit. Confirm absence through a
             // fresh OS inventory; EPERM alone never proves a writer has stopped.
@@ -158,38 +180,61 @@ export class StdioTransport {
             }
             await Promise.race([new Promise<void>((resolve) => setTimeout(resolve, 10)), deadline]);
           }
-          if (!inspected) throw new Error('cleanup_inspection_failed');
-        } else {
-          try { process.kill(-this.processId, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
-        }
-        await Promise.race([this.completion, deadline]);
       }
       if (!this.failureValue) { this.failureValue = new Error('transport_closed'); this.failResolve(this.failureValue); this.controller.error(this.failureValue); }
     } finally { clearTimeout(timer); }
   }
   private async windowsProcessIds(): Promise<ReadonlySet<number>> {
-    try {
-      const { stdout, stderr } = await promisify(execFile)('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command',
-        '$ErrorActionPreference = "Stop"; ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process | Select-Object -ExpandProperty ProcessId)'],
-      { windowsHide: true, timeout: 2500, maxBuffer: 1_048_576 });
-      if (stderr.trim()) throw new Error();
-      const rows: unknown = JSON.parse(stdout);
-      if (!Array.isArray(rows) || rows.some(pid => !Number.isSafeInteger(pid) || pid < 0)) throw new Error();
-      return new Set(rows as number[]);
-    } catch { throw new Error('cleanup_inspection_failed'); }
+    const rows = await this.windowsInventory('ids');
+    if (!Array.isArray(rows) || rows.some(pid => !Number.isSafeInteger(pid) || pid < 0)) {
+      throw new Error('cleanup_inspection_failed', { cause: { inventory: 'ids', reason: 'shape' } });
+    }
+    return new Set(rows as number[]);
   }
   private async windowsTree(root: number): Promise<number[]> {
+    const rows = await this.windowsInventory('tree');
+    if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object'
+      || !Number.isSafeInteger(row.ProcessId) || row.ProcessId < 0
+      || !Number.isSafeInteger(row.ParentProcessId) || row.ParentProcessId < 0)) {
+      throw new Error('cleanup_inspection_failed', { cause: { inventory: 'tree', reason: 'shape' } });
+    }
+    const owned = new Set([root]);
+    for (let changed = true; changed;) {
+      changed = false;
+      for (const row of rows) if (owned.has(row.ParentProcessId) && !owned.has(row.ProcessId)) { owned.add(row.ProcessId); changed = true; }
+    }
+    return [...owned];
+  }
+  private windowsInventory(inventory: 'ids' | 'tree'): Promise<unknown> {
+    const active = activeWindowsInventories[inventory];
+    if (active && !active.started) return active.result;
+    const query: { started: boolean; result: Promise<unknown> } = { started: false,
+      result: Promise.resolve().then(() => { query.started = true; return this.queryWindowsInventory(inventory); }) };
+    query.result = query.result.finally(() => { if (activeWindowsInventories[inventory] === query) delete activeWindowsInventories[inventory]; });
+    activeWindowsInventories[inventory] = query;
+    return query.result;
+  }
+  private async queryWindowsInventory(inventory: 'ids' | 'tree'): Promise<unknown> {
+    const started = performance.now();
+    let reason = 'query';
     try {
+      const selection = inventory === 'ids' ? '-ExpandProperty ProcessId' : 'ProcessId,ParentProcessId';
       const { stdout, stderr } = await promisify(execFile)('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command',
-        '$ErrorActionPreference = "Stop"; ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId)'], { windowsHide: true, timeout: 2500, maxBuffer: 1_048_576 });
+        `$ErrorActionPreference = "Stop"; ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process | Select-Object ${selection})`],
+      { windowsHide: true, timeout: 2500, maxBuffer: 1_048_576 });
+      reason = 'stderr';
       if (stderr.trim()) throw new Error();
-      const rows = JSON.parse(stdout) as { ProcessId: number; ParentProcessId: number }[];
-      const owned = new Set([root]);
-      for (let changed = true; changed;) {
-        changed = false;
-        for (const row of rows) if (owned.has(row.ParentProcessId) && !owned.has(row.ProcessId)) { owned.add(row.ProcessId); changed = true; }
-      }
-      return [...owned];
-    } catch { throw new Error('cleanup_inspection_failed'); }
+      reason = 'json';
+      return JSON.parse(stdout);
+    } catch (error) {
+      const failure = error as { killed?: boolean; code?: string | number };
+      // Preserve diagnostic categories and timing, never subprocess messages,
+      // command lines, environment, stderr or raw inventory content.
+      const code = typeof failure.code === 'number' || ['ENOENT', 'EACCES', 'EPERM', 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'].includes(String(failure.code)) ? failure.code : undefined;
+      // eslint-disable-next-line preserve-caught-error -- Raw subprocess errors expose command lines and environment; retain only safe metadata.
+      throw new Error('cleanup_inspection_failed', { cause: { inventory,
+        reason: reason === 'query' && failure.killed && failure.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'timeout' : reason,
+        elapsedMs: Math.round(performance.now() - started), ...(code !== undefined ? { code } : {}) } });
+    }
   }
 }

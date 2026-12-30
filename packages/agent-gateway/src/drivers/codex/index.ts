@@ -109,7 +109,7 @@ export class CodexAppServerDriver extends ManagedDriver {
           const result = object(await rpc.request('thread/resume', { ...settings, threadId: externalId }));
           if (object(result.thread).id !== externalId) throw new Error('session_binding_mismatch');
         },
-        close: () => closing ??= (async () => { try { await rpc.request('thread/unsubscribe', { threadId: externalId }, 1000); } catch { /* Process cleanup is the final lifecycle fence. */ } finally { await rpc.transport.close(); } })(),
+        close: () => closing ??= (async () => { try { await rpc.request('thread/unsubscribe', { threadId: externalId }, 1000); } catch { /* Process cleanup is the final lifecycle fence. */ } finally { await rpc.transport.close(); } })().catch(error => { closing = undefined; throw error; }),
         interrupt: async (turn) => { if (turn.nativeId) { try { await rpc.request('turn/interrupt', { threadId: externalId, turnId: turn.nativeId }, 1000); } catch { /* Forced cleanup follows cancellation. */ } } },
         run: async (turn) => {
           current = turn;

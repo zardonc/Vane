@@ -6,7 +6,8 @@ import type { StdioOptions } from './transport.js';
 
 /** Engineering-only protocol channel. The same native owner contains supervisor/provider. */
 export class OwnedStdioConnection {
-  private closing?:Promise<void>;
+  private closing:Promise<void>|undefined;
+  private writerStopped=false;
   private constructor(readonly runtime:OwnedRuntime,private readonly socket:Socket) {}
   static async launch(options:StdioOptions,cwd:string,onData:(chunk:string)=>void,onFailure:()=>void):Promise<OwnedStdioConnection> {
     const owned=options.owned;
@@ -57,10 +58,16 @@ export class OwnedStdioConnection {
     finally {if(timer)clearTimeout(timer);}
   }
   send(line:string):Promise<void>{return new Promise((resolve,reject)=>this.socket.write(line,error=>error?reject(new Error('OWNED_STDIO_INPUT_FAILED')):resolve()));}
-  close():Promise<void>{return this.closing??=this.stop();}
+  close():Promise<void>{return this.closing??=this.stop().catch(error=>{this.closing=undefined;throw error;});}
   private async stop():Promise<void>{
-    if(this.runtime.current.phase==='stopping')throw new Error('OWNED_STOP_ACTIVE');
-    try {const evidence=await this.runtime.stop({graceMs:0,deadlineMs:5000});if(!evidence.writerStopped)throw new Error('OWNED_STOP_UNKNOWN');}
-    finally {this.socket.destroy();await this.runtime.close();}
+    try {
+      if(!this.writerStopped){
+        const evidence=await this.runtime.stop({graceMs:0,deadlineMs:5000});
+        if(!evidence.writerStopped)throw new Error('OWNED_STOP_UNKNOWN');
+        this.writerStopped=true;
+      }
+    } finally {this.socket.destroy();}
+    // Keep the native owner available for another stop attempt after an error.
+    await this.runtime.close();
   }
 }

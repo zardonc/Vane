@@ -13,6 +13,10 @@ export default defineConfig({
           testTimeout: 60_000,
           include: ['packages/*/src/**/*.test.ts', 'packages/*/tests/**/*.test.ts', 'apps/*/src/**/*.test.ts'],
           exclude: ['packages/knowledge-factory/tests/freshness.test.ts', '**/node_modules/**'],
+          // Each worker launches real supervisor/provider trees and CIM probes.
+          // Bound cross-worker Windows contention without weakening stop deadlines
+          // or removing any correctness/performance assertions.
+          ...(process.platform === 'win32' ? { maxWorkers: 1 } : {}),
           sequence: { groupOrder: 0 },
         },
       },

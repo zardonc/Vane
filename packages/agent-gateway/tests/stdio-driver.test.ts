@@ -59,9 +59,13 @@ test.skipIf(process.platform!=='win32')('close does not confirm an inaccessible 
       if(signal===0&&owned.includes(pid))throw Object.assign(new Error('kill EPERM'),{code:'EPERM'});
       return kill(pid,signal);
     });
-    vi.spyOn(transport as unknown as {windowsProcessIds():Promise<ReadonlySet<number>>},'windowsProcessIds')
+    const inventory=vi.spyOn(transport as unknown as {windowsProcessIds():Promise<ReadonlySet<number>>},'windowsProcessIds')
       .mockResolvedValue(new Set(owned));
     await expect(transport.close()).rejects.toThrow('cleanup_timeout');
+    // The supervisor has exited, but its previously captured cohort must still
+    // be verified on retry rather than silently accepted or caching the timeout.
+    inventory.mockRejectedValue(new Error('cleanup_inspection_failed'));
+    await expect(transport.close()).rejects.toThrow('cleanup_inspection_failed');
   }finally{vi.restoreAllMocks();await transport.close().catch(()=>{});reader.releaseLock();}
 });
 

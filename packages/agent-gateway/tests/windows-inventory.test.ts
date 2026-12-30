@@ -1,8 +1,10 @@
 import { afterEach, expect, test, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
 
 const query = vi.hoisted(() => ({
   mode: 'normal' as 'normal' | 'empty' | 'stderr' | 'query_failure',
   fallbackOnly: false,
+  pauseNext: undefined as { started(): void; released: Promise<void> } | undefined,
 }));
 
 vi.mock('node:child_process', async () => {
@@ -15,11 +17,13 @@ vi.mock('node:child_process', async () => {
       windowsHide: boolean; timeout: number; maxBuffer: number;
     }) => {
       const selected = !query.fallbackOnly || args.some(arg => arg.includes('ExpandProperty'));
-      if (selected && query.mode === 'stderr') {
+      const mode = query.mode, pause = query.pauseNext; query.pauseNext = undefined;
+      if(pause){pause.started();await pause.released;}
+      if (selected && mode === 'stderr') {
         return { stdout: '[]\r\n', stderr: 'CIM_QUERY_UNAVAILABLE\r\n' };
       }
-      if (selected && query.mode === 'empty') return { stdout: '[]\r\n', stderr: '' };
-      const command = selected && query.mode === 'query_failure'
+      if (selected && mode === 'empty') return { stdout: '[]\r\n', stderr: '' };
+      const command = selected && mode === 'query_failure'
         ? args.map(arg => arg.replace('Get-CimInstance Win32_Process', 'Get-CimInstance VaneReviewMissingClass'))
         : args;
       return execute(file, command, options);
@@ -41,6 +45,7 @@ const windowsTest = test.skipIf(process.platform !== 'win32');
 afterEach(() => {
   query.mode = 'normal';
   query.fallbackOnly = false;
+  query.pauseNext = undefined;
   vi.restoreAllMocks();
 });
 
@@ -55,6 +60,20 @@ test('successful empty inventory output remains distinct from query failure', as
   expect(await inventory.windowsTree(process.pid)).toEqual([process.pid]);
 });
 
+test('a later inspection obtains a fresh snapshot instead of reusing an already started query', async () => {
+  let started!: () => void, release!: () => void;
+  const running = new Promise<void>(resolve => { started = resolve; });
+  const released = new Promise<void>(resolve => { release = resolve; });
+  query.mode = 'empty'; query.pauseNext = { started, released };
+  const earlier = inventory.windowsProcessIds();
+  await running;
+  query.mode = 'stderr';
+  const later = inventory.windowsProcessIds();
+  release();
+  await expect(later).rejects.toThrow('cleanup_inspection_failed');
+  expect([...(await earlier)]).toEqual([]);
+});
+
 windowsTest.each(['windowsProcessIds', 'windowsTree'] as const)('%s rejects a real nonterminating CIM query failure', async method => {
   query.mode = 'query_failure';
   await expect(inventory[method](process.pid)).rejects.toThrow('cleanup_inspection_failed');
@@ -63,6 +82,48 @@ windowsTest.each(['windowsProcessIds', 'windowsTree'] as const)('%s rejects a re
 windowsTest('successful CIM queries retain the live process in both inventories', async () => {
   expect((await inventory.windowsProcessIds()).has(process.pid)).toBe(true);
   expect(await inventory.windowsTree(process.pid)).toContain(process.pid);
+});
+
+windowsTest('close can retry a failed initial inventory without losing ownership or reopening input', async () => {
+  const transport = new StdioTransport({ command: process.execPath,
+    args: ['-e', 'process.stdout.write(JSON.stringify({method:"ready",params:{}})+"\\n");setInterval(()=>{},1000)'],
+  }, process.cwd());
+  const reader = transport.stream.readable.getReader();
+  try {
+    expect((await reader.read()).value).toMatchObject({ method: 'ready' });
+    query.mode = 'stderr';
+    await expect(transport.close()).rejects.toThrow('cleanup_inspection_failed');
+    expect(alive(transport.processId!)).toBe(true);
+    await expect(transport.send({ method: 'must_remain_fenced' })).rejects.toThrow('transport_closed');
+    query.mode = 'normal';
+    await Promise.all([transport.close(), transport.close()]);
+    expect(alive(transport.processId!)).toBe(false);
+  } finally {
+    query.mode = 'normal';
+    await transport.close().catch(() => {});
+    reader.releaseLock();
+  }
+});
+
+windowsTest('a root lost after failed inventory cannot turn an unknown cohort into successful cleanup', async () => {
+  const transport = new StdioTransport({ command: process.execPath,
+    args: ['-e', 'process.stdout.write(JSON.stringify({method:"ready",params:{}})+"\\n");setInterval(()=>{},1000)'],
+  }, process.cwd());
+  const reader = transport.stream.readable.getReader();
+  try {
+    expect((await reader.read()).value).toMatchObject({ method: 'ready' });
+    query.mode = 'stderr';
+    await expect(transport.close()).rejects.toThrow('cleanup_inspection_failed');
+    execFileSync('taskkill.exe', ['/pid', String(transport.processId), '/t', '/f'], { windowsHide: true, stdio: 'ignore' });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    query.mode = 'normal';
+    await expect(transport.close()).rejects.toMatchObject({ message: 'cleanup_inspection_failed',
+      cause: { reason: 'ownership_lost_before_capture' } });
+  } finally {
+    query.mode = 'normal';
+    await transport.close().catch(() => {});
+    reader.releaseLock();
+  }
 });
 
 windowsTest.each(['stderr', 'query_failure'] as const)('close rejects an inaccessible owned PID when its fallback query reports %s', async mode => {

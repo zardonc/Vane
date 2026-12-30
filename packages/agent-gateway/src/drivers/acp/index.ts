@@ -98,7 +98,7 @@ export class AcpDriver extends ManagedDriver {
           try { if (initialized.agentCapabilities?.sessionCapabilities?.close) await call(connection.agent.request('session/close', { sessionId }), 1000); }
           catch { /* Local process cleanup also supports providers without close. */ }
           finally { connection.close(); await transport.close(); }
-        })(),
+        })().catch(error => { closing = undefined; throw error; }),
         interrupt: async () => { await call(connection.agent.notify('session/cancel', { sessionId })); },
         run: async (turn) => {
           current = turn;

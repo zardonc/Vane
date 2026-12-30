@@ -273,7 +273,7 @@ fn registered_inventory(root: &Path) -> io::Result<PathBuf> {
     }
     Ok(known)
 }
-fn preflight(request: &Start) -> io::Result<()> {
+fn preflight(request: &Start) -> io::Result<Vec<PathBuf>> {
     if request.discovery_roots.len() > 128 {
         return Err(invalid("discovery_root_limit"));
     }
@@ -336,6 +336,7 @@ fn preflight(request: &Start) -> io::Result<()> {
             return Err(invalid("git_metadata_unknown"));
         }
     }
+    let mut temporary_directories = vec![];
     for path in &request.cli_temporary_paths {
         if !path.is_absolute() {
             return Err(invalid("temporary_path_unknown"));
@@ -344,29 +345,26 @@ fn preflight(request: &Start) -> io::Result<()> {
         if !directory.starts_with(&cwd) || !directory.is_dir() {
             return Err(invalid("temporary_path_outside_workspace"));
         }
-        // A real create/write/sync proves the declared temporary dependency is writable.
-        let probe = directory.join(format!(
-            ".vane-preflight-{}-{}",
-            std::process::id(),
-            crate::now()
-        ));
-        let result = (|| {
-            let mut f = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&probe)?;
-            f.write_all(b"vane temporary dependency probe")?;
-            f.sync_all()
-        })();
-        if result.is_ok() {
-            std::fs::remove_file(probe)?;
-        }
-        result?;
+        temporary_directories.push(directory);
     }
-    Ok(())
+    Ok(temporary_directories)
+}
+fn probe_temporary_file(probe: &Path) -> io::Result<()> {
+    // Opening first distinguishes our file from a preexisting collision. Only
+    // remove the file we created, including after a failed write or sync.
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(probe)?;
+    let result = file
+        .write_all(b"vane temporary dependency probe")
+        .and_then(|()| file.sync_all());
+    drop(file);
+    let cleanup = std::fs::remove_file(probe);
+    result.and(cleanup)
 }
 fn start(request: Start) -> io::Result<Owned> {
-    preflight(&request)?;
+    let temporary_directories = preflight(&request)?;
     let lock_request = crate::locks::Acquire {
         operation_id: request.operation_id.clone(),
         owner_incarnation: request.owner_incarnation.clone(),
@@ -461,6 +459,15 @@ fn start(request: Start) -> io::Result<Owned> {
     }
     if request.record_path.try_exists()? {
         return Err(invalid("record_exists_requires_reconciliation"));
+    }
+    // Writability checks are writes: every ownership/preservation gate must
+    // pass first, while the exclusive workspace lock remains held.
+    for directory in temporary_directories {
+        probe_temporary_file(&directory.join(format!(
+            ".vane-preflight-{}-{}",
+            std::process::id(),
+            crate::now()
+        )))?;
     }
     let mut record = Record {
         workspace_physical_identity: Some(workspace_lock.physical.clone()),

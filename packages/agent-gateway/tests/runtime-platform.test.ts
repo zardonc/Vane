@@ -3,11 +3,34 @@ import { mkdtemp, mkdir, readFile, access } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { NativeRuntimePlatform, OwnedExecutionController } from '../src/runtime/platform.js';
 import { CodexAppServerDriver } from '../src/drivers/codex/index.js';
+import { StdioTransport } from '../src/drivers/stdio/transport.js';
 import type { ExecutionIdentity, TurnHandle } from '../src/driver/contracts.js';
 
 const supported=process.platform==='win32'||process.platform==='darwin';
 const binary=resolve('target/debug',process.platform==='win32'?'vane-mcp.exe':'vane-mcp');
 const identity:ExecutionIdentity={workspaceId:'workspace',ownerIncarnation:'owner',runId:'run',runEpoch:1,expectedTurnId:'turn',requirementRevision:1};
+
+test.skipIf(!supported)('owned stdio retries a conflicting native stop without discarding its live owner', async () => {
+  const root = await fixture(), platform = new NativeRuntimePlatform(binary);
+  const args = ['-e', 'process.stdout.write(JSON.stringify({method:"ready",params:{}})+"\\n");setInterval(()=>{},1000)'];
+  const transport = new StdioTransport({ command: process.execPath, args, owned: { platform, request: {
+    operationId:identity.runId,ownerIncarnation:identity.ownerIncarnation,workspaceId:identity.workspaceId,executionIdentity:identity,
+    recordPath:join(root,'owner.json'),command:process.execPath,args,cwd:root,mode:'cooperative',purpose:'engineering',
+  } } }, root);
+  const reader = transport.stream.readable.getReader();
+  try {
+    expect((await reader.read()).value).toMatchObject({ method: 'ready' });
+    const runtime = transport.ownedRuntime!;
+    const pending = runtime.inspect();
+    await expect(transport.close()).rejects.toThrow('NATIVE_OPERATION_ACTIVE');
+    await pending;
+    expect((await runtime.inspect()).phase).toBe('running');
+    expect(runtime.current.phase).toBe('unknown');
+    await expect(transport.send({ method: 'must_remain_fenced' })).rejects.toThrow('transport_closed');
+    await Promise.all([transport.close(), transport.close()]);
+    expect(JSON.parse(await readFile(join(root,'owner.json'),'utf8'))).toMatchObject({ writerStopped: true });
+  } finally { await transport.close(); reader.releaseLock(); }
+});
 async function fixture(){const parent=resolve('target/issue-27/ts-fixtures');await mkdir(parent,{recursive:true});return mkdtemp(join(parent,'runtime-'));}
 async function barrier(path:string){const end=Date.now()+5000;while(true){try{await access(path);return;}catch{if(Date.now()>=end)throw new Error('fixture_barrier_timeout');await new Promise(resolve=>setTimeout(resolve,10));}}}
 const providerScript=`

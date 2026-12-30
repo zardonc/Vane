@@ -90,6 +90,9 @@ export class Projects {
   index(id: string, cwd?:string): KnowledgeIndex {
     const project = this.require(id), actual=realpathSync(cwd??project.cwd), context = this.context(id, actual), binding=JSON.stringify([id,actual]);
     const current = this.indices.get(binding); if (current && current.context === JSON.stringify(context)) return current.index;
+    // A failed replacement must never leave a closed connection reusable by an
+    // earlier context. Release the single writer before opening its replacement.
+    this.indices.delete(binding);
     current?.index.close();
     const packs = this.mounts.find(mount => mount.projectId === id)?.packs ?? [];
     const index = this.createIndex(id, actual, packs, context);
