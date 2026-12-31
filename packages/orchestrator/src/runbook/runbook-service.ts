@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, fsyncSync, mkdirSync, openSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { sameExecutionIdentity, type ExecutionIdentity } from '@vane/agent-gateway';
-import { knowledgeDirectoryIdentity, knowledgeFileSnapshot } from '@vane/knowledge-factory';
+import { knowledgeDirectoryIdentity, knowledgeFileDigest, knowledgeFileSnapshot } from '@vane/knowledge-factory';
 import type { RuntimeStore } from '../store/runtime-store.js';
 import type { TaskService } from '../tasks/task-service.js';
 
@@ -23,6 +23,7 @@ export interface ReviewLoopRound { readonly round:number; readonly candidateTask
 export interface ManagedRunbook {
   readonly id:string; readonly taskId:string; readonly projectId:string; readonly sourceCwd:string; readonly goal:string; readonly revision:number;
   readonly status:'draft'|'running'|'in_review'|'done'|'recovery'; readonly steps:readonly RunbookStep[]; readonly artifacts:readonly FrozenStepArtifact[];
+  readonly freezeIntents?:readonly FrozenStepArtifact[];
   readonly rounds:readonly ReviewLoopRound[]; readonly disagreements:readonly string[]; readonly outcome?:'converged'|'arbitration_required';
   readonly artifactDigest?:string; readonly candidateTaskId?:string; readonly reason?:string;
 }
@@ -130,9 +131,20 @@ export class RunbookService {
       for(const dependency of dependencies)this.checked(this.require(id).artifacts.find(item=>item.taskId===dependency.taskId)!);
       const content=settled.handoff.claims.join('');if(!content.trim())throw new Error('ARTIFACT_RECEIPT_MISSING');
       const root=join(this.directory,id,'frozen',step.id);mkdirSync(root,{recursive:true,mode:0o700});
-      const path=join(root,'receipt.md'),descriptor=openSync(path,'wx',0o600);try{writeFileSync(descriptor,content,'utf8');fsyncSync(descriptor);}finally{closeSync(descriptor);}
-      const artifact={id:randomUUID(),taskId:task.id,identity:settled.dispatch!.identity,path,directoryIdentity:knowledgeDirectoryIdentity(root),digest:knowledgeFileSnapshot(root,'receipt.md').digest,content};
-      const current=this.require(id);this.save({...current,artifacts:[...current.artifacts,artifact]});await this.stepCheckpoint(artifact);return artifact;
+      const path=join(root,'receipt.md'),directoryIdentity=knowledgeDirectoryIdentity(root),identity=settled.dispatch!.identity;
+      const digest=knowledgeFileDigest(Buffer.from(content),process.platform==='win32'?0o666:0o600&~process.umask(),'regular');
+      const prior=this.require(id).freezeIntents?.find(item=>item.taskId===task.id);
+      if(prior&&(prior.path!==path||prior.directoryIdentity!==directoryIdentity||prior.content!==content||prior.digest!==digest
+        ||!sameExecutionIdentity(prior.identity,identity)))throw new Error('ARTIFACT_FREEZE_INTENT_MISMATCH');
+      const artifact=prior??{id:randomUUID(),taskId:task.id,identity,path,directoryIdentity,digest,content};
+      if(!prior){const current=this.require(id);this.save({...current,freezeIntents:[...(current.freezeIntents??[]),artifact]});}
+      // Publish intent before bytes. A restart may adopt only this exact, physically closed child's receipt.
+      if(knowledgeFileSnapshot(root,'receipt.md').bytes===null){
+        const descriptor=openSync(path,'wx',0o600);try{writeFileSync(descriptor,content,'utf8');fsyncSync(descriptor);}finally{closeSync(descriptor);}
+      }
+      this.checked(artifact);
+      if(process.platform!=='win32'){const descriptor=openSync(root,'r');try{fsyncSync(descriptor);}finally{closeSync(descriptor);}}
+      const current=this.require(id);this.save({...current,freezeIntents:(current.freezeIntents??[]).filter(item=>item.taskId!==task.id),artifacts:[...current.artifacts,artifact]});await this.stepCheckpoint(artifact);return artifact;
     });
   }
   private async run(id:string):Promise<ManagedRunbook>{

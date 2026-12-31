@@ -5,6 +5,14 @@ import { expect, test, vi } from 'vitest';
 import { ReplayDriver } from '@vane/agent-gateway';
 import { RunbookService, RunnerRegistry, RuntimeStore, SessionManager, TaskService, parseStructuredVerdict } from '../src/index.js';
 
+const receiptFault=vi.hoisted(()=>({armed:false,interrupted:false}));
+vi.mock('node:fs',async importOriginal=>{
+  const actual=await importOriginal<typeof import('node:fs')>();
+  return {...actual,fsyncSync:(descriptor:number)=>{actual.fsyncSync(descriptor);
+    if(receiptFault.armed){receiptFault.armed=false;receiptFault.interrupted=true;throw new Error('CRASH_AFTER_RECEIPT_FSYNC');}
+  }};
+});
+
 function fixture(verdict: 'pass' | 'revise' | 'invalid' | 'disconnect' = 'pass', concurrency = 3) {
   const root = mkdtempSync(join(tmpdir(), 'vane-runbook-')), source = join(root, 'source'); mkdirSync(source);
   const store = new RuntimeStore(join(root, 'db')); store.putProject({id:'p', name:'P', cwd:source});
@@ -54,6 +62,39 @@ test('restart at a durable Step checkpoint resumes completed children without du
     const result=await reopened.resume(stopped.id,stopped.revision);expect(result.outcome).toBe('converged');expect(f.store.listRuns()).toHaveLength(7);
     expect(result.artifacts.filter(item=>receipts.includes(item.id))).toHaveLength(receipts.length);await reopened.close();
   }finally{await service.close();await f.close();}
+});
+
+test('receipt fsync before artifact registration recovers the same frozen bytes without rerunning the child',async()=>{
+  const f=fixture();receiptFault.armed=true;receiptFault.interrupted=false;
+  try{
+    const stopped=await f.runbooks.execute(f.create().id);receiptFault.armed=false;expect(receiptFault.interrupted).toBe(true);expect(stopped.status).toBe('recovery');
+    const step=stopped.steps.find(item=>!stopped.artifacts.some(artifact=>artifact.taskId===item.taskId)&&f.tasks.require(item.taskId).state==='done')!;
+    const path=join(f.root,'runbooks',stopped.id,'frozen',step.id,'receipt.md'),bytes=readFileSync(path);
+    const intent=stopped.freezeIntents!.find(item=>item.taskId===step.taskId)!;
+    const childRuns=f.store.listRuns().filter(run=>run.taskId===step.taskId).map(run=>run.id);
+    const reopened=new RunbookService(f.store,f.tasks,join(f.root,'runbooks'),()=>{});
+    try{
+      const result=await reopened.resume(stopped.id,stopped.revision);expect(result.outcome).toBe('converged');expect(result.status).toBe('in_review');
+      const artifact=result.artifacts.find(item=>item.taskId===step.taskId)!;expect(readFileSync(artifact.path)).toEqual(bytes);
+      expect(artifact).toEqual(intent);expect(result.freezeIntents).toEqual([]);
+      expect(f.store.listRuns().filter(run=>run.taskId===step.taskId).map(run=>run.id)).toEqual(childRuns);expect(f.store.listRuns()).toHaveLength(7);
+      expect(artifact.identity).toEqual(f.tasks.require(step.taskId).dispatch!.identity);expect(artifact.digest).toMatch(/^[a-f0-9]{64}$/);
+      expect(f.store.listAttentionItems().filter(item=>item.data.kind==='human_review')).toHaveLength(0);
+    }finally{await reopened.close();}
+  }finally{receiptFault.armed=false;await f.close();}
+});
+
+test('receipt recovery preserves conflicting preexisting bytes instead of adopting or overwriting them',async()=>{
+  const f=fixture();receiptFault.armed=true;receiptFault.interrupted=false;
+  try{
+    const stopped=await f.runbooks.execute(f.create().id);receiptFault.armed=false;expect(receiptFault.interrupted).toBe(true);
+    const step=stopped.steps.find(item=>!stopped.artifacts.some(artifact=>artifact.taskId===item.taskId)&&f.tasks.require(item.taskId).state==='done')!;
+    const path=join(f.root,'runbooks',stopped.id,'frozen',step.id,'receipt.md');writeFileSync(path,'foreign receipt');
+    const count=f.store.listRuns().length,reopened=new RunbookService(f.store,f.tasks,join(f.root,'runbooks'),()=>{});
+    try{const result=await reopened.resume(stopped.id,stopped.revision);expect(result.status).toBe('recovery');
+      expect(result.artifacts.some(item=>item.taskId===step.taskId)).toBe(false);expect(readFileSync(path,'utf8')).toBe('foreign receipt');expect(f.store.listRuns()).toHaveLength(count);
+    }finally{await reopened.close();}
+  }finally{receiptFault.armed=false;await f.close();}
 });
 test.each([['pass',1,'converged',7],['revise',2,'arbitration_required',11]] as const)(
   'restart after durable round %s/%s restores its terminal outcome without another dispatch',async(verdict,round,outcome,runs)=>{
