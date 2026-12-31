@@ -114,6 +114,7 @@ function DeliveryControls({workspace,task,reload}:{workspace:WorkspaceRecord;tas
   const {client,report}=useWorkbench(),delivery=workspace.payload.delivery;
   const [targetRef,setTargetRef]=useState('refs/heads/main'),[targetSha,setTargetSha]=useState(workspace.baseHeadSha);
   const [command,setCommand]=useState(''),[args,setArgs]=useState('[]'),[note,setNote]=useState(''),[busy,setBusy]=useState(false);
+  const approvalRequest=useRef<{basis:string;id:string}>(undefined);
   const invoke=(action:string,payload:unknown)=>{setBusy(true);void client.request(`/api/workspaces/${workspace.id}/${action}`,payload).then(reload).catch(report).finally(()=>setBusy(false));};
   const identity=task.dispatch?.identity,bound={identity,manifestSha256:delivery?.manifestSha256};
   return <details><summary>Frozen delivery · {delivery?.phase??'not frozen'}</summary>
@@ -122,7 +123,11 @@ function DeliveryControls({workspace,task,reload}:{workspace:WorkspaceRecord;tas
       {delivery.phase==='frozen'?<><label>Verification command<input value={command} onChange={e=>setCommand(e.target.value)}/></label><label>Arguments (JSON array)<input value={args} onChange={e=>setArgs(e.target.value)}/></label>
         <button disabled={busy||!identity||!command} onClick={()=>{try{invoke('verify',{...bound,command,args:JSON.parse(args)});}catch(error){report(error);}}}>Verify actual candidate</button></>:null}
       {['verified','pending'].includes(delivery.phase)?<><label>Delivery approval note<input value={note} onChange={e=>setNote(e.target.value)}/></label>
-        <button disabled={busy||!identity||!note.trim()} onClick={()=>invoke('approve',{...bound,note})}>Approve this manifest</button></>:null}
+        <button disabled={busy||!identity||!note.trim()} onClick={()=>{
+          const basis=JSON.stringify([workspace.id,bound,note]);
+          if(approvalRequest.current?.basis!==basis)approvalRequest.current={basis,id:crypto.randomUUID()};
+          invoke('approve',{...bound,note,approvalRequestId:approvalRequest.current.id});
+        }}>Approve this manifest</button></>:null}
       <button disabled={busy} onClick={()=>invoke('cleanup',{})}>Check retention</button>
       {delivery.phase==='cleanup_pending'?<button disabled={busy||!identity} onClick={()=>invoke('recycle',{...bound,authorization:'recycle_verified_workspace'})}>Authorize verified Workspace recycle</button>:null}
     </>:<><label>Target ref<input value={targetRef} onChange={e=>setTargetRef(e.target.value)}/></label><label>Exact target commit<input value={targetSha} onChange={e=>setTargetSha(e.target.value)}/></label>

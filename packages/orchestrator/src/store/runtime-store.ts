@@ -84,11 +84,12 @@ export class RuntimeStore {
       previous.id,previous.lastOpId,previous.phase,previous.ownerEpoch,previous.ownerIncarnation,JSON.stringify(previous)).changes===1;
   }
   /** Dispatch reservation/finalization are short SQLite CAS gates over both Task and Workspace identities. */
-  casWorkspaceTask(previous:WorkspaceRecord,next:WorkspaceRecord,task:TaskBinding,nextTask:TaskBinding):boolean{
+  casWorkspaceTask(previous:WorkspaceRecord,next:WorkspaceRecord,task:TaskBinding,nextTask:TaskBinding,approval?:SupportingRecord):boolean{
     return this.db.transaction(()=>{
       if(JSON.stringify(this.getTask(task.id))!==JSON.stringify(task))return false;
+      if(approval&&this.getAttentionItem(approval.id))throw new Error('DELIVERY_APPROVAL_ID_REUSED');
       if(!this.casWorkspace(previous,next))return false;
-      this.putTask(nextTask);return true;
+      this.putTask(nextTask);if(approval)this.putAttentionItem(approval);return true;
     }).immediate();
   }
   casWorkspaceExecution(previous:WorkspaceRecord,next:WorkspaceRecord,identity:ExecutionIdentity,phase:'pending'|'sending'):boolean{

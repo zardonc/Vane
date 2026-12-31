@@ -9,7 +9,7 @@ test.skipIf(process.platform!=='win32')('W10 lost native start reply keeps an un
     await f.stop();const artifact=await f.delivery.freeze({workspaceId:'w',artifactId:'unknown-start',identity:f.identity,targetRef:'refs/heads/main',targetSha:f.sha});
     const result=await f.delivery.verify({workspaceId:'w',identity:f.identity,manifestSha256:artifact.manifestSha256!,command:process.execPath,args:['-e','process.exit(0)']});
     expect(result.phase).toBe('pending');expect(hidden,result.error).toBeDefined();expect(result.candidate?.evidence.writerStopped).toBe(false);
-    await expect(f.delivery.approve({workspaceId:'w',identity:f.identity,manifestSha256:artifact.manifestSha256!,note:'cannot bypass unknown candidate'})).rejects.toThrow('CONTRACT_PENDING');
+    await expect(f.delivery.approve({workspaceId:'w',identity:f.identity,manifestSha256:artifact.manifestSha256!,approvalRequestId:'unknown-candidate',note:'cannot bypass unknown candidate'})).rejects.toThrow('CONTRACT_PENDING');
     expect(f.resources.snapshot().some(resource=>resource.kind==='VerifySemaphore')).toBe(true);expect(f.tasks.require('t').state).not.toBe('done');
   }finally{if(hidden){hidden.fence();const evidence=await hidden.stop({graceMs:200,deadlineMs:5000});expect(evidence.writerStopped).toBe(true);await hidden.close();}await f.close();}
 });

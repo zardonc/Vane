@@ -7,7 +7,7 @@ import type { ManagedTask } from '../tasks/task-service.js';
 import type { ResourceCoordinator } from '../resources/coordinator.js';
 import type { WorkspaceService } from './service.js';
 import type { WorkspaceRecord } from './types.js';
-import type { ArtifactFile, ArtifactManifest, CandidateReceipt, DeliveryOptions, DeliveryRecord, FreezeRequest, VerifyRequest } from './delivery-types.js';
+import type { ApproveRequest, ArtifactFile, ArtifactManifest, CandidateReceipt, DeliveryOptions, DeliveryRecord, FreezeRequest, VerifyRequest } from './delivery-types.js';
 import { assertObject, diskDigest, git, hash, noLinks, stoppedProof, text, writeSynced } from './delivery-git.js';
 import { protectedGitDigest } from './dispatch.js';
 
@@ -91,6 +91,7 @@ export class DeliveryService {
       if(before!==await diskDigest(record.cwd)||indexBytes!==hash(await readFile(resolve(record.cwd,actualIndex)))||protectedBefore!==await protectedGitDigest(record,[],false,this.store))throw new Error('DELIVERY_SOURCE_CHANGED');
       if(requirements!==requirementsDigest(this.task(record,request.identity)))throw new Error('DELIVERY_REQUIREMENTS_CHANGED');
       const manifest:ArtifactManifest={schema:1,artifactId:request.artifactId,workspaceId:record.id,taskId:task.id,identity:request.identity,baselineSha:record.baselineSha,resultTree,resultSha,targetRef:request.targetRef,targetSha:request.targetSha,
+        targetFilesDigest:hash(await git(record.sourceCwd,['ls-tree','-r','-z',request.targetSha])),
         requirementRevision:task.requirementRevision,requirementsDigest:requirements,contract:task.deliveryContract??'branch',files,patchSha256:hash(patch),diskDigest:before,createdAt:Date.now()};
       const bytes=JSON.stringify(manifest);await writeSynced(join(directory,'manifest.json'),bytes);delivery={...delivery,manifest,manifestSha256:hash(bytes)};
       await this.options.checkpoint?.('before_pin',delivery);
@@ -256,10 +257,19 @@ export class DeliveryService {
       await this.publish(record,delivery);return delivery;
     }finally{if(!this.runtimes.has(record.id)&&!this.starts.has(record.id))this.releaseVerify(record.id);}
   }
-  async approve(request:{workspaceId:string;identity:FreezeRequest['identity'];manifestSha256:string;note:string}):Promise<DeliveryRecord>{
+  async approve(request:ApproveRequest):Promise<DeliveryRecord>{
     return this.exclusive(request.workspaceId,()=>this.approveOwned(request));
   }
-  private async approveOwned(request:{workspaceId:string;identity:FreezeRequest['identity'];manifestSha256:string;note:string}):Promise<DeliveryRecord>{
+  private async approveOwned(request:ApproveRequest):Promise<DeliveryRecord>{
+    if(!request.approvalRequestId?.trim())throw new Error('DELIVERY_APPROVAL_REQUEST_REQUIRED');
+    const approvalId=`delivery-approval:${request.approvalRequestId}`,saved=this.store.getAttentionItem(approvalId);
+    if(saved){
+      const result=saved.data.result as unknown as DeliveryRecord,approval=result?.approval;
+      if(saved.data.kind!=='delivery_approval'||saved.data.workspaceId!==request.workspaceId||!approval
+        ||approval.approvalRequestId!==request.approvalRequestId||approval.manifestSha256!==request.manifestSha256
+        ||!sameExecutionIdentity(approval.identity,request.identity)||approval.note!==request.note)throw new Error('DELIVERY_APPROVAL_ID_REUSED');
+      return result;
+    }
     const record=this.require(request.workspaceId);await this.workspaces.assertStopped(record,request.identity);
     const delivery=await this.verifyArtifact(record,request.manifestSha256),manifest=delivery.manifest!;
     if(!sameExecutionIdentity(request.identity,delivery.identity)||!request.note.trim())throw new Error('DELIVERY_STALE_IDENTITY');
@@ -278,10 +288,16 @@ export class DeliveryService {
       await stoppedProof(this.options.runtime,join(record.controlRoot,'.meta','runtime',`${identity.runId}.json`),identity);
     }
     const task=this.task(record,request.identity);if(task.resource.status!=='idle'||task.stopStatus!=='confirmed')throw new Error('DELIVERY_TASK_BLOCKED');
-    const approved:DeliveryRecord={...delivery,phase:'approved',approval:{identity:request.identity,manifestSha256:request.manifestSha256,note:request.note}};
+    const targetFilesDigest=hash(await git(record.sourceCwd,['ls-tree','-r','-z',manifest.targetSha]));
+    if(await text(record.sourceCwd,['rev-parse',manifest.targetRef])!==manifest.targetSha
+      ||manifest.targetFilesDigest!==undefined&&targetFilesDigest!==manifest.targetFilesDigest)throw new Error('DELIVERY_TARGET_CHANGED');
+    const approved:DeliveryRecord={...delivery,phase:'approved',approval:{approvalRequestId:request.approvalRequestId,artifactId:delivery.artifactId,
+      targetSha:manifest.targetSha,targetFilesDigest,identity:request.identity,manifestSha256:request.manifestSha256,note:request.note}};
     await this.workspaces.saveDeliveryTask(record,approved,task,{...task,state:'done',inReview:false,handoff:{...task.handoff,
       verified:[...task.handoff.verified,{kind:'artifact_delivery_approval',artifactId:delivery.artifactId,manifestSha256:request.manifestSha256,identity:request.identity,note:request.note,
-        contract:manifest.contract,branch:delivery.branch,exitCode:delivery.candidate?.exitCode??null}],unresolved:task.handoff.unresolved.filter(note=>!note.startsWith(`Artifact ${delivery.artifactId}:`))}});
+        approvalRequestId:request.approvalRequestId,targetSha:manifest.targetSha,targetFilesDigest,
+        contract:manifest.contract,branch:delivery.branch,exitCode:delivery.candidate?.exitCode??null}],unresolved:task.handoff.unresolved.filter(note=>!note.startsWith(`Artifact ${delivery.artifactId}:`))}},
+      {id:approvalId,taskId:task.id,data:{kind:'delivery_approval',workspaceId:record.id,result:approved}});
     this.store.putAttentionItem({id:`delivery:${delivery.operationId}`,taskId:task.id,data:{kind:'delivery_approval',...approved.approval}});return approved;
   }
   async markCleanup(workspaceId:string,now=Date.now()):Promise<DeliveryRecord>{
