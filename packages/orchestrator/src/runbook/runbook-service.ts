@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { sameExecutionIdentity, type ExecutionIdentity } from '@vane/agent-gateway';
 import { knowledgeDirectoryIdentity, knowledgeFileDigest, knowledgeFileSnapshot } from '@vane/knowledge-factory';
 import type { RuntimeStore } from '../store/runtime-store.js';
-import type { TaskService } from '../tasks/task-service.js';
+import type { ManagedTask, TaskService } from '../tasks/task-service.js';
 
 export interface StructuredVerdict { readonly verdict:'pass'|'revise'; readonly issues:readonly string[] }
 export function parseStructuredVerdict(text:string):StructuredVerdict {
@@ -28,6 +28,8 @@ export interface ManagedRunbook {
   readonly artifactDigest?:string; readonly candidateTaskId?:string; readonly reason?:string;
 }
 export interface CreateRunbookInput { readonly projectId:string; readonly sourceCwd:string; readonly goal:string; readonly writerRunnerIds:readonly string[]; readonly reviewerRunnerIds?:readonly string[] }
+export interface RunbookClock { now():number; schedule(action:()=>void,delayMs:number):()=>void }
+const wallClock:RunbookClock={now:()=>Date.now(),schedule:(action,delayMs)=>{const timer=setTimeout(action,delayMs);return ()=>{clearTimeout(timer);};}};
 const sha=(text:string)=>createHash('sha256').update(text).digest('hex');
 export class ReviewLoopStep {
   static evaluate(round:number,verdicts:readonly StructuredVerdict[]):'converged'|'continue'|'arbitration_required'{
@@ -38,16 +40,60 @@ export class ReviewLoopStep {
 export class RunbookService {
   private readonly executions=new Map<string,Promise<ManagedRunbook>>();
   private readonly runnerQueues=new Map<string,Promise<void>[]>();
+  private readonly budgetOwners=new Map<string,string>();
+  private readonly budgetTimers=new Map<string,()=>void>();
+  private readonly budgetStops=new Map<string,Promise<void>>();
   private closed=false;
   constructor(private readonly store:RuntimeStore,private readonly tasks:TaskService,private readonly directory:string,private readonly changed:()=>void,
-    private readonly stepCheckpoint:(artifact:FrozenStepArtifact)=>Promise<void>=async()=>{}){
+    private readonly stepCheckpoint:(artifact:FrozenStepArtifact)=>Promise<void>=async()=>{},private readonly clock:RunbookClock=wallClock){
     mkdirSync(directory,{recursive:true,mode:0o700});
-    for(const book of this.list())if(book.status==='running')this.save({...book,status:'recovery',reason:'restart_requires_reconciliation'});
+    for(const book of this.list()){
+      // An unclosed clock includes restart downtime: old writers may still be physically alive.
+      this.settleBudget(book.id);
+      if(book.status==='running')this.save({...book,status:'recovery',reason:'restart_requires_reconciliation'});
+    }
   }
   list(projectId?:string):readonly ManagedRunbook[]{return this.store.listAttentionItems().filter(item=>item.data.kind==='runbook')
     .map(item=>item.data.runbook as unknown as ManagedRunbook).filter(book=>!projectId||book.projectId===projectId);}
   require(id:string):ManagedRunbook{const record=this.store.getAttentionItem(`runbook:${id}`);if(!record||record.data.kind!=='runbook')throw new Error('RUNBOOK_NOT_FOUND');return record.data.runbook as unknown as ManagedRunbook;}
   private save(book:ManagedRunbook):ManagedRunbook{this.store.putAttentionItem({id:`runbook:${book.id}`,taskId:book.taskId,data:{kind:'runbook',runbook:book,unresolved:book.status==='recovery'}});this.changed();return book;}
+  private saveParent(task:ManagedTask):void{this.store.putTask(task);this.changed();}
+  private settleBudget(id:string,executionId?:string):void{
+    const parent=this.tasks.require(this.require(id).taskId),clock=parent.runbookClock;
+    if(!clock||(executionId!==undefined&&clock.executionId!==executionId))return;
+    const {runbookClock:_clock,...rest}=parent;void _clock;
+    this.saveParent({...rest,elapsedMs:parent.elapsedMs+Math.max(0,this.clock.now()-clock.startedAt)});
+  }
+  private beginBudget(id:string):void{
+    const parent=this.tasks.require(this.require(id).taskId),remaining=parent.quotas.wallClockMs-parent.elapsedMs;
+    if(remaining<=0){void this.exhaustBudget(id);throw new Error('RUNBOOK_WALL_CLOCK_QUOTA');}
+    const executionId=randomUUID(),startedAt=this.clock.now();this.budgetOwners.set(id,executionId);
+    this.saveParent({...parent,runbookClock:{executionId,startedAt,deadlineAt:startedAt+remaining}});
+    this.budgetTimers.set(id,this.clock.schedule(()=>{
+      if(this.tasks.require(this.require(id).taskId).runbookClock?.executionId===executionId)void this.exhaustBudget(id);
+    },remaining));
+  }
+  private checkBudget(id:string):void{
+    const book=this.require(id);if(this.closed||book.status!=='running')throw new Error('RUNBOOK_STOPPED');
+    const parent=this.tasks.require(book.taskId),clock=parent.runbookClock;
+    if(!clock||clock.executionId!==this.budgetOwners.get(id))throw new Error('RUNBOOK_STOPPED');
+    if(this.clock.now()>=clock.deadlineAt||parent.elapsedMs+Math.max(0,this.clock.now()-clock.startedAt)>=parent.quotas.wallClockMs){
+      void this.exhaustBudget(id);throw new Error('RUNBOOK_WALL_CLOCK_QUOTA');
+    }
+  }
+  private async stopChildren(book:ManagedRunbook,reason:string):Promise<void>{
+    await Promise.allSettled(book.steps.map(async step=>{const task=this.tasks.require(step.taskId);
+      if(task.resource.status==='active'||task.dispatch?.phase==='pending')await this.tasks.stop(task.id,task.dispatch?.identity,reason);
+    }));
+  }
+  private exhaustBudget(id:string):Promise<void>{
+    const existing=this.budgetStops.get(id);if(existing)return existing;
+    const book=this.require(id);if(book.status!=='running')return Promise.resolve();
+    // Fence admission before awaiting physical stop; unknown stop/slot ownership remains with TaskService.
+    this.save({...book,status:'recovery',reason:'wall_clock_quota'});this.settleBudget(id,this.budgetOwners.get(id));
+    const parent=this.tasks.require(book.taskId);this.saveParent({...parent,pauseReason:'wall_clock_quota'});
+    const stopping=this.stopChildren(book,'wall_clock_quota');this.budgetStops.set(id,stopping);return stopping;
+  }
   create(input:CreateRunbookInput):ManagedRunbook{
     if(![2,3].includes(input.writerRunnerIds.length)||!input.goal.trim())throw new Error('INVALID_RUNBOOK');
     const reviewers=input.reviewerRunnerIds??input.writerRunnerIds;if(![2,3].includes(reviewers.length))throw new Error('INVALID_RUNBOOK');
@@ -91,9 +137,7 @@ export class RunbookService {
     const book=this.require(id);if(book.revision!==revision)throw new Error('STALE_RUNBOOK');
     if(book.status!=='running')throw new Error('RUNBOOK_NOT_RUNNING');
     this.save({...book,status:'recovery',reason:'stop_requested'});
-    await Promise.allSettled(book.steps.map(async step=>{const task=this.tasks.require(step.taskId);
-      if(task.resource.status==='active'||task.dispatch?.phase==='pending')await this.tasks.stop(task.id,task.dispatch?.identity);
-    }));
+    this.settleBudget(id,this.budgetOwners.get(id));await this.stopChildren(book,'stop_requested');
     await this.executions.get(id);return this.require(id);
   }
   candidate(id:string,input:{revision:number;artifactDigest:string}):FrozenStepArtifact{
@@ -120,13 +164,14 @@ export class RunbookService {
   private async step(id:string,step:RunbookStep):Promise<FrozenStepArtifact>{
     const existing=this.require(id).artifacts.find(item=>item.taskId===step.taskId);if(existing){this.checked(existing);return existing;}
     return this.slot(this.tasks.require(step.taskId).runnerId,async()=>{
-      if(this.closed||this.require(id).status!=='running')throw new Error('RUNBOOK_STOPPED');
+      this.checkBudget(id);
       const book=this.require(id),dependencies=step.dependencies.map(taskId=>{const artifact=book.artifacts.find(item=>item.taskId===taskId);if(!artifact)throw new Error('DEPENDENCY_NOT_FROZEN');return {taskId,artifactId:artifact.id,content:this.checked(artifact)};});
       const task=this.tasks.require(step.taskId),label=step.kind==='proposal'?'Blind proposal':step.kind==='synthesis'?'Synthesize proposals':'Review candidate using structured_gate';
       const goal=`${label}: ${book.goal}\n${step.kind==='review'?'Return only JSON {"verdict":"pass"|"revise","issues":[string]}; pass requires no issues.':''}\n${dependencies.length?`Frozen dependency outputs: ${JSON.stringify(dependencies)}`:''}\nReturn your artifact text in the receipt. Do not edit the source project or another task directory.`;
       if(task.state!=='done'){const prepared={...task,goal};this.store.putTask(prepared);this.tasks.dispatch(task.id);await this.tasks.waitForSettlement(task.id);}
+      this.checkBudget(id);
       const settled=await this.tasks.closeForArtifact(task.id);
-      if(this.closed||this.require(id).status!=='running')throw new Error('RUNBOOK_STOPPED');
+      this.checkBudget(id);
       // Recheck inputs after execution too; edited frozen outputs cannot feed a final result.
       for(const dependency of dependencies)this.checked(this.require(id).artifacts.find(item=>item.taskId===dependency.taskId)!);
       const content=settled.handoff.claims.join('');if(!content.trim())throw new Error('ARTIFACT_RECEIPT_MISSING');
@@ -150,6 +195,7 @@ export class RunbookService {
   private async run(id:string):Promise<ManagedRunbook>{
     this.save({...this.require(id),status:'running'});
     try{
+      this.beginBudget(id);
       const steps=this.require(id).steps,proposals=await Promise.allSettled(steps.filter(step=>step.kind==='proposal').map(step=>this.step(id,step)));
       if(proposals.some(item=>item.status==='rejected'))throw new Error('PROPOSAL_STEP_FAILED');
       for(let round=1;round<=2;round++){
@@ -170,9 +216,14 @@ export class RunbookService {
         }
       }
       throw new Error('REVIEW_LIMIT');
-    }catch{const current=this.require(id);return this.save({...current,status:'recovery',reason:'execution_or_artifact_requires_reconciliation'});}
+    }catch{const current=this.require(id);return this.save({...current,status:'recovery',reason:current.reason==='wall_clock_quota'?current.reason:'execution_or_artifact_requires_reconciliation'});}
+    finally{
+      this.budgetTimers.get(id)?.();this.budgetTimers.delete(id);this.settleBudget(id,this.budgetOwners.get(id));this.budgetOwners.delete(id);
+      await this.budgetStops.get(id);this.budgetStops.delete(id);
+    }
   }
   private publishOutcome(id:string,round:ReviewLoopRound,outcome:'converged'|'arbitration_required'):ManagedRunbook{
+    this.checkBudget(id);
     const current=this.require(id);for(const artifact of current.artifacts)this.checked(artifact);
     return this.save({...current,status:'in_review',outcome,candidateTaskId:round.candidateTaskId,
       disagreements:round.verdicts.flatMap(item=>item.issues.map(issue=>`${item.taskId}: ${issue}`)),
@@ -186,6 +237,7 @@ export class RunbookService {
     this.store.putAttentionItem({id:`runbook-review:${randomUUID()}`,taskId:book.taskId,data:{kind:'human_review',runbookId:id,...input}});
     return this.save({...book,revision:book.revision+1,status:input.decision==='accept'?'done':'in_review',...(input.decision==='revise'?{reason:'human_requested_revision'}:{})});
   }
-  async close():Promise<void>{this.closed=true;for(const book of this.list())if(book.status==='running')this.save({...book,status:'recovery',reason:'shutdown_requires_reconciliation'});}
+  async close():Promise<void>{this.closed=true;for(const cancel of this.budgetTimers.values())cancel();this.budgetTimers.clear();
+    for(const book of this.list())if(book.status==='running'){this.settleBudget(book.id,this.budgetOwners.get(book.id));this.save({...book,status:'recovery',reason:'shutdown_requires_reconciliation'});}}
   async settle():Promise<void>{await Promise.allSettled(this.executions.values());}
 }

@@ -58,6 +58,8 @@ export interface ManagedTask extends TaskBinding {
   readonly automaticContinuations: number;
   readonly elapsedMs: number;
   readonly clock?: {readonly runId:string;readonly startedAt:number;readonly deadlineAt:number};
+  /** Runbook execution accounting on an undispatched parent; never a Run/Runner claim. */
+  readonly runbookClock?: {readonly executionId:string;readonly startedAt:number;readonly deadlineAt:number};
   readonly dispatch?: { readonly phase: 'pending' | 'sending' | 'sent' | 'canceled_by_restart'; readonly dueAt: number; readonly identity: ExecutionIdentity };
   readonly waitingHuman?: PermissionRequest;
   readonly inReview?: boolean;
@@ -124,7 +126,8 @@ export class TaskService {
   view(id: string) {
     const task = this.require(id),run=task.dispatch?this.store.getRun(task.dispatch.identity.runId):undefined;
     const session=run?.sessionId?this.store.getSession(run.sessionId):undefined;
-    return { ...task,elapsedMs:task.elapsedMs+(task.clock?Math.max(0,Date.now()-task.clock.startedAt):0),handoff:this.currentHandoff(task), primaryAction: this.primaryAction(task),occupancy:{executionSlot:run?.holdsSlot??false,
+    const clock=task.clock??task.runbookClock;
+    return { ...task,elapsedMs:task.elapsedMs+(clock?Math.max(0,Date.now()-clock.startedAt):0),handoff:this.currentHandoff(task), primaryAction: this.primaryAction(task),occupancy:{executionSlot:run?.holdsSlot??false,
       service:task.resource.status==='unknown'?'unknown':session&&['active','idle'].includes(session.status)
         &&this.store.getRunner(task.runnerId)?.driverType!=='replay'?'retained':'none',sessionId:session?.id??null} };
   }

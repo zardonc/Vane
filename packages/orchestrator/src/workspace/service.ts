@@ -110,8 +110,15 @@ export class WorkspaceService implements WorkspacePort {
   /** No persisted idle flag or caller boolean grants freeze/recycle authority. The live owner keeps its native lock. */
   async assertStopped(record:WorkspaceRecord,owner:ExecutionIdentity):Promise<void>{
     await this.proveStopped(record,owner);
-    const sidecar=JSON.parse(await readFile(this.sidecar(record),'utf8')) as WorkspaceRecord;
+    const sidecar=await this.readSidecar(record);
     await this.reconcileDeliverySidecar(record,sidecar);
+  }
+  private async readSidecar(record:WorkspaceRecord):Promise<WorkspaceRecord>{
+    let value:unknown;
+    try{value=JSON.parse(await readFile(this.sidecar(record),'utf8'));}catch{throw new Error('WORKSPACE_SIDECAR_CHANGED');}
+    if(!value||typeof value!=='object'||Array.isArray(value)||!('payload' in value)||!value.payload
+      ||typeof value.payload!=='object'||Array.isArray(value.payload))throw new Error('WORKSPACE_SIDECAR_CHANGED');
+    return value as WorkspaceRecord;
   }
   private async proveStopped(record:WorkspaceRecord,owner:ExecutionIdentity):Promise<void>{
     this.current(record);
@@ -132,7 +139,8 @@ export class WorkspaceService implements WorkspacePort {
   private approvalTransition(prior:DeliveryRecord,approved:DeliveryRecord):boolean{
     const {approval,...published}=approved,manifest=prior.manifest;
     return ['verified','pending'].includes(prior.phase)&&approved.phase==='approved'&&!!approval&&!!manifest
-      &&!!approval.approvalRequestId.trim()&&!!approval.note.trim()&&sameExecutionIdentity(approval.identity,prior.identity)
+      &&typeof approval.approvalRequestId==='string'&&!!approval.approvalRequestId.trim()
+      &&typeof approval.note==='string'&&!!approval.note.trim()&&sameExecutionIdentity(approval.identity,prior.identity)
       &&approval.artifactId===prior.artifactId&&approval.manifestSha256===prior.manifestSha256
       &&approval.targetSha===manifest.targetSha&&approval.targetFilesDigest===manifest.targetFilesDigest
       &&JSON.stringify({...published,phase:prior.phase})===JSON.stringify(prior);
@@ -162,7 +170,7 @@ export class WorkspaceService implements WorkspacePort {
     if(!this.options.runtime)throw new Error('WORKSPACE_PHYSICAL_STOP_REQUIRED');
     await stoppedProof(this.options.runtime,join(record.controlRoot,'.meta','runtime',`${record.id}.json`),owner);
     this.current(record);
-    if(JSON.stringify(JSON.parse(await readFile(this.sidecar(record),'utf8')))!==JSON.stringify(sidecar))throw new Error('WORKSPACE_SIDECAR_CHANGED');
+    if(JSON.stringify(await this.readSidecar(record))!==JSON.stringify(sidecar))throw new Error('WORKSPACE_SIDECAR_CHANGED');
     await atomic(this.sidecar(record),record);
   }
   async saveDelivery(record:WorkspaceRecord,delivery:DeliveryRecord,phase:WorkspaceRecord['phase']=record.phase):Promise<WorkspaceRecord>{
@@ -335,7 +343,7 @@ export class WorkspaceService implements WorkspacePort {
     try{
       await this.verifyEntity(record);await this.acquire(record,signal);await this.verifyEntity(record);
       if(await exists(this.sidecar(record))){
-        const sidecar=JSON.parse(await readFile(this.sidecar(record),'utf8')) as WorkspaceRecord;
+        const sidecar=await this.readSidecar(record);
         for(const key of ['id','taskId','lastOpId','cwd','controlRoot','rootIdentity','repoKey','baselineSha','reservationPath'] as const)
           if(sidecar[key]!==record[key])throw new Error('WORKSPACE_SIDECAR_MISMATCH');
         if(sidecar.ownerEpoch>record.ownerEpoch||sidecar.ownerIncarnation!==record.ownerIncarnation)throw new Error('WORKSPACE_STALE_OWNER');
@@ -355,7 +363,7 @@ export class WorkspaceService implements WorkspacePort {
       if(record.setupStatus==='unknown'||record.phase==='setup_running')return await this.reconcileSetup(record,signal);
       if(record.phase==='preserved'||record.phase==='cleanup_pending'||record.phase==='removed')return record;
       if(record.phase==='ready'){await this.verifyEntity(record);if(!await this.registered(record,signal))throw new Error('WORKSPACE_DIRECTORY_MISSING');
-        await this.reconcileDeliverySidecar(record,JSON.parse(await readFile(this.sidecar(record),'utf8')) as WorkspaceRecord);return record;}
+        await this.reconcileDeliverySidecar(record,await this.readSidecar(record));return record;}
       if(record.phase==='intent')record=await this.save(record,{phase:'occupied'});
       if(record.phase==='occupied'){
         const lock=await this.options.locks.acquire(record.commonDir,signal);
