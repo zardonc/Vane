@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {directoryKnowledgeSource,directoryKnowledgeWriter} from '@vane/knowledge-factory';
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import {rm} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -19,7 +19,8 @@ import type { ContextPreview } from './context.js';
 
 const repo=resolve(process.cwd()), binary=join(repo,'target','debug',process.platform==='win32'?'vane-mcp.exe':'vane-mcp');
 function fixture(runStatus:'completed'|'running'='completed') {
-  const root=mkdtempSync(join(tmpdir(),'vane-daemon-')), dataDir=join(root,'data'), cwd=join(root,'project'),pack=join(root,'pack');
+  // Seed the ledger with the same physical identity Projects.open registers.
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'vane-daemon-'))), dataDir=join(root,'data'), cwd=join(root,'project'),pack=join(root,'pack');
   mkdirSync(cwd);mkdirSync(pack);
   writeFileSync(join(cwd,'package.json'),JSON.stringify({scripts:{test:'node -e "require(\'fs\').writeFileSync(\'executed\',\'bad\')"'}}));
   writeFileSync(join(cwd,'code.txt'),'before\nhello\nafter');

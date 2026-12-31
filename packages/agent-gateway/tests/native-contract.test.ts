@@ -42,7 +42,7 @@ test.each(['missing', 'null', 'array', 'scalar'])('Codex ignores unknown request
     expect(events).toContainEqual(expect.objectContaining({type: 'text_delta', text: 'Hello'}));
     expect(events).toContainEqual(expect.objectContaining({type: 'turn_completed', status: 'completed'}));
     expect(events.some(event => event.type === 'turn_completed' && event.reason === 'invalid_provider_event')).toBe(false);
-  } finally { await driver.closeSession(session); }
+  } finally { await captureCleanup(`codex-future-request-${shape}`,()=>driver.closeSession(session)); }
 });
 
 test('Codex answers unknown requests before the peer replies to turn/start', async () => {
@@ -76,7 +76,7 @@ test.each(['codex', 'acp'])('%s selects HTTP MCP only with advertised support an
       const events = [];
       for await (const event of turn.events) events.push(event);
       expect(events).toContainEqual(expect.objectContaining({ type: 'text_delta', text: 'MCP injected' }));
-    } finally { await driver.closeSession(session); }
+    } finally { await captureCleanup(`${protocol}-${mode}`,()=>driver.closeSession(session)); }
   }
 });
 

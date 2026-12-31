@@ -91,7 +91,10 @@ fn info(pid: u32) -> io::Result<BsdInfo> {
         proc_pidinfo(
             pid as i32,
             3,
-            0,
+            // PROC_PIDTBSDINFO's nonzero argument includes zombies. Their
+            // start time still has to match: ESRCH alone is not stop evidence.
+            // xnu/bsd/kern/proc_info.c: proc_pidinfo's findzomb branch.
+            1,
             (&mut info as *mut BsdInfo).cast(),
             size as i32,
         )
@@ -100,6 +103,49 @@ fn info(pid: u32) -> io::Result<BsdInfo> {
         return Err(io::Error::last_os_error());
     }
     Ok(info)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn an_unreaped_zombie_keeps_its_birth_identity_and_proves_execution_exit() {
+        let mut child = Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let expected = identity(child.id()).unwrap();
+        // EOF is the deterministic exit barrier; keep wait() until after the
+        // identity/exit assertions so this child remains an unreaped zombie.
+        drop(child.stdin.take());
+        let end = Instant::now() + Duration::from_secs(2);
+        let result = (|| {
+            loop {
+                if info(child.id())?.status == 5 {
+                    break;
+                }
+                if Instant::now() >= end {
+                    return Err(invalid("fixture_zombie_not_observed"));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(identity(child.id())?, expected);
+            assert!(has_exited(&expected)?);
+            let mut stale = expected;
+            stale.birth = "stale_birth".into();
+            assert_eq!(
+                has_exited(&stale).unwrap_err().to_string(),
+                "process_identity_changed"
+            );
+            Ok::<_, io::Error>(())
+        })();
+        child.wait().unwrap();
+        result.unwrap();
+    }
 }
 fn boot_id() -> io::Result<String> {
     let mut boot = Timeval { sec: 0, usec: 0 };

@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 import { ProposalService, RunnerRegistry, RuntimeStore } from '@vane/orchestrator';
 import { Projects } from './projects.js';
 test('S06 unfinished replacement files stay updating and outside default context',async()=>{
-  const root=mkdtempSync(join(tmpdir(),'vane-replacement-index-')),source=join(root,'source'),pack=join(root,'pack'),data=join(root,'data');mkdirSync(source);mkdirSync(pack);
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'vane-replacement-index-'))),source=join(root,'source'),pack=join(root,'pack'),data=join(root,'data');mkdirSync(source);mkdirSync(pack);
   writeFileSync(join(source,'code.txt'),'safe');
   const sha=createHash('sha256').update('safe').digest('hex');
   const old=`---\ntype: Rule\nstatus: stable\nx_vane:\n  layer: L2\n  anchors: [{path: code.txt, lines: [1, 1], exactLfSha256: ${sha}}]\n---\nReliable advice\n`;

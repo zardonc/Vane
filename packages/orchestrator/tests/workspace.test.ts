@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, renameSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync, renameSync, symlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +8,7 @@ import { WorkspaceService } from '../src/workspace/service.js';
 import type { RuntimePlatformPort, RuntimeEvidence } from '@vane/agent-gateway';
 
 function fixture(){
-  const root=mkdtempSync(join(tmpdir(),'vane-w28-')),source=join(root,'source');mkdirSync(source);
+  const root=realpathSync(mkdtempSync(join(tmpdir(),'vane-w28-'))),source=join(root,'source');mkdirSync(source);
   const git=(...args:string[])=>execFileSync('git',['-c','gc.auto=0','-c','maintenance.auto=0','-C',source,...args],{encoding:'utf8',windowsHide:true}).trim();
   git('init','-b','main');git('config','core.autocrlf','false');git('config','user.email','fixture@example.invalid');git('config','user.name','fixture');
   writeFileSync(join(source,'hello.txt'),'selected baseline\n');git('add','.');git('commit','-m','baseline');
@@ -34,6 +34,21 @@ test('W01 selected clean local commit creates a detached independent materialize
     expect(readFileSync(join(f.source,'hello.txt'),'utf8')).toBe('selected baseline\n');
     await service.close();
   }finally{f.close();}
+});
+
+test('W12 explicit workspace registration rejects ancestor links and accepts the registered canonical identity',async()=>{
+  const f=fixture(),alias=join(f.root,'source-alias');
+  symlinkSync(f.source,alias,process.platform==='win32'?'junction':'dir');
+  const service=new WorkspaceService(f.store,{locks:f.locks});
+  try{
+    await expect(service.prepare({...f.request,sourceCwd:alias})).rejects.toThrow('WORKSPACE_LINK_UNSUPPORTED');
+    expect(service.get('w1')).toBeUndefined();
+    const index=readFileSync(join(f.source,'.git','index'));
+    const workspace=await service.prepare(f.request);
+    expect(workspace.phase).toBe('ready');expect(workspace.sourceCwd).toBe(f.source);
+    expect(readFileSync(join(f.source,'.git','index'))).toEqual(index);
+    expect(readFileSync(join(f.source,'hello.txt'),'utf8')).toBe('selected baseline\n');
+  }finally{await service.close();f.close();}
 });
 
 test('W06 restart after durable intent completes the same operation without losing the first error',async()=>{
