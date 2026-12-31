@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline';
 import { createWorkbenchClient } from '../packages/workbench-ui/src/client.js';
 import type { DeliveryRecord, ManagedTask, WorkspaceRecord } from '../packages/orchestrator/src/index.js';
 import { discoverBirth, sampleOwnedTrees } from './phase1a-process-sampling.js';
-import { counterbalancedOrder, validateMeasurement } from '../apps/daemon/src/measurement-records.js';
+import { activeOwnedProcesses, counterbalancedOrder, validateMeasurement, type OwnedProcessIdentity } from '../apps/daemon/src/measurement-records.js';
 
 export const taskSet = ['one', 'two', 'three'];
 const digest = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
@@ -66,7 +66,8 @@ export async function runH4b(mode: 'serial' | 'copies-2' | 'copies-3', dedicated
   const start = performance.now(), f = fixture(`h4b-${mode}`), before = f.snapshot();
   const phases: { phase: string; task?: string; startMs: number; endMs: number; elapsedMs: number }[] = [];
   const measured = async <T>(phase: string, action: () => Promise<T>, task?: string): Promise<T> => { const a = performance.now() - start; try { return await action(); } finally { const b = performance.now() - start, record = { phase, ...(task ? { task } : {}), startMs: a, endMs: b, elapsedMs: b - a }; phases.push(record); appendFileSync(join(f.root, 'phases.jsonl'), JSON.stringify(record) + '\n'); } };
-  const peers: { socket: Socket; cwd: string; pid: number; descendantPid: number; workDurationMs: number }[] = [], released = new Set<number>();
+  type Peer = { socket: Socket; cwd: string; pid: number; descendantPid: number; workDurationMs: number };
+  const peers: Peer[] = [], released = new Set<Peer>();
   const gate = createServer(socket => { socket.on('error', () => {}); const lines = createInterface({ input: socket }); lines.on('line', line => peers.push({ socket, ...JSON.parse(line) })); socket.on('close', () => lines.close()); });
   gate.listen(0, '127.0.0.1'); await once(gate, 'listening'); const address = gate.address(); if (!address || typeof address === 'string') throw new Error('GATE_ADDRESS');
   const provider = join(f.root, 'provider.cjs');
@@ -87,11 +88,18 @@ if(m.method==='turn/interrupt'){send({id:m.id,result:{}});send({method:'turn/com
   const observations: Awaited<ReturnType<typeof sampleOwnedTrees>>[] = [];
   let appRoot: Awaited<ReturnType<typeof discoverBirth>> | undefined;
   let controllerRoot: Awaited<ReturnType<typeof discoverBirth>> | undefined;
-  const agentRoots = new Map<number, Awaited<ReturnType<typeof discoverBirth>>>();
+  const agentRoots = new Map<Peer, OwnedProcessIdentity>(), retired: OwnedProcessIdentity[] = [];
+  const executions = new Map<string, OwnedProcessIdentity['execution']>();
   const sample = () => measured('instrumentation', async () => {
-    const live = peers.filter(peer => !released.has(peer.pid));
-    for (const peer of live) if (!agentRoots.has(peer.pid)) try { agentRoots.set(peer.pid, await discoverBirth(peer.pid)); } catch { agentRoots.set(peer.pid, { pid: peer.pid, birth: 'unobserved' }); }
-    if (appRoot) observations.push(await sampleOwnedTrees([appRoot, ...(controllerRoot ? [controllerRoot] : [])], live.map(peer => agentRoots.get(peer.pid)!)));
+    const live = peers.filter(peer => !released.has(peer));
+    for (const peer of live) if (!agentRoots.has(peer)) {
+      const execution = executions.get(peer.cwd); check(execution, 'MEASUREMENT_EXECUTION_UNOBSERVED');
+      let processIdentity: Awaited<ReturnType<typeof discoverBirth>>;
+      try { processIdentity = await discoverBirth(peer.pid); } catch { processIdentity = { pid: peer.pid, birth: 'unobserved' }; }
+      agentRoots.set(peer, { execution: execution!, process: processIdentity });
+    }
+    const active = activeOwnedProcesses([...agentRoots.values()], retired);
+    if (appRoot) observations.push(await sampleOwnedTrees([appRoot, ...(controllerRoot ? [controllerRoot] : [])], active.map(value => value.process)));
   });
   try {
     daemon = await measured('preparation', () => launchDaemon(f));
@@ -119,14 +127,18 @@ if(m.method==='turn/interrupt'){send({id:m.id,result:{}});send({method:'turn/com
           check(third.resource.status === 'idle' && third.resource.reason === 'waiting_runner_slot' && third.dispatch?.phase === 'pending', 'THIRD_COPY_NOT_WAITING'); thirdCopyWaiting = true;
           check(peers.length === 2, 'MORE_THAN_TWO_RUNNING');
         }
-        await sample();
         const activeStates = new Map<string, ManagedTask>();
         for (const item of current) {
-          activeStates.set(item.copy.id, await client.request<ManagedTask>(`/api/tasks/${item.task.id}`));
+          const state = await client.request<ManagedTask>(`/api/tasks/${item.task.id}`);
+          activeStates.set(item.copy.id, state); check(state.dispatch?.identity, 'MEASUREMENT_EXECUTION_UNOBSERVED');
+          executions.set(item.copy.cwd, state.dispatch!.identity);
+        }
+        await sample();
+        for (const item of current) {
           const peer = peers.find(peer => peer.cwd === item.copy.cwd)!;
           const runStart = item.dispatchedAt, releaseAt = performance.now() - start;
           phases.push({ phase: 'dispatch-to-barrier', task: item.copy.id, startMs: runStart, endMs: releaseAt, elapsedMs: releaseAt - runStart });
-          peer.socket.write('release\n'); released.add(peer.pid);
+          peer.socket.write('release\n'); released.add(peer); retired.push(agentRoots.get(peer)!);
         }
         for (const item of current) {
           const completed = await measured('run-and-physical-stop', () => waitUntil(() => client.request<ManagedTask>(`/api/tasks/${item.task.id}`), value => value.resource.status === 'idle' && value.stopStatus === 'confirmed', 15000), item.copy.id);
@@ -156,7 +168,7 @@ if(m.method==='turn/interrupt'){send({id:m.id,result:{}});send({method:'turn/com
     const record = { schema: 1, kind: 'H4b', mode, track: 'synthetic-owned', outcome, binding: binding(f), fixtureConfigSha256: digest(readFileSync(provider)), nativeBinarySha256: digest(readFileSync(nativeBinary)),
       before, after: f.snapshot(), tasks, phases, observations, human: humanCosts(), decision: 'pending', totalElapsedMs: performance.now() - start, diskBytes: diskBytes(f.root), diskByteSemantics: 'sum of retained logical file lengths; physical allocated/compressed/shared disk bytes unverified',
       thirdCopyWaiting, maxRunning: mode === 'serial' ? 1 : 2, copiesProvisioned: 3, waveSize: mode === 'serial' ? 1 : mode === 'copies-2' ? 2 : 3,
-      coldWarm: { fixture: 'cold', application: 'cold', osCache: 'uncontrolled', vendorCache: 'unknown' }, cleanupConfirmed, cleanupError, appRoot: appRoot ?? null, controllerRoot: controllerRoot ?? null, agentRoots: [...agentRoots.values()], diskCleanup: 'pending: artifacts and copies retained; public recycling requires seven-day mark and explicit approval',
+      coldWarm: { fixture: 'cold', application: 'cold', osCache: 'uncontrolled', vendorCache: 'unknown' }, cleanupConfirmed, cleanupError, appRoot: appRoot ?? null, controllerRoot: controllerRoot ?? null, agentRoots: [...agentRoots.values()].map(value => value.process), ownedProcessIdentities: [...agentRoots.values()], retiredProcessIdentities: retired, diskCleanup: 'pending: artifacts and copies retained; public recycling requires seven-day mark and explicit approval',
       limits: ['Three identical task workloads, each has a fresh copy; serial waves one, dual waves two, three prepared copies still only two running', 'Barrier holds are measured observation overhead, not model work; no sleep-generated costs or speedup claims', 'Polling is state observation, not a simulated task cost; phase intervals overlap and must not be summed as elapsed', 'Human costs and quality acceptance pending; model/platform/clean VM unverified', 'Dedicated desktop/workbench absent; embedded workbench client runs in shared test/controller process, excluded from daemon accounting', 'Lifetime tree coverage unknown, especially short-lived native CLI/proxy processes; observed snapshots are lower bounds', 'Native physical-stop records establish only current owned execution; historical unknown descendants are not checked by path', 'Cooperative protection is not an OS sandbox; ACP code writes disabled'], recordedAt: new Date().toISOString() };
     writeFileSync(join(f.root, 'measurement.json'), JSON.stringify(record, null, 2));
   }

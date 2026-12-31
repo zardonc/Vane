@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { summarizeCosts, validateDecision, accountTrees, counterbalancedOrder, validateMeasurement, observedPercentiles } from '../src/measurement-records.js';
+import { summarizeCosts, validateDecision, accountTrees, counterbalancedOrder, validateMeasurement, observedPercentiles, activeOwnedProcesses } from '../src/measurement-records.js';
 
 test('unknown human costs cannot become zero total or a Phase1A decision', () => {
   expect(summarizeCosts({ preparation: 12, run: 30, humanIntegration: null })).toEqual({ measuredMs: 42, totalMs: null, missing: ['humanIntegration'] });
@@ -24,6 +24,32 @@ test('six crossover blocks balance condition position and distinguish fixture wa
   const orders = Array.from({ length: 6 }, (_, i) => counterbalancedOrder(['original', 'manual-same', 'vane'], i));
   expect(orders).toHaveLength(6); expect(new Set(orders.map(order => order.join('/'))).size).toBe(6);
   for (const condition of ['original', 'manual-same', 'vane']) for (const position of [0, 1, 2]) expect(orders.filter(order => order[position] === condition)).toHaveLength(2);
+});
+
+test('retired execution and native birth never exclude a reused PID or double count its new Agent tree', () => {
+  const execution = { workspaceId: 'one', ownerIncarnation: 'owner', runId: 'run-one', runEpoch: 1, expectedTurnId: 'turn-one', requirementRevision: 1 };
+  const old = { execution, process: { pid: 20, birth: '2026-12-30T10:00:01Z' } };
+  const current = { execution: { ...execution, workspaceId: 'two', runId: 'run-two' }, process: { pid: 20, birth: '2026-12-30T10:00:02Z' } };
+  const active = activeOwnedProcesses([old, current, current], [old]);
+  expect(active).toEqual([current]);
+  const reborn = { ...old, process: { ...old.process, birth: current.process.birth } };
+  expect(activeOwnedProcesses([reborn], [old])).toEqual([reborn]);
+  const otherPid = { ...old, process: { ...old.process, pid: 22 } };
+  expect(activeOwnedProcesses([otherPid], [old])).toEqual([otherPid]);
+  const app = { pid: 10, birth: '2026-12-30T10:00:00Z' };
+  const rows = [{ ...app, parentPid: 1, cpuMs: 5, privateBytes: 100, residentBytes: 80 },
+    { ...current.process, parentPid: 10, cpuMs: 7, privateBytes: 200, residentBytes: 90 },
+    { pid: 21, birth: '2026-12-30T10:00:03Z', parentPid: 20, cpuMs: 3, privateBytes: 50, residentBytes: 40 }];
+  const accounted = accountTrees(rows, [app], active.map(value => value.process), true);
+  expect(accounted.valid).toBe(true); expect(accounted.app.pids).toEqual([10]);
+  expect(accounted.agent.pids).toEqual([20, 21]); expect(accounted.agent.cpuMs).toBe(10);
+  for (const [key, value] of [['workspaceId', 'other'], ['ownerIncarnation', 'other'], ['runId', 'other'], ['runEpoch', 2], ['expectedTurnId', 'other'], ['requirementRevision', 2]] as const) {
+    const retry = { ...old, execution: { ...execution, [key]: value } };
+    expect(activeOwnedProcesses([retry], [old])).toEqual([retry]);
+  }
+  const unknown = { ...current, process: { ...current.process, birth: 'unobserved' } };
+  const incomplete = accountTrees(rows, [app], activeOwnedProcesses([unknown], [old]).map(value => value.process), true);
+  expect(incomplete.valid).toBe(false); expect(incomplete.agent.cpuMs).toBeNull(); expect(incomplete.app.privateBytes).toBeNull();
 });
 
 test('measurement records require actual finite phases and pending costs; observed percentiles disclose comparable samples', () => {

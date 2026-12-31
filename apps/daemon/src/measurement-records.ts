@@ -1,3 +1,5 @@
+import type { ExecutionIdentity } from '@vane/agent-gateway';
+
 /** Public evidence boundary: missing observations never imply zero or acceptance. */
 export function summarizeCosts(costs: Record<string, number | null>) {
   const missing: string[] = []; let measuredMs = 0;
@@ -36,6 +38,14 @@ export function validateDecision(input: unknown) {
 }
 
 export interface ProcessIdentity { pid: number; birth: string }
+export interface OwnedProcessIdentity { execution: ExecutionIdentity; process: ProcessIdentity }
+/** Retirement belongs to one execution and native birth, never to a reusable PID. */
+export function activeOwnedProcesses(current: readonly OwnedProcessIdentity[], retired: readonly OwnedProcessIdentity[]) {
+  const key = (value: OwnedProcessIdentity) => JSON.stringify([value.execution.workspaceId, value.execution.ownerIncarnation, value.execution.runId,
+    value.execution.runEpoch, value.execution.expectedTurnId, value.execution.requirementRevision, value.process.pid, value.process.birth]);
+  const stopped = new Set(retired.map(key));
+  return [...new Map(current.filter(value => !stopped.has(key(value))).map(value => [key(value), value])).values()];
+}
 export interface ProcessObservation extends ProcessIdentity {
   parentPid: number; cpuMs: number | null; privateBytes: number | null; residentBytes: number | null;
 }

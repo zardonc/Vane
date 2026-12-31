@@ -128,6 +128,11 @@ the input contract; missing thresholds are required pending fields, not zero.
 
 ## Process metrics and limits
 
+The [repair record](repair.md) preserves the failed pre-repair full collection
+and distinguishes the tested identity regression from pending heavy validation.
+Peer retirement binds every execution revision field plus native PID/birth;
+later waves cannot inherit an earlier PID's retired state or cached birth.
+
 `measure-owned-processes.ps1` makes fresh PID/parent-PID-filtered CIM queries,
 never a systemwide unrelated inventory. Snapshots bind PID plus birth, exclude
 external Agent subtrees from Vane's daemon/native tree, reject overlap/reuse
