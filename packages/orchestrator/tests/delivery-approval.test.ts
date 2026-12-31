@@ -71,11 +71,18 @@ test('approval publication recovery fences unknown stop, sidecar identity drift 
 });
 
 test('concurrent cross-workspace global approval ID preserves the winner and leaves the loser approvable',async()=>{
-  const f=await verifiedFixture();try{
+  const started=Date.now(),stages:Array<{stage:string;elapsedMs:number;arrived?:number}>=[];
+  const diagnostics=process.env.VANE_TEST_CLEANUP_EVIDENCE_DIR,diagnosticFile=`approval-race-${process.pid}-${started}.json`;
+  const stage=(name:string,arrived?:number)=>{
+    stages.push({stage:name,elapsedMs:Date.now()-started,...(arrived===undefined?{}:{arrived})});
+    if(diagnostics)try{mkdirSync(diagnostics,{recursive:true});writeFileSync(join(diagnostics,diagnosticFile),JSON.stringify({label:'approval-race',stages},null,2),{mode:0o600});}catch{/* Evidence I/O preserves the original test behavior. */}
+  };
+  stage('fixture-start');const f=await verifiedFixture();stage('fixture-verified');try{
     const source2=join(f.root,'source2');f.git(f.root,'clone','--no-hardlinks',f.source,source2);f.git(source2,'config','user.name','fixture');f.git(source2,'config','user.email','fixture@example.invalid');
     f.store.putProject({id:'p2',name:'second repository',cwd:source2});
     f.tasks.create({id:'t2',projectId:'p2',runnerId:'r',goal:'second delivery',cwd:source2,sourceCwd:source2,workspaceMode:'worktree',deliveryContract:'baseline_patch'});
     const copy=await f.workspaces.prepare({taskId:'t2',workspaceId:'w2',operationId:'prepare2',sourceCwd:source2,selectedCommit:f.sha,controlRoot:f.copy.controlRoot});
+    stage('second-workspace-prepared');
     f.tasks.bindWorkspace('t2',copy,{workspaceId:'w2',cwd:copy.cwd,baselineSha:f.sha,writeBoundary:copy.cwd});
     const identity={...f.identity,workspaceId:'w2',runId:'run2'},pending={...f.tasks.require('t2'),dispatch:{phase:'pending' as const,dueAt:0,identity}};f.store.putTask(pending);
     await f.dispatcher.begin(pending,new AbortController().signal);const sending={...pending,dispatch:{...pending.dispatch,phase:'sending' as const}};f.store.putTask(sending);
@@ -84,10 +91,14 @@ test('concurrent cross-workspace global approval ID preserves the winner and lea
     await f.dispatcher.finish(sending,true);f.store.putRun({id:'run2',taskId:'t2',runnerId:'r',identity,status:'completed',holdsSlot:false});
     f.store.putTask({...f.tasks.require('t2'),dispatch:{...sending.dispatch,phase:'sent'},resource:{status:'idle'},stopStatus:'confirmed',inReview:true});
     const artifact=await f.delivery.freeze({workspaceId:'w2',artifactId:'approval2',identity,targetRef:'refs/heads/main',targetSha:f.targetSha});
+    stage('second-artifact-frozen');
     await f.delivery.verify({workspaceId:'w2',identity,manifestSha256:artifact.manifestSha256!,command:process.execPath,args:[]});
+    stage('second-artifact-verified');
     const requests=[f.request,{...f.request,workspaceId:'w2',identity,manifestSha256:artifact.manifestSha256!}],real=f.workspaces.saveDeliveryTask.bind(f.workspaces);let arrived=0,release!:()=>void;
-    const barrier=new Promise<void>(resolve=>{release=resolve;}),race=vi.spyOn(f.workspaces,'saveDeliveryTask').mockImplementation(async(...args)=>{if(++arrived===2)release();await barrier;return real(...args);});
+    const barrier=new Promise<void>(resolve=>{release=resolve;}),race=vi.spyOn(f.workspaces,'saveDeliveryTask').mockImplementation(async(...args)=>{stage('approval-at-publication',++arrived);if(arrived===2)release();await barrier;return real(...args);});
+    stage('approvals-start');
     const results=await Promise.allSettled(requests.map(request=>f.delivery.approve(request).catch(error=>{release();throw error;})));race.mockRestore();
+    stage('approvals-completed');
     expect(results.filter(item=>item.status==='fulfilled')).toHaveLength(1);expect(results.filter(item=>item.status==='rejected')).toHaveLength(1);
     const winner=results.findIndex(item=>item.status==='fulfilled'),loser=1-winner;
     expect((results[loser] as PromiseRejectedResult).reason.message).toContain('APPROVAL_ID_REUSED');

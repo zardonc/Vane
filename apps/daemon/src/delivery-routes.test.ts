@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { expect, test, vi } from 'vitest';
-import { RuntimeStore, RunnerRegistry, type ManagedTask, type WorkspaceRecord, type DeliveryRecord } from '@vane/orchestrator';
+import { RuntimeStore, RunnerRegistry, DeliveryService, type ManagedTask, type WorkspaceRecord, type DeliveryRecord } from '@vane/orchestrator';
 import { startDaemon } from './server.js';
 
 test.skipIf(process.platform!=='win32')('C4/T03/W01/W10 public owned Task freezes, verifies, approves and restarts; Worker cannot authorize delivery',async()=>{
@@ -24,6 +24,23 @@ if(m.method==='turn/interrupt'){send({id:m.id,result:{}});send({method:'turn/com
     authorizeCodeWrite:async(_task:ManagedTask,_copy:WorkspaceRecord,runner:{command:readonly string[]})=>approval(runner.command[0]!,runner.command.slice(1)),
     authorizeDeliveryVerification:async(request:{command:string;args:readonly string[]})=>request.command===process.execPath?approval(request.command,request.args):undefined};
   let daemon=await startDaemon(options);
+  const approvalFailures:Array<{code:string;systemCode?:string;elapsedMs:number}>=[];
+  const originalApprove=DeliveryService.prototype.approve;
+  const approvalDiagnostic=vi.spyOn(DeliveryService.prototype,'approve').mockImplementation(async function(this:DeliveryService,request){
+    const started=Date.now();
+    try{return await originalApprove.call(this,request);}
+    catch(error){
+      if(request.approvalRequestId==='public-human-request'&&request.note==='automated approval mechanism; human T02/H4b unverified'){
+        const code=error instanceof Error&&/^(?:[A-Z][A-Z0-9_]{0,95}|(?:cleanup|runtime|process|native|permission|git|artifact|candidate|workspace|delivery)_[a-z_]{1,48})$/.test(error.message)?error.message:'unclassified_error';
+        const systemCode=error&&typeof error==='object'&&'code' in error?error.code:undefined;
+        const failure={code,elapsedMs:Date.now()-started,...(typeof systemCode==='string'&&/^(ENOENT|EEXIST|EPERM|EACCES|EIO|ENOTDIR|ENOSPC|ENOTEMPTY|ETIMEDOUT|EBADF|EBUSY|EINVAL|ELOOP)$/.test(systemCode)?{systemCode}:{})};
+        approvalFailures.push(failure);
+        const diagnostics=process.env.VANE_TEST_CLEANUP_EVIDENCE_DIR;
+        if(diagnostics)try{mkdirSync(diagnostics,{recursive:true});writeFileSync(join(diagnostics,`public-approval-${process.pid}-${Date.now()}.json`),JSON.stringify({label:'public-approval',phase:'after-daemon-restart',...failure},null,2),{mode:0o600});}catch{/* Evidence I/O preserves the original operation error. */}
+      }
+      throw error;
+    }
+  });
   const request=(path:string,body?:unknown,token=daemon.managementToken)=>fetch(daemon.origin+path,{headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)}),signal:AbortSignal.timeout(60000)});
   const task=async(id:string)=>await(await request('/api/tasks/'+id)).json() as ManagedTask;
   try{
@@ -42,7 +59,7 @@ if(m.method==='turn/interrupt'){send({id:m.id,result:{}});send({method:'turn/com
     await daemon.close();daemon=await startDaemon(options);
     const approvalRequest={...bound,approvalRequestId:'public-human-request',note:'automated approval mechanism; human T02/H4b unverified'};
     expect((await request('/api/workspaces/owned/approve',{...bound,note:'missing required request ID'})).status).toBe(400);
-    const approval=await request('/api/workspaces/owned/approve',approvalRequest);expect(approval.status,await approval.clone().text()).toBe(200);
+    const approval=await request('/api/workspaces/owned/approve',approvalRequest);expect(approval.status,JSON.stringify({response:await approval.clone().text(),approvalFailures})).toBe(200);
     const approved=await approval.json() as DeliveryRecord;
     expect(await(await request('/api/workspaces/owned/approve',approvalRequest)).json()).toEqual(approved);
     expect((await request('/api/workspaces/owned/approve',{...approvalRequest,note:'changed reuse'})).status).toBe(409);
@@ -52,5 +69,5 @@ if(m.method==='turn/interrupt'){send({id:m.id,result:{}});send({method:'turn/com
     await daemon.close();daemon=await startDaemon(options);expect((await task(created.id)).state).toBe('done');
     expect((await(await request('/api/workspaces/owned')).json() as WorkspaceRecord).payload.delivery?.phase).toBe('approved');
     expect(await(await request('/api/workspaces/owned/approve',approvalRequest)).json()).toEqual(approved);
-  }finally{await daemon.close();}
+  }finally{try{await daemon.close();}finally{approvalDiagnostic.mockRestore();}}
 });
