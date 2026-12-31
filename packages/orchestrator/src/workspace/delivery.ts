@@ -185,6 +185,12 @@ export class DeliveryService {
     if(await realpath((await readFile(join(gitDir,'gitdir'),'utf8')).trim())!==await realpath(marker)||await text(candidate.cwd,['rev-parse','HEAD'])!==candidate.commitSha)throw new Error('DELIVERY_CANDIDATE_PRESERVED');
     try{await git(candidate.cwd,['symbolic-ref','--quiet','HEAD']);throw new Error('DELIVERY_CANDIDATE_USER_BRANCH');}catch(error){if((error as {code?:number}).code!==1)throw error;}
   }
+  private async candidateDirectory(cwd:string,expected?:string){
+    await noLinks(cwd);const physical=await lstat(cwd,{bigint:true});
+    const identity=`${physical.dev}:${physical.ino}:${physical.birthtimeNs}`;
+    if(!physical.isDirectory()||(expected!==undefined&&identity!==expected))throw new Error('DELIVERY_CANDIDATE_PRESERVED');
+    return identity;
+  }
   async verify(request:VerifyRequest):Promise<DeliveryRecord>{
     return this.exclusive(request.workspaceId,()=>this.verifyOwned(request));
   }
@@ -219,9 +225,9 @@ export class DeliveryService {
       this.verifyPermits.set(record.id,{permit,ownerToken});
       for(const name of ['.vane-tmp','.vane-cache','.vane-build','.vane-data'])await mkdir(join(cwd,name),{recursive:true});
       const identity={...request.identity,runId:`verify-${delivery.operationId}`,expectedTurnId:`verify-${delivery.artifactId}`};
-      const recordPath=join(record.controlRoot,'.meta','runtime',`${identity.runId}.json`),physicalBefore=await lstat(cwd,{bigint:true});
+      const recordPath=join(record.controlRoot,'.meta','runtime',`${identity.runId}.json`),directoryIdentity=await this.candidateDirectory(cwd);
       delivery={...delivery,candidate:{cwd,targetSha:manifest.targetSha,treeSha,commitSha,command:request.command,args:request.args,exitCode:null,
-        evidence:{type:'starting',writerStopped:false,takeoverAllowed:false},diskDigest:await diskDigest(cwd),directoryIdentity:`${physicalBefore.dev}:${physicalBefore.ino}:${physicalBefore.birthtimeNs}`}};
+        evidence:{type:'starting',writerStopped:false,takeoverAllowed:false},diskDigest:await diskDigest(cwd),directoryIdentity}};
       record=await this.save(record,delivery);this.starts.set(record.id,{recordPath,identity});
       const runtime=await this.options.runtime.start({operationId:identity.runId,ownerIncarnation:identity.ownerIncarnation,workspaceId:identity.workspaceId,executionIdentity:identity,
         recordPath,command:request.command,args:request.args,cwd,mode:'cooperative',purpose:'engineering',
@@ -232,9 +238,10 @@ export class DeliveryService {
         if(typeof exitCode==='number'||Date.now()>=deadline){runtime.fence();evidence=await runtime.stop({graceMs:200,deadlineMs:5000});break;}
         await new Promise<void>(done=>setTimeout(done,20));evidence=await runtime.inspect();exitCode=evidence.exitCode;
       }
-      const physical=await lstat(cwd,{bigint:true});
+      await this.candidateDirectory(cwd,directoryIdentity);
       const candidate:CandidateReceipt={cwd,targetSha:manifest.targetSha,treeSha,commitSha,command:request.command,args:request.args,exitCode:typeof exitCode==='number'?exitCode:null,evidence,
-        diskDigest:await diskDigest(cwd),directoryIdentity:`${physical.dev}:${physical.ino}:${physical.birthtimeNs}`};
+        diskDigest:await diskDigest(cwd),directoryIdentity};
+      await this.candidateDirectory(cwd,directoryIdentity);
       delivery={...delivery,candidate};
       if(evidence.writerStopped!==true)throw new Error('DELIVERY_VERIFICATION_STOP_UNKNOWN');
       await runtime.close();this.runtimes.delete(record.id);this.starts.delete(record.id);this.releaseVerify(record.id);permit=undefined;
@@ -244,6 +251,7 @@ export class DeliveryService {
       await this.options.checkpoint?.('before_branch',delivery);
       await this.candidateBytes(cwd,treeSha,record.sourceCwd);
       await this.verifyArtifact(record,request.manifestSha256);
+      await this.candidateDirectory(cwd,directoryIdentity);
       assertObject('commit',await git(record.sourceCwd,['cat-file','commit',commitSha]),commitSha);await this.directRef(record,`refs/vane/candidates/${delivery.artifactId}`);
       const branch=`refs/heads/vane/${record.taskId.replace(/[^a-zA-Z0-9_-]/g,'-').slice(0,48)}-${delivery.artifactId}`;
       await this.workspaces.withGitLock(record,async()=>{
