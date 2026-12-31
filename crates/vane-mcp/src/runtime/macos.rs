@@ -351,6 +351,9 @@ impl Owned {
                 }
             }
             if !anchor {
+                if signal == 19 {
+                    return Err(invalid("release_container_exited").into());
+                }
                 if unsafe { kill(-(self.pid as i32), 0) } != 0
                     && io::Error::last_os_error().raw_os_error() == Some(3)
                 {
@@ -378,7 +381,7 @@ impl Owned {
             {
                 return Ok(());
             }
-            if !immediate_proof || error.raw_os_error() != Some(3) {
+            if signal == 19 || !immediate_proof || error.raw_os_error() != Some(3) {
                 return Err(SignalFailure::sent(signal, error));
             }
         }
@@ -569,6 +572,29 @@ mod tests {
         child.reap().unwrap();
         assert_eq!(result.unwrap_err().raw_os_error(), Some(1));
         assert!(!child.released);
+    }
+
+    #[test]
+    fn release_missing_process_error_is_never_converted_into_authorization() {
+        let child = suspended_child();
+        let result = child.signal_with(19, |_, _| {
+            kill_and_observe_zombie(&child);
+            Err(io::Error::from_raw_os_error(3))
+        });
+        child.reap().unwrap();
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(3));
+        assert!(!child.released);
+    }
+
+    #[test]
+    fn reaped_missing_container_never_acknowledges_release() {
+        let child = suspended_child();
+        kill_and_observe_zombie(&child);
+        child.reap().unwrap();
+        let result = child.signal_with(19, |_, _| panic!("gone container must not be released"));
+        assert_eq!(result.unwrap_err().to_string(), "release_container_exited");
+        assert!(!child.released);
+        assert!(child.stopped().unwrap());
     }
 
     #[test]
