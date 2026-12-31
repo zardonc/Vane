@@ -43,6 +43,7 @@ unsafe extern "C" {
     fn proc_listpids(kind: u32, info: u32, buffer: *mut c_void, size: c_int) -> c_int;
 }
 unsafe extern "C" {
+    fn __error() -> *mut c_int;
     fn sysctlbyname(
         name: *const c_char,
         old: *mut c_void,
@@ -295,6 +296,12 @@ impl Owned {
         format!("pgid:{}", self.pid)
     }
     fn signal(&self, signal: i32) -> io::Result<()> {
+        // XNU killpg1 excludes zombies and can return EPERM for a group
+        // with no signalable members. Prove the complete stop before sending
+        // another stop signal; a permission error is never exit evidence.
+        if signal != 19 && self.stopped()? {
+            return Ok(());
+        }
         if !self.reaped.get() && identity(self.pid)? != self.birth {
             return Err(invalid("process_identity_changed"));
         }
@@ -336,14 +343,16 @@ impl Owned {
     pub fn members(&self) -> io::Result<Vec<ProcessIdentity>> {
         let mut pids = vec![0i32; 65536];
         let capacity = (pids.len() * 4) as i32;
+        // libproc maps syscall failure to zero, which is also the successful
+        // empty-list result. Clear this thread's errno and capture it before
+        // any other syscall; kill(-pgid, 0) cannot distinguish these outcomes.
+        unsafe { *__error() = 0 };
         let bytes = unsafe { proc_listpids(2, self.pid, pids.as_mut_ptr().cast(), capacity) };
-        if bytes == 0
-            && unsafe { kill(-(self.pid as i32), 0) } != 0
-            && io::Error::last_os_error().raw_os_error() == Some(3)
-        {
-            return Ok(vec![]);
+        let error = io::Error::last_os_error();
+        if bytes == 0 && error.raw_os_error() != Some(0) {
+            return Err(error);
         }
-        if bytes <= 0 || bytes >= capacity {
+        if bytes < 0 || bytes >= capacity || bytes % 4 != 0 {
             return Err(invalid("group_members_unknown"));
         }
         let mut members = vec![];

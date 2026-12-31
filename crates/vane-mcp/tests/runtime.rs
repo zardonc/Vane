@@ -152,6 +152,55 @@ fn service_fixture_is_published_only_after_payload_write() {
     assert_eq!(peer.read()["writerStopped"], true);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn stopping_an_empty_group_preserves_verified_exit_and_never_releases_a_suspended_child() {
+    for released in [false, true] {
+        let root = root();
+        let mut peer = Peer::new();
+        let mut request = launch(&root);
+        request["args"] = json!([
+            "-e",
+            "require('node:fs').writeFileSync('ran','yes');process.exit(0)"
+        ]);
+        peer.send(request);
+        let starting = peer.read();
+        assert_eq!(starting["type"], "starting", "{starting}");
+        if released {
+            peer.send(json!({"type":"release","operationId":"op","ownerIncarnation":"owner-a"}));
+            assert_eq!(peer.read()["type"], "running");
+            let end = Instant::now() + Duration::from_secs(5);
+            loop {
+                peer.send(
+                    json!({"type":"inspect","operationId":"op","ownerIncarnation":"owner-a"}),
+                );
+                let inspected = peer.read();
+                assert_eq!(inspected["type"], "inspection", "{inspected}");
+                if !inspected["exitCode"].is_null() {
+                    assert_eq!(inspected["exitCode"], 0, "{inspected}");
+                    break;
+                }
+                assert!(
+                    Instant::now() < end,
+                    "actual child exit missing: {inspected}"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        for _ in 0..2 {
+            peer.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":0,"deadlineMs":2000}));
+            let stopped = peer.read();
+            assert_eq!(stopped["type"], "stopped", "released={released}: {stopped}");
+            assert_eq!(
+                stopped["writerStopped"], true,
+                "released={released}: {stopped}"
+            );
+            assert_eq!(stopped["takeoverAllowed"], false, "{stopped}");
+        }
+        assert_eq!(root.join("ran").exists(), released);
+    }
+}
+
 #[test]
 fn starting_identity_is_durable_before_any_child_instruction() {
     let root = root();
@@ -310,7 +359,8 @@ fn rejected_start_never_probes_a_workspace_with_an_existing_owner_or_record() {
             assert_eq!(prior.read()["type"], "starting");
             if gate != "live" {
                 prior.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":0,"deadlineMs":2000}));
-                assert_eq!(prior.read()["writerStopped"], true);
+                let stopped = prior.read();
+                assert_eq!(stopped["writerStopped"], true, "{gate}: {stopped}");
             }
         }
         let mut live = if gate == "live" {
@@ -349,7 +399,8 @@ fn rejected_start_never_probes_a_workspace_with_an_existing_owner_or_record() {
         assert_eq!(watch.finish(), 0, "{gate}: rejected start wrote a probe");
         if let Some(prior) = &mut live {
             prior.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":0,"deadlineMs":2000}));
-            assert_eq!(prior.read()["writerStopped"], true);
+            let stopped = prior.read();
+            assert_eq!(stopped["writerStopped"], true, "{gate}: {stopped}");
         }
     }
 }
@@ -375,7 +426,8 @@ fn admitted_start_checks_temporary_dependency_writability_and_removes_the_probe(
             .starts_with(".vane-preflight-")
     }));
     peer.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":0,"deadlineMs":2000}));
-    assert_eq!(peer.read()["writerStopped"], true);
+    let stopped = peer.read();
+    assert_eq!(stopped["writerStopped"], true, "{stopped}");
 }
 
 #[test]
@@ -406,7 +458,8 @@ fn missing_registered_inventory_does_not_authorize_a_relocated_workspace_launch(
     peer.send(launch(&original));
     assert_eq!(peer.read()["type"], "starting");
     peer.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":0,"deadlineMs":2000}));
-    assert_eq!(peer.read()["writerStopped"], true);
+    let stopped = peer.read();
+    assert_eq!(stopped["writerStopped"], true, "{stopped}");
     drop(peer);
     std::fs::rename(&original, &moved).unwrap();
     std::fs::rename(prior.join(".meta"), prior.join("retained-meta")).unwrap();
@@ -436,7 +489,8 @@ fn an_initialized_empty_registered_inventory_preserves_first_workspace_launch() 
     peer.send(request);
     assert_eq!(peer.read()["type"], "starting");
     peer.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":0,"deadlineMs":2000}));
-    assert_eq!(peer.read()["writerStopped"], true);
+    let stopped = peer.read();
+    assert_eq!(stopped["writerStopped"], true, "{stopped}");
 }
 
 #[test]
@@ -449,7 +503,8 @@ fn renamed_physical_workspace_still_discovers_its_preserved_owner_sidecar() {
     peer.send(launch(&original));
     assert_eq!(peer.read()["type"], "starting");
     peer.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":0,"deadlineMs":2000}));
-    assert_eq!(peer.read()["writerStopped"], true);
+    let stopped = peer.read();
+    assert_eq!(stopped["writerStopped"], true, "{stopped}");
     drop(peer);
     std::fs::rename(&original, &moved).unwrap();
     let mut next = Peer::new();
@@ -608,7 +663,7 @@ fn descendants_first_observed_during_stop_remain_in_recovery_after_owner_loss() 
     request["args"] = json!([
         "-e",
         format!(
-            "const fs=require('node:fs');process.once('SIGTERM',()=>require('node:child_process').spawn('/usr/bin/python3',['-c',{}],{{stdio:'ignore'}}));fs.writeFileSync('root-ready','yes');setInterval(()=>{{if(fs.existsSync('finish'))process.exit(0)}},10)",
+            "const fs=require('node:fs');process.once('SIGTERM',()=>{{const fd=fs.openSync('escape-stderr','w');const child=require('node:child_process').spawn('/usr/bin/python3',['-c',{}],{{stdio:['ignore','ignore',fd]}});fs.closeSync(fd);child.on('error',error=>fs.writeFileSync('escape-exit',JSON.stringify({{code:error.code}})));child.on('exit',(code,signal)=>fs.writeFileSync('escape-exit',JSON.stringify({{code,signal}})))}});fs.writeFileSync('root-ready','yes');setInterval(()=>{{if(fs.existsSync('finish'))process.exit(0)}},10)",
             serde_json::to_string(python).unwrap()
         )
     ]);
@@ -621,8 +676,16 @@ fn descendants_first_observed_during_stop_remain_in_recovery_after_owner_loss() 
     // No inspect captures this descendant before the stop grace period.
     peer.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":1000,"deadlineMs":2000}));
     let stopped = peer.read();
-    assert_eq!(stopped["writerStopped"], false, "{stopped}");
-    assert!(root.join("escaped").exists());
+    let escape_stderr = std::fs::read_to_string(root.join("escape-stderr")).unwrap_or_default();
+    let escape_exit = std::fs::read_to_string(root.join("escape-exit")).unwrap_or_default();
+    assert_eq!(
+        stopped["writerStopped"], false,
+        "{stopped}; escape stderr={escape_stderr}; exit={escape_exit}"
+    );
+    assert!(
+        root.join("escaped").exists(),
+        "escape stderr={escape_stderr}; exit={escape_exit}"
+    );
     let pid: u32 = std::fs::read_to_string(root.join("member"))
         .unwrap()
         .parse()
