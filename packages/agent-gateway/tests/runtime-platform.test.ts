@@ -85,6 +85,7 @@ test.skipIf(!supported)('public native port records ownership before release and
     await expect(access(join(root,'ran'))).rejects.toThrow();
     await owned.release();await barrier(join(root,'ran'));
     expect(await owned.stop({graceMs:0,deadlineMs:2000})).toMatchObject({writerStopped:true,takeoverAllowed:false,codeWriteAuthorized:false});
+    expect(await owned.stop({graceMs:0,deadlineMs:2000})).toMatchObject({writerStopped:true,takeoverAllowed:false,codeWriteAuthorized:false});
   }finally{await owned.close();}
 });
 
