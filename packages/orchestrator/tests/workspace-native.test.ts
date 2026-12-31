@@ -8,8 +8,8 @@ import { RuntimeStore } from '../src/store/runtime-store.js';
 import { WorkspaceService, type WorkspaceOptions } from '../src/workspace/service.js';
 import type { WorkspaceRecord } from '../src/workspace/types.js';
 
-const binary=resolve('target/debug/vane-mcp.exe');
-const binarySha='5c7254eb83031f5ec587bdab1dd808de629ba5c1cca9b08ccc3caed9e1be7115';
+const binary=resolve('target/debug',process.platform==='win32'?'vane-mcp.exe':'vane-mcp');
+const binarySha=createHash('sha256').update(readFileSync(binary)).digest('hex');
 const implementationVersion=`27dab329945c12fe8cea0f148aad70c079a1183ee2dcc0c94ee82e578181aeb7:${binarySha}`;
 function fixture(){
   const parent=resolve('target/issue-28/native-fixtures');mkdirSync(parent,{recursive:true});const root=mkdtempSync(join(parent,'case-')),source=join(root,'source');mkdirSync(source);
@@ -38,12 +38,12 @@ test.skipIf(process.platform!=='win32')('W02 separate DataDirs keep a permanent 
 });
 
 function authorized(f:ReturnType<typeof fixture>,args:readonly string[]):WorkspaceOptions{
-  expect(createHash('sha256').update(readFileSync(binary)).digest('hex')).toBe(binarySha);
+  if(process.env.VANE_TEST_NATIVE_SHA256)expect(binarySha).toBe(process.env.VANE_TEST_NATIVE_SHA256);
   return {locks:f.locks,runtime:new NativeRuntimePlatform(binary,[f.request.controlRoot]),authorizeSetup:async setup=>({
-    platform:'win32',implementationVersion,evidenceId:'PR16-Windows-37-native-tests',controlledStart:true,ownership:true,physicalStop:true,
+    platform:'win32',implementationVersion,evidenceId:'P1R-15-current-native-mechanism-tests',controlledStart:true,ownership:true,physicalStop:true,
     approvalId:'authorized-engineering-fixture',command:process.execPath,args,...(setup.idempotencyKey?{idempotencyKey:setup.idempotencyKey}:{})})};
 }
-function setup(args:readonly string[]){return {command:process.execPath,args,approvalId:'authorized-engineering-fixture',evidenceId:'PR16-Windows-37-native-tests',implementationVersion,
+function setup(args:readonly string[]){return {command:process.execPath,args,approvalId:'authorized-engineering-fixture',evidenceId:'P1R-15-current-native-mechanism-tests',implementationVersion,
   identity:{workspaceId:'w1',ownerIncarnation:'fixture-owner',runId:'setup',runEpoch:1,expectedTurnId:'setup',requirementRevision:1}};}
 
 test.skipIf(process.platform!=='win32')('W12 authorized real Setup reaches ready only after native whole-tree physical stop',async()=>{

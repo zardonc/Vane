@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "policy": "Mappings select actual assertion records; shared tests are never added together as independent tests. Automated scope is not full matrix acceptance.",
+  "automated": [
+    {"ids":["C1","S01","S02","S03"],"files":["okf.test.ts","trusted-search.test.ts","project-facts.test.ts","source-snapshot.test.ts","public-boundary.test.ts","baselines.test.ts"],"scope":"Type-only OKF, pack/role/Tier isolation, stable+fresh, evidence invalidation; real model cache attribution unverified"},
+    {"ids":["C6"],"files":["knowledge-index.test.ts","freshness.test.ts","replacement-chains.test.ts","recheck-locks.test.ts"],"scope":"Chinese/literal search, LF/indentation/multiple anchors, stop-time replacement; existing performance assertions retained without calling them current T07"},
+    {"ids":["T01","T07","T10"],"files":["project-intake.test.ts","intake-files.test.ts","workspace-downgrade.test.ts","acceptance.test.ts"],"scope":"Noninvasive intake, dirty and unsupported repository downgrade; complete real special-platform fixtures unverified"},
+    {"ids":["T02","H4b"],"files":["source-snapshot.test.ts","replay-offline.test.ts","public-evidence.test.ts"],"scope":"Fixed snapshots and zero-model Replay mechanism only; human three-condition trial and end-to-end net benefit unverified"},
+    {"ids":["T03","S04"],"files":["proposals-review.test.ts","review-contracts.test.ts","acceptance.test.ts","project-facts.test.ts"],"scope":"Identity-bound handoff, pitfall approval and indexing, facts invalidation; real-model effectiveness unverified"},
+    {"ids":["C4","T11"],"files":["identity.test.ts","native-contract.test.ts","review-contracts.test.ts","acceptance.test.ts","public-evidence.test.ts"],"scope":"HTTP/WS/MCP scope, Host/Origin/token, stale Run/epoch/revision, late receipts, immutable artifact and approval CAS; later desktop scope deferred"},
+    {"ids":["T05","S05"],"files":["driver-contract.test.ts","stdio-driver.test.ts","protocol-probe.test.ts","replay-offline.test.ts","runbook-integration.test.ts","public-evidence.test.ts"],"scope":"Tolerant Reader, HTTP/stdio authenticated synthetic ACP, Replay; real authenticated Agent compatibility unverified"},
+    {"ids":["W01","W02"],"files":["workspace.test.ts","workspace-native.test.ts","workspace-routes.test.ts","dispatch.test.ts","public-evidence.test.ts"],"scope":"Independent detach copies/internal refs, reservations across DataDirs, actual cwd/backlinks and source/index preservation"},
+    {"ids":["W03"],"files":["resources.test.ts","dispatch.test.ts","dispatch-routes.test.ts","public-evidence.test.ts"],"scope":"Four single-resource queues, CAS dispatch, stale owner release, cancellation and real overlapping processes"},
+    {"ids":["W06"],"files":["workspace.test.ts","workspace-native.test.ts","workspace-routes.test.ts","delivery-interruption.test.ts"],"scope":"Five-step durable intent/checkpoint recovery, replaced/offline directory preservation, unknown Setup refusal"},
+    {"ids":["C2","W08","W12"],"files":["runtime-platform.test.ts","windows-inventory.test.ts","workspace-native.test.ts","dispatch.test.ts","dispatch-routes.test.ts","public-evidence.test.ts"],"scope":"OS ownership, PID birth/boot identity, descendants and physical stop, isolated mutable paths; cooperative protection is not an OS sandbox, ACP code writes disabled"},
+    {"ids":["T08","T09"],"files":["runtime.test.ts","session.test.ts","task-errors.test.ts","dispatch.test.ts","acceptance.test.ts","public-evidence.test.ts"],"scope":"Lost receipts, restart, recovery-first actions, quotas and bounded physical cleanup; no lease-based takeover"},
+    {"ids":["W10"],"files":["delivery.test.ts","delivery-diff.test.ts","delivery-staged.test.ts","delivery-object-tamper.test.ts","delivery-safety.test.ts","delivery-start-failure.test.ts","delivery-routes.test.ts","public-evidence.test.ts"],"scope":"Full uncommitted/untracked/binary/delete/rename freeze, manifest/full CAS, candidate execution, success branch and failed-candidate preservation"},
+    {"ids":["W11"],"files":["delivery.test.ts","delivery-safety.test.ts"],"scope":"Seven-day marking, explicit safe reclamation gates, sidecar/backlink/artifact/process checks and uncertain data preservation"},
+    {"ids":["C3","S06"],"files":["replacement-batches.test.ts","replacement-index.test.ts","preserved-state.test.ts","proposals-review.test.ts"],"scope":"Current same-pack two-member replacement, old/new/conflict and interrupted write/index recovery; cross-pack 30-file/full main batch deferred"},
+    {"ids":["T12"],"files":["runbook.test.ts","runbook-integration.test.ts","public-evidence.test.ts"],"scope":"Blind writers, frozen dependencies, no parent Runner wait, first-round convergence and two-round arbitration, final approval CAS; human quality acceptance unverified"}
+  ],
+  "deferred": [
+    {"ids":["C5"],"reason":"External host code-write leases, long-lived renewal and Hook semantics belong to later phases"},
+    {"ids":["C7"],"reason":"Complete power-loss/WAL/fullfsync and clean VM matrix; current crash/occupation assertions still run"},
+    {"ids":["C8"],"reason":"NSIS/portable distribution, embedded Node/JIT signing, clean VM and notification delivery"},
+    {"ids":["T04"],"reason":"Desktop sleep/window destruction/drafts/notifications"},
+    {"ids":["T06"],"reason":"Main-directory partial apply and batch recovery"},
+    {"ids":["T13","T14","S07","S08"],"reason":"Later Cron/trigger and advanced reuse scenarios"},
+    {"ids":["W04","W05","W07","W09"],"reason":"Complete WIP/private-index/main-apply chains; current downgrade/drift/preservation checks remain mapped above"},
+    {"ids":["W12-later"],"reason":"Later full-platform sandbox and CLI compatibility; only actual host ownership evidence can pass"}
+  ]
+}

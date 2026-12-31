@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync,mkdtempSync,readFileSync,writeFileSync,existsSync } from 'node:fs';
 import { join,resolve } from 'node:path';
 import { expect,test } from 'vitest';
@@ -25,8 +26,9 @@ if(m.method==='turn/interrupt'){clearInterval(timer);send({id:m.id,result:{}});s
 });`);
   const store=new RuntimeStore(join(dataDir,'workspace.db'));store.putProject({id:'p',name:'project',cwd:source});
   new RunnerRegistry(store).create({id:'runner',name:'controlled fixture',driverType:'codex_app_server',command:[process.execPath,provider],maxConcurrency:2,contextPolicy:{contextWindowTokens:1000}});store.close();
-  const daemon=await startDaemon({dataDir,nativeBinary:resolve('target/debug/vane-mcp.exe'),nativeImplementationVersion:'27dab329',workspaceRoots:[join(root,'.vane-wt')],
-    authorizeCodeWrite:async(_task,_workspace,runner)=>({platform:'win32',implementationVersion:'27dab329',nativeBinarySha256:'5c7254eb83031f5ec587bdab1dd808de629ba5c1cca9b08ccc3caed9e1be7115',evidenceId:'PR16-Windows-37-native-tests',controlledStart:true,ownership:true,physicalStop:true,
+  const nativeBinary=resolve('target/debug/vane-mcp.exe'),nativeBinarySha256=createHash('sha256').update(readFileSync(nativeBinary)).digest('hex');
+  const daemon=await startDaemon({dataDir,nativeBinary,nativeImplementationVersion:'27dab329',workspaceRoots:[join(root,'.vane-wt')],
+    authorizeCodeWrite:async(_task,_workspace,runner)=>({platform:'win32',implementationVersion:'27dab329',nativeBinarySha256,evidenceId:'P1R-15-current-native-mechanism-tests',controlledStart:true,ownership:true,physicalStop:true,
       approvalId:'authorized-issue-29-fixture',command:runner.command[0]!,args:runner.command.slice(1)})});
   const request=(path:string,body?:unknown)=>fetch(daemon.origin+path,{headers:{Authorization:'Bearer '+daemon.managementToken,'Content-Type':'application/json'},...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)}),signal:AbortSignal.timeout(15000)});
   const logs:unknown[]=[];
@@ -89,8 +91,9 @@ test.skipIf(process.platform!=='win32').each(['missing','wrong_version','wrong_b
   git('init','-b','main');git('config','user.email','fixture@example.invalid');git('config','user.name','fixture');writeFileSync(join(source,'code'),'base');git('add','.');git('commit','-m','baseline');const sha=git('rev-parse','HEAD');
   const args=['-e',"require('fs').writeFileSync('unauthorized','bad')"],store=new RuntimeStore(join(dataDir,'workspace.db'));store.putProject({id:'p',name:'project',cwd:source});
   new RunnerRegistry(store).create({id:'runner',name:'fixture',driverType:'codex_app_server',command:[process.execPath,...args],contextPolicy:{contextWindowTokens:1000}});store.close();
-  const daemon=await startDaemon({dataDir,nativeBinary:resolve('target/debug/vane-mcp.exe'),nativeImplementationVersion:'native-version',authorizeCodeWrite:async()=>mode==='missing'?undefined:{platform:process.platform,
-    implementationVersion:mode==='wrong_version'?'old-version':'native-version',nativeBinarySha256:mode==='wrong_binary'?'0'.repeat(64):'5c7254eb83031f5ec587bdab1dd808de629ba5c1cca9b08ccc3caed9e1be7115',
+  const nativeBinary=resolve('target/debug/vane-mcp.exe'),nativeBinarySha256=createHash('sha256').update(readFileSync(nativeBinary)).digest('hex');
+  const daemon=await startDaemon({dataDir,nativeBinary,nativeImplementationVersion:'native-version',authorizeCodeWrite:async()=>mode==='missing'?undefined:{platform:process.platform,
+    implementationVersion:mode==='wrong_version'?'old-version':'native-version',nativeBinarySha256:mode==='wrong_binary'?'0'.repeat(64):nativeBinarySha256,
     evidenceId:'native',approvalId:'host',controlledStart:true,ownership:true,physicalStop:true,command:process.execPath,args}});
   const request=(path:string,body?:unknown)=>fetch(daemon.origin+path,{headers:{Authorization:'Bearer '+daemon.managementToken,'Content-Type':'application/json'},...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)}),signal:AbortSignal.timeout(15000)});
   try{const task=await(await request('/api/tasks',{projectId:'p',runnerId:'runner',goal:'never write',workspaceMode:'worktree'})).json() as ManagedTask;

@@ -12,16 +12,29 @@ import type { SetupAuthorization,WorkspaceService } from './service.js';
 import type { WorkspaceRecord } from './types.js';
 const execute=promisify(execFile);
 /** Detect protected main files/index, common configuration and user refs; this is cooperative detection, not a sandbox. */
-export async function protectedGitDigest(record:WorkspaceRecord,declaredRefs:readonly string[]=[],metadataOnly=false):Promise<string>{
+export async function protectedGitDigest(record:WorkspaceRecord,declaredRefs:readonly string[]=[],metadataOnly=false,store?:RuntimeStore):Promise<string>{
   const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.toUpperCase().startsWith('GIT_')));
   const git=async(args:string[])=>(await execute('git',['-c','core.hooksPath=','-c','gc.auto=0','-C',record.sourceCwd,...args],{encoding:'utf8',windowsHide:true,timeout:30000,maxBuffer:16*1024*1024,env:{...env,GIT_OPTIONAL_LOCKS:'0'}})).stdout;
   const digest=createHash('sha256');
-  digest.update((await git(['for-each-ref','--format=%(refname):%(objectname)'])).split('\n').filter(line=>!declaredRefs.some(ref=>line.startsWith(`${ref}:`))).join('\n'));
+  const lines=(await git(['for-each-ref','--format=%(refname):%(objectname)'])).split('\n'),allowed=[...declaredRefs];
+  // A sibling's published immutable delivery legitimately adds common refs.
+  // Exclude only exact ledger-bound values, never the whole Vane namespace.
+  for(const sibling of store?.listWorkspaces()??[]){
+    if(sibling.id===record.id||sibling.commonDir!==record.commonDir||sibling.ownership!=='managed')continue;
+    const delivery=sibling.payload.delivery,manifest=delivery?.manifest;
+    if(!delivery||!manifest||['freezing','removed'].includes(delivery.phase))continue;
+    if(manifest.workspaceId!==sibling.id||manifest.taskId!==sibling.taskId||!sameExecutionIdentity(manifest.identity,delivery.identity))throw new Error('WORKSPACE_MANAGED_DELIVERY_REF_IDENTITY');
+    const expected:[string,string][]=[[`refs/vane/artifacts/${delivery.artifactId}`,manifest.resultSha]];
+    if(delivery.candidate)expected.push([`refs/vane/candidates/${delivery.artifactId}`,delivery.candidate.commitSha]);
+    if(delivery.branch&&delivery.candidate)expected.push([delivery.branch,delivery.candidate.commitSha]);
+    for(const [ref,sha] of expected){if(!lines.includes(`${ref}:${sha}`))throw new Error('WORKSPACE_MANAGED_DELIVERY_REF_DRIFT');allowed.push(ref);}
+  }
+  digest.update(lines.filter(line=>!allowed.some(ref=>line.startsWith(`${ref}:`))).join('\n'));
   const gitDir=resolve(record.cwd,(await execute('git',['-C',record.cwd,'rev-parse','--git-dir'],{encoding:'utf8',windowsHide:true,timeout:30000,env:{...env,GIT_OPTIONAL_LOCKS:'0'}})).stdout.trim());
   async function metadata(directory:string,root:'common'|'copy'|undefined):Promise<void>{
     for(const name of (await readdir(directory)).sort()){
       if(root==='common'&&['objects','logs','worktrees'].includes(name)||root==='copy'&&['index','index.lock','logs'].includes(name))continue;
-      const path=join(directory,name),ref=relative(record.commonDir,path).replaceAll('\\','/');if(declaredRefs.includes(ref))continue;
+      const path=join(directory,name),ref=relative(record.commonDir,path).replaceAll('\\','/');if(allowed.includes(ref))continue;
       const stat=await lstat(path);if(stat.isDirectory())await metadata(path,undefined);
       else if(stat.isFile()){if(stat.size>16*1024*1024)throw new Error('WORKSPACE_PROTECTED_METADATA_CAPACITY');digest.update(JSON.stringify([path,stat.mode,stat.nlink]));digest.update(await readFile(path));}
       else throw new Error('WORKSPACE_PROTECTED_METADATA_TYPE');
@@ -67,7 +80,7 @@ export class WorkspaceDispatcher implements TaskExecutionGate {
       if(!approval||approval.platform!==process.platform||!approval.implementationVersion||!approval.evidenceId||!approval.approvalId
         ||!approval.controlledStart||!approval.ownership||!approval.physicalStop||approval.command!==runner.command[0]
         ||JSON.stringify(approval.args)!==JSON.stringify(runner.command.slice(1))||runner.driverType!=='codex_app_server')throw new Error('WORKSPACE_CODE_WRITE_APPROVAL_REQUIRED');
-      const digest=await protectedGitDigest(record);this.current(task);signal.throwIfAborted();
+      const digest=await protectedGitDigest(record,[],false,this.store);this.current(task);signal.throwIfAborted();
       active.record=await this.workspaces.reserveExecution(record,identity,digest);
     }catch(error){if(!active.record){active.unregister?.();permit.release(ownerToken);this.active.delete(identity.runId);}throw error;}
   }
@@ -75,7 +88,7 @@ export class WorkspaceDispatcher implements TaskExecutionGate {
     this.current(task);const active=this.active.get(task.dispatch!.identity.runId);
     if(!active)throw new Error('WORKSPACE_DISPATCH_NOT_RESERVED');
     if(active.record){
-      if(await protectedGitDigest(active.record)!==active.record.payload.execution!.protectedDigest)throw new Error('WORKSPACE_PROTECTED_GIT_DRIFT');
+      if(await protectedGitDigest(active.record,[],false,this.store)!==active.record.payload.execution!.protectedDigest)throw new Error('WORKSPACE_PROTECTED_GIT_DRIFT');
       this.current(task);active.record=await this.workspaces.finalizeExecution(active.record,active.identity);this.current(task);
     }
   }
@@ -99,7 +112,7 @@ export class WorkspaceDispatcher implements TaskExecutionGate {
   async finish(task:ManagedTask,stopped:boolean){
     const active=task.dispatch&&this.active.get(task.dispatch.identity.runId);if(!active)return;
     let valid=stopped;
-    try{if(active.record){valid=valid&&await protectedGitDigest(active.record)===active.record.payload.execution!.protectedDigest;await this.workspaces.settleExecution(active.record,active.identity,valid);}}
+    try{if(active.record){valid=valid&&await protectedGitDigest(active.record,[],false,this.store)===active.record.payload.execution!.protectedDigest;await this.workspaces.settleExecution(active.record,active.identity,valid);}}
     finally{
       // Unknown physical ownership retains both Workspace and budget/slot. No timeout grants takeover.
       if(stopped){active.unregister?.();active.permit.release(JSON.stringify(active.identity));this.active.delete(active.identity.runId);}

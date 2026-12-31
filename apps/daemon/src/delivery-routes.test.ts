@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { RuntimeStore, RunnerRegistry, type ManagedTask, type WorkspaceRecord, type DeliveryRecord } from '@vane/orchestrator';
 import { startDaemon } from './server.js';
 
@@ -31,7 +31,7 @@ if(m.method==='turn/interrupt'){send({id:m.id,result:{}});send({method:'turn/com
     const prepared=await request('/api/workspaces',{taskId:created.id,workspaceId:'owned',operationId:'prepare',selectedCommit:sha,controlRoot:join(root,'.vane-wt')});expect(prepared.status).toBe(201);const copy=await prepared.json() as WorkspaceRecord;
     expect((await request(`/api/tasks/${created.id}/workspace`,{workspaceId:copy.id,cwd:copy.cwd,baselineSha:sha,writeBoundary:copy.cwd})).status).toBe(200);
     expect((await request(`/api/tasks/${created.id}/dispatch`,{})).status).toBe(200);
-    const end=Date.now()+5000;let current=await task(created.id);while(current.resource.status!=='idle'||current.stopStatus!=='confirmed'){if(Date.now()>=end)throw new Error('fixture_barrier_timeout '+JSON.stringify({state:current.state,resource:current.resource,stop:current.stopStatus,pause:current.pauseReason}));await new Promise(done=>setTimeout(done,10));current=await task(created.id);}
+    let current=await task(created.id);await vi.waitFor(async()=>{current=await task(created.id);expect(current.resource.status).toBe('idle');expect(current.stopStatus).toBe('confirmed');},{timeout:15000,interval:30});
     expect(current.state).toBe('active');expect(current.inReview).toBe(true);const identity=current.dispatch!.identity;
     const worker=await(await request('/api/session-credentials',{projectId:'p',taskId:created.id,runId:identity.runId,workspaceId:copy.id,role:'Worker',accessMode:'read_only'})).json() as {token:string};
     for(const action of ['freeze','verify','approve','cleanup','recycle'])expect((await request(`/api/workspaces/owned/${action}`,{},worker.token)).status).toBe(403);

@@ -1,6 +1,7 @@
 import { expect, test, vi } from 'vitest';
 import { CodexAppServerDriver, StdioTransport } from '../src/index.js';
 import { alive, ownedTree } from './owned-processes.js';
+import { captureCleanup } from './cleanup-evidence.js';
 
 test.each([
   ['malformed JSON', 'process.stdout.write("secret-invalid\\n")'],
@@ -79,8 +80,8 @@ test('concurrent close callers wait until the captured provider and grandchild t
       expect((await reader.read()).value).toMatchObject({ method: 'ready' });
       const owned = await ownedTree(transport.processId!);
       if (process.platform === 'win32') expect(owned.length).toBeGreaterThanOrEqual(3);
-      await Promise.all([transport.close(), transport.close()]);
+      await captureCleanup('stdio-concurrent', () => Promise.all([transport.close(), transport.close()]));
       expect(owned.filter(alive)).toEqual([]);
-    } finally { await transport.close(); reader.releaseLock(); }
+    } finally { await captureCleanup('stdio-concurrent-finally', () => transport.close()); reader.releaseLock(); }
   }
 });

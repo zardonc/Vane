@@ -1,0 +1,49 @@
+name: Phase 1A public evidence
+on:
+  pull_request:
+  push:
+    branches: [main, feat/phase-1a-automated-development]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  evidence:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/native
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.13.1'
+      - uses: pnpm/action-setup@9bbca1e9dc2902adb87e8780fe5c98796985a62d # v6.1.1
+        with:
+          run_install: false
+      - name: Install pinned Rust from repository
+        shell: pwsh
+        run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: '. -> target/native'
+          shared-key: phase1a-${{ runner.os }}
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @vane/daemon exec playwright install chromium
+      - name: Standard checks and public evidence
+        run: node scripts/collect-phase1a-evidence.mjs
+      - name: Archive sanitized results even after failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase1a-${{ runner.os }}-${{ github.sha }}
+          if-no-files-found: error
+          path: |
+            target/issue-32/receipt.json
+            target/issue-32/*.log
+            target/issue-32/*tests.json
+            target/issue-32/scenarios/**/evidence.json
+            target/issue-32/cleanup-diagnostics/*.json

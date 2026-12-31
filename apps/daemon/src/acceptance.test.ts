@@ -109,7 +109,10 @@ test('read-only task dispatch completes through the daemon with five-state lifec
     expect(readFileSync(join(f.cwd,'code.txt'),'utf8')).toBe('before\nhello\nafter');
     const credential=await (await request(daemon,'/api/session-credentials',{projectId,taskId:'task',runId:'run',workspaceId:'workspace',role:'Worker',accessMode:'read_only'})).json() as {token:string};
     expect((await request(daemon,'/api/tasks',{projectId,runnerId:'runner',goal:'Forged task'},credential.token)).status).toBe(403);
-    expect((await request(daemon,'/api/tasks',{projectId,runnerId:'runner',goal:'Unsafe mode',workspaceMode:'worktree'})).status).toBe(400);
+    const planned=await request(daemon,'/api/tasks',{projectId,runnerId:'runner',goal:'Unconfirmed copy',workspaceMode:'worktree'});
+    expect(planned.status).toBe(201);const unconfirmed=await planned.json() as {id:string;state:string};expect(unconfirmed.state).toBe('draft');
+    expect((await request(daemon,`/api/tasks/${unconfirmed.id}/dispatch`,{})).status).toBe(409);
+    expect(readFileSync(join(f.cwd,'code.txt'),'utf8')).toBe('before\nhello\nafter');
   }finally{if(daemon)await stop(daemon);await f.cleanup();}
 });
 
