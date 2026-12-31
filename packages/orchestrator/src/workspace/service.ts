@@ -5,7 +5,7 @@ import { copyFile, lstat, mkdir, open, readFile, readdir, realpath, rename } fro
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { sameExecutionIdentity, type ExecutionIdentity, type OwnedRuntime, type RuntimePlatformPort } from '@vane/agent-gateway';
-import type { RuntimeStore } from '../store/runtime-store.js';
+import type { RuntimeStore, SupportingRecord } from '../store/runtime-store.js';
 import type { ManagedTask } from '../tasks/task-service.js';
 import type { SetupPlan, WorkspaceConfirmation, WorkspacePort, WorkspacePrepare, WorkspaceRecord } from './types.js';
 import type { DeliveryRecord } from './delivery-types.js';
@@ -129,10 +129,10 @@ export class WorkspaceService implements WorkspacePort {
     if(!this.leases.has(record.id))throw new Error('WORKSPACE_PHYSICAL_STOP_REQUIRED');
     return this.save(record,{phase,payload:{...record.payload,delivery}});
   }
-  async saveDeliveryTask(record:WorkspaceRecord,delivery:DeliveryRecord,task:ManagedTask,nextTask:ManagedTask):Promise<WorkspaceRecord>{
+  async saveDeliveryTask(record:WorkspaceRecord,delivery:DeliveryRecord,task:ManagedTask,nextTask:ManagedTask,approval?:SupportingRecord):Promise<WorkspaceRecord>{
     this.current(record);if(!this.leases.has(record.id))throw new Error('WORKSPACE_PHYSICAL_STOP_REQUIRED');
     const next={...record,payload:{...record.payload,delivery}};await atomic(this.sidecar(record),next);
-    if(!this.store.casWorkspaceTask(record,next,task,nextTask))throw new Error('DELIVERY_TASK_CAS_FAILED');return next;
+    if(!this.store.casWorkspaceTask(record,next,task,nextTask,approval))throw new Error('DELIVERY_TASK_CAS_FAILED');return next;
   }
   async refreshStopped(record:WorkspaceRecord,owner:ExecutionIdentity){
     await this.assertStopped(record,owner);if(!this.options.runtime)throw new Error('WORKSPACE_PHYSICAL_STOP_REQUIRED');

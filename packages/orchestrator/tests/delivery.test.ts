@@ -38,7 +38,7 @@ test.skipIf(process.platform!=='win32')('W10 interrupted freeze and external con
 
 test.skipIf(process.platform!=='win32')('C4/T03 stale identity, target, requirements and tampered artifact cannot approve a Task',async()=>{
   const f=await fixture();try{await f.stop();const artifact=await f.delivery.freeze({workspaceId:'w',artifactId:'tamper',identity:f.identity,targetRef:'refs/heads/main',targetSha:f.sha});
-    const approve={workspaceId:'w',identity:f.identity,manifestSha256:artifact.manifestSha256!,note:'test mechanism'};
+    const approve={workspaceId:'w',identity:f.identity,manifestSha256:artifact.manifestSha256!,approvalRequestId:'test-mechanism',note:'test mechanism'};
     await expect(f.delivery.approve({...approve,identity:{...f.identity,expectedTurnId:'late'}})).rejects.toThrow();
     await expect(f.delivery.approve({...approve,manifestSha256:'0'.repeat(64)})).rejects.toThrow('STALE_MANIFEST');
     const task=f.tasks.require('t');f.store.putTask({...task,goal:'changed without approval'});await expect(f.delivery.approve(approve)).rejects.toThrow('REQUIREMENTS_CHANGED');f.store.putTask(task);
@@ -62,7 +62,7 @@ test.skipIf(process.platform!=='win32')('T03 text replay with failed real comman
   const f=await fixture();try{writeFileSync(join(f.copy.cwd,'code'),'result');await f.stop();const artifact=await f.delivery.freeze({workspaceId:'w',artifactId:'failed',identity:f.identity,targetRef:'refs/heads/main',targetSha:f.sha});
     const result=await f.delivery.verify({workspaceId:'w',identity:f.identity,manifestSha256:artifact.manifestSha256!,command:process.execPath,args:['-e','process.exit(9)']});
     expect(result.phase).toBe('pending');expect(result.candidate?.exitCode).toBe(9);expect(result.error).toBe('DELIVERY_CANDIDATE_VALIDATION_FAILED');
-    expect(f.git(f.source,'for-each-ref','--format=%(refname)','refs/heads/vane')).toBe('');await expect(f.delivery.approve({workspaceId:'w',identity:f.identity,manifestSha256:artifact.manifestSha256!,note:'cannot approve branch contract'})).rejects.toThrow('CONTRACT_PENDING');
+    expect(f.git(f.source,'for-each-ref','--format=%(refname)','refs/heads/vane')).toBe('');await expect(f.delivery.approve({workspaceId:'w',identity:f.identity,manifestSha256:artifact.manifestSha256!,approvalRequestId:'failed-branch',note:'cannot approve branch contract'})).rejects.toThrow('CONTRACT_PENDING');
     expect(readFileSync(join(result.directory,'baseline.patch'),'utf8')).toContain('result');expect(f.tasks.require('t').state).not.toBe('done');
   }finally{await f.close();}
 });
@@ -72,7 +72,7 @@ test.skipIf(process.platform!=='win32')('T03 non-independent replay is pending; 
     const artifact=await f.delivery.freeze({workspaceId:'w',artifactId:'dependent',identity:f.identity,targetRef:'refs/heads/main',targetSha:f.targetSha});
     const result=await f.delivery.verify({workspaceId:'w',identity:f.identity,manifestSha256:artifact.manifestSha256!,command:process.execPath,args:['-e','process.exit(0)']});
     expect(result.phase).toBe('pending');expect(result.candidate).toBeUndefined();expect(result.manifest?.targetSha).toBe(f.targetSha);expect(f.tasks.require('t').state).not.toBe('done');
-    await f.delivery.approve({workspaceId:'w',identity:f.identity,manifestSha256:artifact.manifestSha256!,note:'Accept baseline-dependent patch only; no run verification claim'});expect(f.tasks.require('t').state).toBe('done');
+    await f.delivery.approve({workspaceId:'w',identity:f.identity,manifestSha256:artifact.manifestSha256!,approvalRequestId:'baseline-patch',note:'Accept baseline-dependent patch only; no run verification claim'});expect(f.tasks.require('t').state).toBe('done');
     expect(f.git(f.source,'for-each-ref','--format=%(refname)','refs/heads/vane')).toBe('');
   }finally{await f.close();}
 });
@@ -108,7 +108,7 @@ test.skipIf(process.platform!=='win32')('C4/T03 candidate runs against actual ta
     expect(result.phase).toBe('verified');expect(result.candidate?.exitCode).toBe(0);expect(result.candidate?.evidence.writerStopped).toBe(true);
     expect(f.git(f.source,'rev-parse',`${result.branch}^`)).toBe(f.sha);expect(f.tasks.require('t').state).not.toBe('done');
     expect(()=>f.tasks.review('t',f.identity,'accept','unbound')).toThrow('DELIVERY_APPROVAL_REQUIRED');
-    await f.delivery.approve({workspaceId:'w',identity:f.identity,manifestSha256:artifact.manifestSha256!,note:'automated mechanism test'});
+    await f.delivery.approve({workspaceId:'w',identity:f.identity,manifestSha256:artifact.manifestSha256!,approvalRequestId:'automated-mechanism',note:'automated mechanism test'});
     expect(f.tasks.require('t').state).toBe('done');expect(f.tasks.require('t').handoff.verified).toContainEqual(expect.objectContaining({kind:'artifact_delivery',manifestSha256:artifact.manifestSha256,exitCode:0}));
   }finally{await f.close();}
 });

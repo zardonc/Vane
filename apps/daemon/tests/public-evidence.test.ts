@@ -119,7 +119,7 @@ if(m.method==='turn/interrupt'){send({id:m.id,result:{}});send({method:'turn/com
         args: ['-e', i === 0 ? "if(require('fs').readFileSync('binary').length!==3)process.exit(9)" : 'process.exit(9)'] });
       expect(verified.phase).toBe(i === 0 ? 'verified' : 'pending'); expect(verified.candidate?.exitCode).toBe(i === 0 ? 0 : 9); deliveries.push(verified);
       expect(digest(readFileSync(join(frozen.directory, 'manifest.json')))).toBe(frozen.manifestSha256);
-      if (i === 0) await request(`/api/workspaces/${copy.id}/approve`, { ...bound, note: 'Synthetic approval mechanism; human T02/H4b remains unverified' });
+      if (i === 0) await request(`/api/workspaces/${copy.id}/approve`, { ...bound, approvalRequestId:`public-evidence-${copy.id}`, note: 'Synthetic approval mechanism; human T02/H4b remains unverified' });
       else expect(verified.error).toBe('DELIVERY_CANDIDATE_VALIDATION_FAILED');
       expect(readFileSync(join(copy.cwd, 'binary'))).toEqual(Buffer.from([0, 255, 128]));
       f.actions.push({ task: current, rejectedWorkerEscalation: forbidden.status, staleManifestRejected: true, physicallyStopped: true });

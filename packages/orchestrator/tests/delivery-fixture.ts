@@ -3,10 +3,10 @@ import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { acquireEntityLock, ReplayDriver, NativeRuntimePlatform, type RuntimePlatformPort } from '@vane/agent-gateway';
-import { RuntimeStore, RunnerRegistry, SessionManager, TaskService, WorkspaceService, WorkspaceDispatcher, ResourceCoordinator, DeliveryService, type DeliveryOptions } from '../src/index.js';
+import { RuntimeStore, RunnerRegistry, SessionManager, TaskService, WorkspaceService, WorkspaceDispatcher, ResourceCoordinator, DeliveryService, type DeliveryOptions, type WorkspaceOptions } from '../src/index.js';
 
 export const binary=resolve(process.env.VANE_NATIVE_BINARY??'target/debug/vane-mcp.exe');
-export async function fixture(options:{checkpoint?:DeliveryOptions['checkpoint'];targetCode?:string;contract?:'branch'|'baseline_patch';verificationRuntime?:RuntimePlatformPort;configure?:(source:string,git:(cwd:string,...args:string[])=>string)=>void}={}){
+export async function fixture(options:{checkpoint?:DeliveryOptions['checkpoint'];targetCode?:string;contract?:'branch'|'baseline_patch';runtime?:RuntimePlatformPort;locks?:WorkspaceOptions['locks'];verificationRuntime?:RuntimePlatformPort;configure?:(source:string,git:(cwd:string,...args:string[])=>string)=>void}={}){
   const parent=resolve('target/issue-30/fixtures');mkdirSync(parent,{recursive:true});
   const root=mkdtempSync(join(parent,'case-')),source=join(root,'source');mkdirSync(source);
   const git=(cwd:string,...args:string[])=>execFileSync('git',['-c','core.hooksPath=','-c','gc.auto=0','-c','maintenance.auto=0','-C',cwd,...args],{windowsHide:true}).toString().trim();
@@ -18,7 +18,7 @@ export async function fixture(options:{checkpoint?:DeliveryOptions['checkpoint']
   options.configure?.(source,git);
   const registry=new RunnerRegistry(store);registry.create({id:'r',name:'r',driverType:'codex_app_server',command:[process.execPath,'fixture'],maxConcurrency:1,contextPolicy:{contextWindowTokens:1000}});
   const sessions=new SessionManager(store,registry,()=>new ReplayDriver([])),tasks=new TaskService(store,sessions,'owner',async()=>({prompt:'p',evidence:{}}),()=>{}),resources=new ResourceCoordinator();
-  const runtime=new NativeRuntimePlatform(binary),workspaces=new WorkspaceService(store,{locks:{acquire:(path,signal)=>acquireEntityLock(binary,path,signal)},runtime});
+  const runtime=options.runtime??new NativeRuntimePlatform(binary),workspaces=new WorkspaceService(store,{locks:options.locks??{acquire:(path,signal)=>acquireEntityLock(binary,path,signal)},runtime});
   const dispatcher=new WorkspaceDispatcher(store,workspaces,resources,async()=>({platform:process.platform,implementationVersion:'native-27dab329',evidenceId:'test',controlledStart:true,ownership:true,physicalStop:true,approvalId:'test',command:process.execPath,args:['fixture']}));
   tasks.create({id:'t',projectId:'p',runnerId:'r',goal:'deliver code',acceptance:['exact bytes'],cwd:source,sourceCwd:source,workspaceMode:'worktree',deliveryContract:options.contract??'branch'});
   const copy=await workspaces.prepare({taskId:'t',workspaceId:'w',operationId:'prepare',sourceCwd:source,selectedCommit:sha,controlRoot:join(root,'.vane-wt')});

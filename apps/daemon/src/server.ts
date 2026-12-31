@@ -11,9 +11,9 @@ import { privateDirectory, requireRegularFile, writePrivate } from './private-fi
 import { bearer, boundary, Credentials, type Principal, type SessionScope } from './auth.js';
 import { Projects } from './projects.js';
 import { mcpRequest } from './mcp.js';
-import { previewContext } from './context.js';
+import { KnowledgeQueries } from './knowledge-queries.js';
 import {selectMcpTransport} from './transport.js';
-import {proposalSchema,observationSchema,knowledgeScopeSchema} from './request-schemas.js';
+import {proposalSchema,observationSchema} from './request-schemas.js';
 import {optionalExecutionBasis,recordObservation,executionObservations,type ExecutionBasis,type ExecutionObservation} from './execution-evidence.js';
 import { body,json,serveStatic,requestError,type RouteHandler } from './http.js';
 import { createTaskRoutes } from './task-routes.js';
@@ -71,6 +71,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     const taskCredentials=new Map<string,{token:string;env:Readonly<Record<string,string>>}>();
     const executionEnvironment=(id:string)=>({...process.env,...taskCredentials.get(id)?.env});
     const observations=(projectId:string,cwd:string,query='')=>executionObservations(ledger,projectId,cwd,query,executionEnvironment);
+    const knowledge=new KnowledgeQueries(projects,observations);
     let origin = '', closing: Promise<void> | undefined, lastActivity = Date.now(), tray = false, pending = 0;
     let resolveClosed!: () => void;
     const closed = new Promise<void>(resolve => { resolveClosed = resolve; });
@@ -90,11 +91,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       }
       projects.require(projectId);
     };
-    const sourceCwd = (principal:Principal, projectId:string) => {
-      if(principal.kind==='management')return realpathSync(projects.require(projectId).cwd);
-      const task=ledger.getTask(principal.scope.taskId)!;
-      return realpathSync(task.workspace?.sourceCwd??task.cwd);
-    };
+    const sourceCwd = (principal:Principal, projectId:string) => knowledge.sourceCwd(principal,projectId);
     const invoke = async (principal: Principal, name: string, args: Record<string, unknown>) => {
       const projectId = z.string().parse(args.projectId); projectAccess(principal, projectId, args);
       if(name==='propose_knowledge_patch'||name==='flag_observation'){
@@ -102,15 +99,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         if(name==='flag_observation'){const value=observationSchema.parse(input);proposalAccess(principal,value.identity);return proposals.observe(projectId,value.taskId,value.identity,value.note,value);}
         const value=proposalSchema.parse(input);proposalAccess(principal,value.identity);return proposals.propose({projectId,...value});
       }
-      const cwd=sourceCwd(principal,projectId), index=projects.index(projectId,cwd);
-      if (name === 'preview_context') {
-        const {projectId: _project,mode:_mode,...input}=args;void _project;void _mode;
-        return previewContext(index,cwd,principal,input,()=>observations(projectId,cwd));
-      }
-      const query = z.string().max(512).parse(args.query ?? ''), mode = z.enum(['default', 'inspect']).parse(args.mode ?? 'default');
-      if (name === 'search_knowledge') {const scope=knowledgeScopeSchema.optional().parse(args.scope);return index.search(query, { mode,...(scope?{scope:{...(scope.paths?{paths:scope.paths}:{}),...(scope.tools?{tools:scope.tools}:{}),...(scope.error===undefined?{}:{error:scope.error})}}: {}) });}
-      if (name === 'lookup_facts') return {...index.lookup_facts(query, { mode }),executionObservations:observations(projectId,cwd,query).filter(item=>mode==='inspect'||item.state==='fresh')};
-      throw new Error('FORBIDDEN');
+      return knowledge.invoke(principal,name,args);
     };
     const instanceId = randomUUID();
     const connections = new UiConnections(credentials,checkScope,{
@@ -153,8 +142,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         const previous=taskCredentials.get(task.id),token=previous?.token??credentials.issue(scope);if(previous)credentials.update(token,scope);
         taskCredentials.set(task.id,{token,env:{VANE_DATA_DIR:dataDir,VANE_SESSION_TOKEN:token}});
       }else taskCredentials.delete(task.id);
-      const context=await previewContext(projects.index(task.projectId,task.workspace.sourceCwd),task.workspace.sourceCwd,
-        {kind:'session',scope},{...task.knowledge,goal:task.goal},()=>observations(task.projectId,task.cwd));
+      const context=await knowledge.prepare(task,{kind:'session',scope});
       return {prompt:JSON.stringify({goal:task.goal,acceptance:task.acceptance,context:context.tiers,
         toolCallContext:{projectId:task.projectId,taskId:task.id,identity:task.dispatch!.identity},
         workspace:task.workspace,executionCwd:task.cwd,handoff:task.handoff,frozenPaths:task.frozenPaths??[],frozenPathsProtection:'prompt_only',

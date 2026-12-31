@@ -40,10 +40,17 @@ if(m.method==='turn/interrupt'){send({id:m.id,result:{}});send({method:'turn/com
     const verified=await request('/api/workspaces/owned/verify',{...bound,command:process.execPath,args:['-e',"if(require('fs').readFileSync('code','utf8')!=='owned delivery')process.exit(9)"]});expect(verified.status).toBe(200);const result=await verified.json() as DeliveryRecord;expect(result.phase).toBe('verified');expect(result.candidate?.exitCode).toBe(0);
     expect((await request(`/api/tasks/${created.id}/review`,{identity,decision:'accept',note:'unbound'})).status).toBe(409);
     await daemon.close();daemon=await startDaemon(options);
-    expect((await request('/api/workspaces/owned/approve',{...bound,note:'automated approval mechanism; human T02/H4b unverified'})).status).toBe(200);expect((await task(created.id)).state).toBe('done');
+    const approvalRequest={...bound,approvalRequestId:'public-human-request',note:'automated approval mechanism; human T02/H4b unverified'};
+    expect((await request('/api/workspaces/owned/approve',{...bound,note:'missing required request ID'})).status).toBe(400);
+    const approval=await request('/api/workspaces/owned/approve',approvalRequest);expect(approval.status).toBe(200);
+    const approved=await approval.json() as DeliveryRecord;
+    expect(await(await request('/api/workspaces/owned/approve',approvalRequest)).json()).toEqual(approved);
+    expect((await request('/api/workspaces/owned/approve',{...approvalRequest,note:'changed reuse'})).status).toBe(409);
+    expect((await task(created.id)).state).toBe('done');
     expect(readFileSync(join(source,'.git','index'))).toEqual(index);expect(git('rev-parse','HEAD')).toBe(sha);expect(git('rev-parse',`${result.branch}^`)).toBe(sha);
     writeFileSync(join(root,'evidence.json'),JSON.stringify({sha,identity,artifact,result,task:await task(created.id),nativeBinarySha256,indexBefore:index.toString('hex'),indexAfter:readFileSync(join(source,'.git','index')).toString('hex')},null,2));
     await daemon.close();daemon=await startDaemon(options);expect((await task(created.id)).state).toBe('done');
     expect((await(await request('/api/workspaces/owned')).json() as WorkspaceRecord).payload.delivery?.phase).toBe('approved');
+    expect(await(await request('/api/workspaces/owned/approve',approvalRequest)).json()).toEqual(approved);
   }finally{await daemon.close();}
 });

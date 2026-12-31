@@ -13,7 +13,7 @@ export function createDeliveryRoutes(delivery:DeliveryService,credentials:Creden
     switch(match[2]){
       case 'freeze':result=await delivery.freeze({...z.object({identity:identitySchema,artifactId:z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),targetRef:z.string(),targetSha:z.string()}).strict().parse(input),workspaceId});break;
       case 'verify':result=await delivery.verify({...bound.extend({command:z.string().min(1).max(4096),args:z.array(z.string().max(16000)).max(128)}).strict().parse(input),workspaceId});break;
-      case 'approve':result=await delivery.approve({...bound.extend({note:z.string().min(1).max(4000)}).strict().parse(input),workspaceId});break;
+      case 'approve':result=await delivery.approve({...bound.extend({approvalRequestId:z.string().min(1).max(128).refine(value=>!!value.trim()),note:z.string().min(1).max(4000)}).strict().parse(input),workspaceId});break;
       case 'cleanup':z.object({}).strict().parse(input);result=await delivery.markCleanup(workspaceId);break;
       case 'recycle':result=await delivery.recycle({...bound.extend({authorization:z.literal('recycle_verified_workspace')}).strict().parse(input),workspaceId});break;
     }

@@ -148,7 +148,7 @@ if(m.method==='turn/interrupt'){send({id:m.id,result:{}});send({method:'turn/com
           const verified = await measured('verify', () => client.request<DeliveryRecord>(`/api/workspaces/${item.copy.id}/verify`, { ...bound, command: process.execPath, args: ['-e', "const fs=require('fs');if(fs.readFileSync('task-output','utf8')!=='owned\\n'||!fs.readFileSync('binary').equals(Buffer.from([0,255,128])))process.exit(9)"] }), item.copy.id);
           check(verified.phase === 'verified' && verified.candidate?.exitCode === 0, 'QUALITY_FAILED');
           await measured('export', async () => {
-            const approved = await client.request<DeliveryRecord>(`/api/workspaces/${item.copy.id}/approve`, { ...bound, note: 'Synthetic mechanism approval; human value acceptance pending' });
+            const approved = await client.request<DeliveryRecord>(`/api/workspaces/${item.copy.id}/approve`, { ...bound, approvalRequestId:`measurement-${item.copy.id}-${frozen.artifactId}`, note: 'Synthetic mechanism approval; human value acceptance pending' });
             check(approved.phase === 'approved', 'EXPORT_FAILED'); const destination = join(f.root, 'exports', item.copy.id); mkdirSync(destination, { recursive: true });
             for (const name of readdirSync(frozen.directory)) if (statSync(join(frozen.directory, name)).isFile()) copyFileSync(join(frozen.directory, name), join(destination, name));
             check(digest(readFileSync(join(destination, 'manifest.json'))) === frozen.manifestSha256, 'IMMUTABLE_EXPORT_MISMATCH');

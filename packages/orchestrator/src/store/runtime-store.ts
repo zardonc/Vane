@@ -84,11 +84,12 @@ export class RuntimeStore {
       previous.id,previous.lastOpId,previous.phase,previous.ownerEpoch,previous.ownerIncarnation,JSON.stringify(previous)).changes===1;
   }
   /** Dispatch reservation/finalization are short SQLite CAS gates over both Task and Workspace identities. */
-  casWorkspaceTask(previous:WorkspaceRecord,next:WorkspaceRecord,task:TaskBinding,nextTask:TaskBinding):boolean{
+  casWorkspaceTask(previous:WorkspaceRecord,next:WorkspaceRecord,task:TaskBinding,nextTask:TaskBinding,approval?:SupportingRecord):boolean{
     return this.db.transaction(()=>{
       if(JSON.stringify(this.getTask(task.id))!==JSON.stringify(task))return false;
+      if(approval&&this.getAttentionItem(approval.id))throw new Error('DELIVERY_APPROVAL_ID_REUSED');
       if(!this.casWorkspace(previous,next))return false;
-      this.putTask(nextTask);return true;
+      this.putTask(nextTask);if(approval)this.putAttentionItem(approval);return true;
     }).immediate();
   }
   casWorkspaceExecution(previous:WorkspaceRecord,next:WorkspaceRecord,identity:ExecutionIdentity,phase:'pending'|'sending'):boolean{
@@ -144,6 +145,18 @@ export class RuntimeStore {
   putAttentionItem(record: SupportingRecord): void { this.putSupporting('attention_items', 'attention_id', record); }
   putAttentionItems(records:readonly SupportingRecord[]):void {
     this.db.transaction(()=>{for(const record of records)this.putSupporting('attention_items','attention_id',record);}).immediate();
+  }
+  /** Reserve one knowledge approval owner and publish its durable intent in a short transaction. */
+  putKnowledgeApprovalItems(approvalRequestId:string,ownerId:string,records:readonly SupportingRecord[]):void {
+    this.db.transaction(()=>{
+      for(const record of this.listAttentionItems()){
+        if(record.id===ownerId)continue;
+        const approval=record.data.kind==='knowledge_write'?record.data.approval as {approvalRequestId?:string}
+          :record.data.kind==='knowledge_replacement'?record.data.batch as {approvalRequestId?:string}:undefined;
+        if(approval?.approvalRequestId===approvalRequestId)throw new Error('APPROVAL_ID_REUSED');
+      }
+      for(const record of records)this.putSupporting('attention_items','attention_id',record);
+    }).immediate();
   }
   getAttentionItem(id: string): SupportingRecord | undefined { return this.readJson<SupportingRecord>('attention_items', 'attention_id', id); }
   listAttentionItems(): readonly SupportingRecord[] { return this.listJson<SupportingRecord>('attention_items'); }
