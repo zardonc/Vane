@@ -11,6 +11,9 @@ mod os;
 #[cfg(not(any(windows, target_os = "macos")))]
 #[path = "runtime/unsupported.rs"]
 mod os;
+#[cfg(target_os = "macos")]
+#[path = "runtime/stop_observation.rs"]
+mod stop_observation;
 
 use crate::fault::error_code;
 pub use crate::fault::invalid;
@@ -633,6 +636,19 @@ impl Owned {
         }
         Ok(event)
     }
+    fn container_stopped(&mut self) -> io::Result<bool> {
+        self.remember_members()?;
+        let container_stopped = self.child.stopped();
+        if self.remember_observed_members()? {
+            self.persist()?;
+        }
+        let all_members = self
+            .record
+            .members
+            .iter()
+            .try_fold(true, |all, p| Ok::<_, io::Error>(os::has_exited(p)? && all))?;
+        Ok(container_stopped? && all_members)
+    }
     fn stop(&mut self, grace_ms: u64, deadline_ms: u64) -> io::Result<Value> {
         if deadline_ms == 0 || deadline_ms > 30000 || grace_ms > deadline_ms {
             return Err(invalid("invalid_stop_deadline"));
@@ -646,6 +662,8 @@ impl Owned {
         self.child.graceful()?;
         let end = Instant::now() + Duration::from_millis(deadline_ms);
         let grace = Instant::now() + Duration::from_millis(grace_ms);
+        #[cfg(target_os = "macos")]
+        let mut recovered_signal = false;
         while Instant::now() < grace {
             let stopped = self.child.stopped();
             if self.remember_observed_members()? {
@@ -657,6 +675,21 @@ impl Owned {
             std::thread::sleep(Duration::from_millis(10));
         }
         if !self.child.stopped()? {
+            #[cfg(target_os = "macos")]
+            if let Err(error) = self.child.terminate_for_stop() {
+                // The signal targets only the authenticated container. Keep
+                // the existing deadline and require complete fresh container
+                // and recorded-member proof; services remain independent.
+                stop_observation::after_signal_error(
+                    end,
+                    error,
+                    || self.container_stopped(),
+                    Instant::now,
+                    std::thread::sleep,
+                )?;
+                recovered_signal = true;
+            }
+            #[cfg(not(target_os = "macos"))]
             self.child.terminate()?;
         }
         loop {
@@ -665,17 +698,9 @@ impl Owned {
                 .services
                 .iter()
                 .try_fold(true, |all, p| Ok::<_, io::Error>(all && os::has_exited(p)?))?;
-            self.remember_members()?;
-            let container_stopped = self.child.stopped();
-            if self.remember_observed_members()? {
-                self.persist()?;
-            }
-            let all_members = self
-                .record
-                .members
-                .iter()
-                .try_fold(true, |all, p| Ok::<_, io::Error>(os::has_exited(p)? && all))?;
-            let stopped = container_stopped? && all_services && all_members;
+            let stopped = self.container_stopped()? && all_services;
+            #[cfg(target_os = "macos")]
+            let stopped = stopped && (!recovered_signal || Instant::now() < end);
             if stopped || Instant::now() >= end {
                 self.record.writer_stopped = stopped;
                 self.record.phase = if stopped { "stopped" } else { "unknown" }.into();
