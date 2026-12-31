@@ -46,7 +46,7 @@ export function checkKit(directory: string) {
       }
       if (!complete) missing.push(`${ref.kind}: complete real comparison required`);
       const actualHash = sha256(readFileSync(path)); if (ref.sha256 !== actualHash) { complete = false; missing.push(`${ref.kind}: evidence digest pending/mismatch`); }
-      return { ...ref, binding: summary.binding, complete, track: 'real-authenticated' };
+      return { ...ref, binding: summary.binding, complete, track: 'real-authenticated', actualRecordedAt: records.map(record => record.recordedAt) };
     } catch (error) { errors.push(error instanceof Error ? error.message : 'invalid evidence'); return { ...ref, complete: false }; }
   });
   const sealPath = join(output, 'experiment-seal.json');
@@ -54,8 +54,13 @@ export function checkKit(directory: string) {
   else {
     const seal = parse(sealPath), experiment = parse(join(output, 'experiment.json'));
     if (seal.experimentSha256 !== sha256(readFileSync(join(output, 'experiment.json'))) || JSON.stringify(seal.binding) !== JSON.stringify(decision.binding) || JSON.stringify(experiment.criteria) !== JSON.stringify(decision.criteria)) errors.push('sealed experiment/decision changed');
+    const time = (value: unknown) => typeof value === 'string' ? Date.parse(value) : NaN;
+    const criteriaTime = time((experiment.criteria as Record<string, unknown> | undefined)?.confirmedAt), sealTime = time(seal.sealedAt), decisionTime = time((decision.user as Record<string, unknown> | undefined)?.decidedAt);
+    if (!(criteriaTime <= sealTime && sealTime <= decisionTime)) errors.push('criteria/seal/decision chronology missing');
     for (const ref of resolved) {
-      const refTime = Date.parse(String(ref.recordedAt)); if (!(Date.parse(String(seal.sealedAt)) <= refTime)) errors.push('evidence predates experiment seal');
+      const refTime = time(ref.recordedAt); if (!(sealTime <= refTime)) errors.push('evidence predates experiment seal');
+      const actualTimes = Array.isArray(ref.actualRecordedAt) ? ref.actualRecordedAt : [];
+      if (!actualTimes.length || actualTimes.some(value => !(criteriaTime <= time(value) && sealTime <= time(value) && time(value) <= decisionTime))) errors.push(`${ref.kind}: actual record chronology missing or outside sealed trial/decision`);
     }
   }
   const gate = validateDecision({ ...decision, evidence: resolved });
