@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "status": "pending",
+  "binding": null,
+  "criteria": { "continue": null, "trim": null, "allowedOverhead": null, "confirmedAt": null, "provenance": null },
+  "user": { "actor": null, "decidedAt": null, "provenance": null },
+  "evidence": [
+    { "kind": "T02", "binding": null, "path": "T02.json", "sha256": null, "track": "real-authenticated", "complete": false, "recordedAt": null },
+    { "kind": "H4b", "binding": null, "path": "H4b.json", "sha256": null, "track": "real-authenticated", "complete": false, "recordedAt": null }
+  ],
+  "scope": "Current clean dual-copy scope only; later Phase1A requires an explicit version-bound continue decision",
+  "riskDisposition": null
+}
