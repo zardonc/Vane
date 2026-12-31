@@ -1,5 +1,6 @@
 //! macOS group control is cooperative, never an OS sandbox. Real-host evidence is required.
-use super::macos_diagnostics::{Stage, at};
+use super::macos_diagnostics::{ProofState, Stage, StopProof, at, stop_proof};
+use super::stop_observation::SignalFailure;
 use super::{ProcessIdentity, Start, invalid};
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::io;
@@ -188,6 +189,7 @@ pub struct Owned {
     reaped: std::cell::Cell<bool>,
     exit_status: std::cell::Cell<Option<std::process::ExitStatus>>,
     known: std::cell::RefCell<Vec<ProcessIdentity>>,
+    diagnose_stop: std::cell::Cell<bool>,
 }
 impl Owned {
     pub fn launch(request: &Start) -> io::Result<Self> {
@@ -273,6 +275,7 @@ impl Owned {
                 pid: pid as u32,
                 birth,
                 released: false,
+                diagnose_stop: std::cell::Cell::new(false),
                 reaped: std::cell::Cell::new(false),
                 exit_status: std::cell::Cell::new(None),
                 known: std::cell::RefCell::new(vec![]),
@@ -305,19 +308,29 @@ impl Owned {
         format!("pgid:{}", self.pid)
     }
     fn signal(&self, signal: i32) -> io::Result<()> {
-        self.signal_with(signal, |pid, signal| {
-            if unsafe { kill(pid, signal) } == 0 {
-                Ok(())
-            } else {
-                Err(io::Error::last_os_error())
-            }
-        })
+        self.signal_with(signal, Self::send_signal)
+    }
+    fn send_signal(pid: i32, signal: i32) -> io::Result<()> {
+        if unsafe { kill(pid, signal) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
     }
     fn signal_with(
         &self,
         signal: i32,
         send: impl FnOnce(i32, i32) -> io::Result<()>,
     ) -> io::Result<()> {
+        self.signal_attempt(signal, send, true)
+            .map_err(SignalFailure::into_error)
+    }
+    fn signal_attempt(
+        &self,
+        signal: i32,
+        send: impl FnOnce(i32, i32) -> io::Result<()>,
+        immediate_proof: bool,
+    ) -> Result<(), SignalFailure> {
         // XNU killpg1 excludes zombies and can return EPERM for a group
         // with no signalable members. Prove the complete stop before sending
         // another stop signal; a permission error is never exit evidence.
@@ -325,14 +338,14 @@ impl Owned {
             return Ok(());
         }
         if !self.reaped.get() && at(Stage::SignalRootIdentity, identity(self.pid))? != self.birth {
-            return Err(invalid("process_identity_changed"));
+            return Err(invalid("process_identity_changed").into());
         }
         if self.reaped.get() {
             let mut anchor = false;
             for member in self.known.borrow().iter() {
                 if !at(Stage::SignalKnownExit, has_exited(member))? {
                     if at(Stage::SignalKnownGroup, info(member.pid))?.pgid != self.pid {
-                        return Err(invalid("known_member_escaped_group"));
+                        return Err(invalid("known_member_escaped_group").into());
                     }
                     anchor = true;
                 }
@@ -343,7 +356,7 @@ impl Owned {
                 {
                     return Ok(());
                 }
-                return Err(invalid("group_identity_unknown"));
+                return Err(invalid("group_identity_unknown").into());
             }
         }
         let stage = match signal {
@@ -352,15 +365,21 @@ impl Owned {
             _ => Stage::SignalTerminate,
         };
         if let Err(error) = at(stage, send(-(self.pid as i32), signal)) {
+            if signal != 19 {
+                self.diagnose_stop.set(true);
+            }
             // The last live member can exit after the precheck. Only a fresh
             // complete proof (reaped root, successful inventory and known birth
             // identities) can supersede the signal error. Unknown stays failed.
             // Release must never turn an error into instruction authorization.
-            if signal != 19 && at(Stage::SignalPostcheck, self.stopped()).unwrap_or(false) {
+            if immediate_proof
+                && signal != 19
+                && at(Stage::SignalPostcheck, self.stopped()).unwrap_or(false)
+            {
                 return Ok(());
             }
-            if error.raw_os_error() != Some(3) {
-                return Err(error);
+            if !immediate_proof || error.raw_os_error() != Some(3) {
+                return Err(SignalFailure::sent(signal, error));
             }
         }
         Ok(())
@@ -426,13 +445,32 @@ impl Owned {
     pub fn terminate(&self) -> io::Result<()> {
         self.signal(9)
     }
+    pub(super) fn terminate_for_stop(&self) -> Result<(), SignalFailure> {
+        // The caller checks proof against its original deadline. Do not accept
+        // an unbounded immediate postcheck before handing back the send error.
+        self.signal_attempt(9, Self::send_signal, false)
+    }
     pub fn stopped(&self) -> io::Result<bool> {
-        at(Stage::StopReap, self.reap())?;
-        let current = at(Stage::StopInventory, self.members())?;
-        let known_exited = self.known.borrow().iter().try_fold(true, |all, member| {
-            Ok::<_, io::Error>(at(Stage::StopKnownExit, has_exited(member))? && all)
-        })?;
-        Ok(current.is_empty() && self.reaped.get() && known_exited)
+        let report = self.diagnose_stop.replace(false);
+        let mut proof = StopProof::default();
+        let result = (|| {
+            proof.root = ProofState::Error;
+            at(Stage::StopReap, self.reap())?;
+            proof.root = ProofState::from(self.reaped.get());
+            proof.inventory = ProofState::Error;
+            let current = at(Stage::StopInventory, self.members())?;
+            proof.inventory = ProofState::from(current.is_empty());
+            proof.known = ProofState::Error;
+            let known_exited = self.known.borrow().iter().try_fold(true, |all, member| {
+                Ok::<_, io::Error>(at(Stage::StopKnownExit, has_exited(member))? && all)
+            })?;
+            proof.known = ProofState::from(known_exited);
+            Ok(current.is_empty() && self.reaped.get() && known_exited)
+        })();
+        if report {
+            stop_proof(proof);
+        }
+        result
     }
     fn reap(&self) -> io::Result<()> {
         if !self.reaped.get() {

@@ -2,6 +2,62 @@
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[derive(Clone, Copy, Default)]
+pub(super) enum ProofState {
+    #[default]
+    Unobserved,
+    Error,
+    Yes,
+    No,
+}
+
+impl From<bool> for ProofState {
+    fn from(proved: bool) -> Self {
+        if proved { Self::Yes } else { Self::No }
+    }
+}
+
+impl ProofState {
+    fn label(self, yes: &'static str, no: &'static str) -> &'static str {
+        match self {
+            Self::Unobserved => "unobserved",
+            Self::Error => "error",
+            Self::Yes => yes,
+            Self::No => no,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct StopProof {
+    pub root: ProofState,
+    pub inventory: ProofState,
+    pub known: ProofState,
+}
+
+fn write_stop_proof(output: &mut impl Write, enabled: bool, proof: StopProof) -> io::Result<()> {
+    if enabled {
+        writeln!(
+            output,
+            "vane-macos-diagnostic stage=signal_error.stop_proof root={} inventory={} known={}",
+            proof.root.label("reaped", "pending"),
+            proof.inventory.label("empty", "live"),
+            proof.known.label("exited", "live"),
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn stop_proof(proof: StopProof) {
+    // This separate cap survives expected pid_info/ESRCH diagnostic noise.
+    // Owned requests one snapshot after each failed stop signal, not per poll.
+    static WRITTEN: AtomicUsize = AtomicUsize::new(0);
+    let setting = std::env::var_os("VANE_MACOS_RUNTIME_DIAGNOSTICS");
+    if enabled(setting.as_deref()) && WRITTEN.fetch_add(1, Ordering::Relaxed) < 8 {
+        let _ = write_stop_proof(&mut io::stderr().lock(), true, proof);
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Stage {
     PidInfo,
@@ -113,6 +169,43 @@ fn observe<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_signal_snapshot_distinguishes_incomplete_and_unavailable_proofs() {
+        let mut output = vec![];
+        write_stop_proof(
+            &mut output,
+            true,
+            StopProof {
+                root: ProofState::No,
+                inventory: ProofState::Yes,
+                known: ProofState::No,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            "vane-macos-diagnostic stage=signal_error.stop_proof root=pending inventory=empty known=live\n"
+        );
+        let mut output = vec![];
+        write_stop_proof(
+            &mut output,
+            true,
+            StopProof {
+                root: ProofState::Yes,
+                inventory: ProofState::Error,
+                known: ProofState::Unobserved,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            "vane-macos-diagnostic stage=signal_error.stop_proof root=reaped inventory=error known=unobserved\n"
+        );
+        let mut output = vec![];
+        write_stop_proof(&mut output, false, StopProof::default()).unwrap();
+        assert!(output.is_empty());
+    }
 
     #[test]
     fn only_an_exact_opt_in_enables_diagnostics() {
