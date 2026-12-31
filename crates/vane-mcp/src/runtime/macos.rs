@@ -1,4 +1,5 @@
 //! macOS group control is cooperative, never an OS sandbox. Real-host evidence is required.
+use super::macos_diagnostics::{Stage, at};
 use super::{ProcessIdentity, Start, invalid};
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::io;
@@ -102,7 +103,7 @@ fn info(pid: u32) -> io::Result<BsdInfo> {
         )
     } != size as i32
     {
-        return Err(io::Error::last_os_error());
+        return at(Stage::PidInfo, Err(io::Error::last_os_error()));
     }
     Ok(info)
 }
@@ -120,7 +121,7 @@ fn boot_id() -> io::Result<String> {
         )
     } != 0
     {
-        return Err(io::Error::last_os_error());
+        return at(Stage::BootIdentity, Err(io::Error::last_os_error()));
     }
     if size != std::mem::size_of::<Timeval>() || boot.sec <= 0 {
         return Err(invalid("boot_identity_unknown"));
@@ -320,17 +321,17 @@ impl Owned {
         // XNU killpg1 excludes zombies and can return EPERM for a group
         // with no signalable members. Prove the complete stop before sending
         // another stop signal; a permission error is never exit evidence.
-        if signal != 19 && self.stopped()? {
+        if signal != 19 && at(Stage::SignalPrecheck, self.stopped())? {
             return Ok(());
         }
-        if !self.reaped.get() && identity(self.pid)? != self.birth {
+        if !self.reaped.get() && at(Stage::SignalRootIdentity, identity(self.pid))? != self.birth {
             return Err(invalid("process_identity_changed"));
         }
         if self.reaped.get() {
             let mut anchor = false;
             for member in self.known.borrow().iter() {
-                if !has_exited(member)? {
-                    if info(member.pid)?.pgid != self.pid {
+                if !at(Stage::SignalKnownExit, has_exited(member))? {
+                    if at(Stage::SignalKnownGroup, info(member.pid))?.pgid != self.pid {
                         return Err(invalid("known_member_escaped_group"));
                     }
                     anchor = true;
@@ -345,12 +346,17 @@ impl Owned {
                 return Err(invalid("group_identity_unknown"));
             }
         }
-        if let Err(error) = send(-(self.pid as i32), signal) {
+        let stage = match signal {
+            19 => Stage::SignalRelease,
+            15 => Stage::SignalGraceful,
+            _ => Stage::SignalTerminate,
+        };
+        if let Err(error) = at(stage, send(-(self.pid as i32), signal)) {
             // The last live member can exit after the precheck. Only a fresh
             // complete proof (reaped root, successful inventory and known birth
             // identities) can supersede the signal error. Unknown stays failed.
             // Release must never turn an error into instruction authorization.
-            if signal != 19 && self.stopped().unwrap_or(false) {
+            if signal != 19 && at(Stage::SignalPostcheck, self.stopped()).unwrap_or(false) {
                 return Ok(());
             }
             if error.raw_os_error() != Some(3) {
@@ -377,7 +383,7 @@ impl Owned {
         let bytes = unsafe { proc_listpids(2, self.pid, pids.as_mut_ptr().cast(), capacity) };
         let error = io::Error::last_os_error();
         if bytes == 0 && error.raw_os_error() != Some(0) {
-            return Err(error);
+            return at(Stage::GroupList, Err(error));
         }
         if bytes < 0 || bytes >= capacity || bytes % 4 != 0 {
             return Err(invalid("group_members_unknown"));
@@ -387,14 +393,14 @@ impl Owned {
             if *pid > 0 {
                 match info(*pid as u32) {
                     Ok(current) if current.pgid == self.pid && current.status != 5 => {
-                        members.push(identity(*pid as u32)?)
+                        members.push(at(Stage::GroupMemberIdentity, identity(*pid as u32))?)
                     }
                     Ok(_) => {}
                     Err(error) => {
                         if unsafe { kill(*pid, 0) } == 0
                             || io::Error::last_os_error().raw_os_error() != Some(3)
                         {
-                            return Err(error);
+                            return at(Stage::GroupMemberInfo, Err(error));
                         }
                     }
                 }
@@ -421,10 +427,10 @@ impl Owned {
         self.signal(9)
     }
     pub fn stopped(&self) -> io::Result<bool> {
-        self.reap()?;
-        let current = self.members()?;
+        at(Stage::StopReap, self.reap())?;
+        let current = at(Stage::StopInventory, self.members())?;
         let known_exited = self.known.borrow().iter().try_fold(true, |all, member| {
-            Ok::<_, io::Error>(has_exited(member)? && all)
+            Ok::<_, io::Error>(at(Stage::StopKnownExit, has_exited(member))? && all)
         })?;
         Ok(current.is_empty() && self.reaped.get() && known_exited)
     }
@@ -437,7 +443,7 @@ impl Owned {
                 self.exit_status
                     .set(Some(std::process::ExitStatus::from_raw(exit_status)));
             } else if status < 0 {
-                return Err(io::Error::last_os_error());
+                return at(Stage::Reap, Err(io::Error::last_os_error()));
             }
         }
         Ok(())

@@ -1,4 +1,7 @@
 //! System primitives only. The daemon retains scheduling and write authorization.
+#[cfg(target_os = "macos")]
+#[path = "runtime/macos_diagnostics.rs"]
+mod macos_diagnostics;
 #[cfg(windows)]
 #[path = "runtime/windows.rs"]
 mod os;
@@ -822,10 +825,39 @@ pub fn run() -> io::Result<()> {
                     match current.stop(grace_ms, deadline_ms) {
                         Ok(evidence) => Ok(evidence),
                         Err(error) => {
+                            #[cfg(target_os = "macos")]
+                            {
+                                use macos_diagnostics::{Stage, failure};
+                                failure(
+                                    match current.record.phase.as_str() {
+                                        "starting" => Stage::StopFailedStarting,
+                                        "running" => Stage::StopFailedRunning,
+                                        "stopping" => Stage::StopFailedStopping,
+                                        "unknown" => Stage::StopFailedUnknown,
+                                        _ => Stage::StopFailedOther,
+                                    },
+                                    &error,
+                                );
+                            }
                             current.record.phase = "unknown".into();
                             current.record.writer_stopped = false;
                             current.record.takeover_allowed = false;
-                            let _ = current.persist();
+                            let persisted = current.persist();
+                            #[cfg(target_os = "macos")]
+                            let persisted = macos_diagnostics::at(
+                                macos_diagnostics::Stage::StopFenceWrite,
+                                persisted,
+                            );
+                            #[cfg(target_os = "macos")]
+                            macos_diagnostics::failure(
+                                if persisted.is_ok() {
+                                    macos_diagnostics::Stage::StopFencePersisted
+                                } else {
+                                    macos_diagnostics::Stage::StopFencePersistFailed
+                                },
+                                &error,
+                            );
+                            let _ = persisted;
                             Err(error)
                         }
                     }

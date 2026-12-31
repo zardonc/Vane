@@ -87,6 +87,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @vane/daemon exec playwright install chromium
       - name: Standard checks and public evidence
+        env:
+          # Error-stage traces only; retain the ordinary test settings and budgets.
+          VANE_MACOS_RUNTIME_DIAGNOSTICS: ${{ runner.os == 'macOS' && '1' || '0' }}
         run: node scripts/collect-phase1a-evidence.mjs
       - name: Archive sanitized results even after failure
         if: always()
