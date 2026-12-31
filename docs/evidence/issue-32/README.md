@@ -73,7 +73,9 @@ rechecks those test files rather than adding their old counts to new results.
 
 The Windows/macOS workflow is configured in
 `.github/workflows/phase1a-evidence.yml`; configuration does not prove hosted
-execution. This worktree can verify Windows runtime only. macOS, clean VM,
+execution. See [CI checkout repair](ci-repair.md) for immutable head-only PR
+checkout, actual source provenance and pending hosted verification.
+This worktree can verify Windows runtime only. macOS, clean VM,
 real authenticated Codex/ACP, user T02/H4b quality/cost decisions and later
 phase acceptance remain unverified. Cooperative ownership/drift protection
 is **not an OS sandbox**, and ACP code writes remain disabled.

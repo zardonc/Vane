@@ -18,6 +18,59 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target/native
     steps:
       - uses: actions/checkout@v4
+        env:
+          # checkout initializes Git without --object-format; this repo uses SHA256.
+          GIT_DEFAULT_HASH: sha256
+        with:
+          # v4 recognizes only 40-hex SHAs. Fetch history by ref, then pin below.
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.event.pull_request.head.ref && format('refs/heads/{0}', github.event.pull_request.head.ref) || github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pin and record immutable source
+        id: source
+        shell: pwsh
+        env:
+          REQUESTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          SOURCE_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          SOURCE_FETCH_REF: ${{ github.event.pull_request.head.ref && format('refs/heads/{0}', github.event.pull_request.head.ref) || github.ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:REQUESTED_SOURCE_SHA -cnotmatch '^[0-9a-f]{64}$') { throw 'Expected a full SHA256 source commit' }
+          $objectFormat = git rev-parse --show-object-format
+          if ($LASTEXITCODE -ne 0 -or $objectFormat -ne 'sha256') { throw 'Source repository must use SHA256 objects' }
+          $sourceRemote = git remote get-url origin
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot identify source repository' }
+          $expectedRemote = "$($env:GITHUB_SERVER_URL.TrimEnd('/'))/$($env:SOURCE_REPOSITORY)"
+          if (($sourceRemote.TrimEnd('/') -replace '\.git$', '') -ne $expectedRemote) { throw 'Fetched repository differs from requested source' }
+          # A moved/deleted ref must never substitute a newer commit for the event SHA.
+          git cat-file -e "$($env:REQUESTED_SOURCE_SHA)^{commit}"
+          if ($LASTEXITCODE -ne 0) { throw 'Requested immutable commit was not fetched' }
+          git checkout --force --detach $env:REQUESTED_SOURCE_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot detach at requested immutable commit' }
+          $sourceSha = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot identify checked-out source' }
+          $sourceSha = $sourceSha.Trim()
+          New-Item -ItemType Directory -Force target/issue-32 | Out-Null
+          [ordered]@{
+            schema = 1
+            repository = $env:SOURCE_REPOSITORY
+            sourceSha = $sourceSha
+            requestedSourceSha = $env:REQUESTED_SOURCE_SHA
+            fetchRef = $env:SOURCE_FETCH_REF
+            remoteUrl = $sourceRemote
+            objectFormat = $objectFormat
+            eventSha = $env:GITHUB_SHA
+            eventName = $env:GITHUB_EVENT_NAME
+            pullRequestBaseSha = $env:PR_BASE_SHA
+            runId = $env:GITHUB_RUN_ID
+            runAttempt = $env:GITHUB_RUN_ATTEMPT
+          } | ConvertTo-Json | Set-Content -Encoding utf8 target/issue-32/source.json
+          "sha=$sourceSha" >> $env:GITHUB_OUTPUT
+          if ($sourceSha -ne $env:REQUESTED_SOURCE_SHA) { throw 'Checked-out source differs from requested SHA' }
+          $headRef = git rev-parse --abbrev-ref HEAD
+          if ($LASTEXITCODE -ne 0 -or $headRef -ne 'HEAD') { throw 'Source HEAD must be detached' }
       - uses: actions/setup-node@v4
         with:
           node-version: '26.13.1'
@@ -39,9 +92,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: phase1a-${{ runner.os }}-${{ github.sha }}
+          name: phase1a-${{ runner.os }}-${{ steps.source.outputs.sha || github.event.pull_request.head.sha || github.sha }}
           if-no-files-found: error
           path: |
+            target/issue-32/source.json
             target/issue-32/receipt.json
             target/issue-32/*.log
             target/issue-32/*tests.json
