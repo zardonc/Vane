@@ -18,6 +18,37 @@ jobs:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target/native
     steps:
       - uses: actions/checkout@v4
+        with:
+          # PR evidence tests the immutable head, not an ephemeral merge ref.
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Record checked-out source
+        id: source
+        shell: pwsh
+        env:
+          REQUESTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          SOURCE_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sourceSha = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot identify checked-out source' }
+          $sourceSha = $sourceSha.Trim()
+          New-Item -ItemType Directory -Force target/issue-32 | Out-Null
+          [ordered]@{
+            schema = 1
+            repository = $env:SOURCE_REPOSITORY
+            sourceSha = $sourceSha
+            requestedSourceSha = $env:REQUESTED_SOURCE_SHA
+            eventSha = $env:GITHUB_SHA
+            eventName = $env:GITHUB_EVENT_NAME
+            pullRequestBaseSha = $env:PR_BASE_SHA
+            runId = $env:GITHUB_RUN_ID
+            runAttempt = $env:GITHUB_RUN_ATTEMPT
+          } | ConvertTo-Json | Set-Content -Encoding utf8 target/issue-32/source.json
+          "sha=$sourceSha" >> $env:GITHUB_OUTPUT
+          if ($sourceSha -ne $env:REQUESTED_SOURCE_SHA) { throw 'Checked-out source differs from requested SHA' }
       - uses: actions/setup-node@v4
         with:
           node-version: '26.13.1'
@@ -39,9 +70,10 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: phase1a-${{ runner.os }}-${{ github.sha }}
+          name: phase1a-${{ runner.os }}-${{ steps.source.outputs.sha || github.event.pull_request.head.sha || github.sha }}
           if-no-files-found: error
           path: |
+            target/issue-32/source.json
             target/issue-32/receipt.json
             target/issue-32/*.log
             target/issue-32/*tests.json
