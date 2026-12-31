@@ -109,6 +109,11 @@ export class WorkspaceService implements WorkspacePort {
   }
   /** No persisted idle flag or caller boolean grants freeze/recycle authority. The live owner keeps its native lock. */
   async assertStopped(record:WorkspaceRecord,owner:ExecutionIdentity):Promise<void>{
+    await this.proveStopped(record,owner);
+    const sidecar=JSON.parse(await readFile(this.sidecar(record),'utf8')) as WorkspaceRecord;
+    await this.reconcileDeliverySidecar(record,sidecar);
+  }
+  private async proveStopped(record:WorkspaceRecord,owner:ExecutionIdentity):Promise<void>{
     this.current(record);
     if(record.payload.execution?.phase!=='idle'||!sameExecutionIdentity(record.payload.execution.identity,owner))throw new Error('WORKSPACE_PHYSICAL_STOP_REQUIRED');
     const stopped=this.stopped.get(record.id);
@@ -123,7 +128,42 @@ export class WorkspaceService implements WorkspacePort {
       ||record.payload.execution?.phase!=='idle'||!sameExecutionIdentity(record.payload.execution.identity,owner))throw new Error('WORKSPACE_PHYSICAL_STOP_REQUIRED');
     await this.verifyEntity(record);if(!await this.registered(record))throw new Error('WORKSPACE_BACKLINK_CHANGED');
     await this.verifyPins(record);
-    if(JSON.stringify(JSON.parse(await readFile(this.sidecar(record),'utf8')))!==JSON.stringify(record))throw new Error('WORKSPACE_SIDECAR_CHANGED');
+  }
+  private approvalTransition(prior:DeliveryRecord,approved:DeliveryRecord):boolean{
+    const {approval,...published}=approved,manifest=prior.manifest;
+    return ['verified','pending'].includes(prior.phase)&&approved.phase==='approved'&&!!approval&&!!manifest
+      &&!!approval.approvalRequestId.trim()&&!!approval.note.trim()&&sameExecutionIdentity(approval.identity,prior.identity)
+      &&approval.artifactId===prior.artifactId&&approval.manifestSha256===prior.manifestSha256
+      &&approval.targetSha===manifest.targetSha&&approval.targetFilesDigest===manifest.targetFilesDigest
+      &&JSON.stringify({...published,phase:prior.phase})===JSON.stringify(prior);
+  }
+  private async reconcileDeliverySidecar(record:WorkspaceRecord,sidecar:WorkspaceRecord):Promise<void>{
+    if(JSON.stringify(sidecar)===JSON.stringify(record))return;
+    const ledger=record.payload.delivery,published=sidecar.payload.delivery;
+    if(record.phase!=='ready'||!ledger||!published||record.payload.execution?.phase!=='idle'
+      ||JSON.stringify({...sidecar,payload:{...sidecar.payload,delivery:ledger}})!==JSON.stringify(record))throw new Error('WORKSPACE_SIDECAR_CHANGED');
+    if(this.approvalTransition(published,ledger)){
+      const saved=this.store.getAttentionItem(`delivery-approval:${ledger.approval!.approvalRequestId}`),task=this.store.getTask(record.taskId) as ManagedTask|undefined;
+      if(saved?.taskId!==record.taskId||saved.data.kind!=='delivery_approval'||saved.data.workspaceId!==record.id
+        ||JSON.stringify(saved.data.result)!==JSON.stringify(ledger)||task?.state!=='done'
+        ||task.resource.status!=='idle'||task.stopStatus!=='confirmed'||!task.dispatch||!sameExecutionIdentity(task.dispatch.identity,ledger.identity)
+        ||task.requirementRevision!==ledger.identity.requirementRevision
+        ||!task.handoff.verified.some(item=>{if(!item||typeof item!=='object')return false;const receipt=item as Record<string,unknown>,approval=ledger.approval!;
+          return receipt.kind==='artifact_delivery_approval'&&receipt.approvalRequestId===approval.approvalRequestId&&receipt.manifestSha256===approval.manifestSha256
+            &&receipt.artifactId===approval.artifactId&&receipt.targetSha===approval.targetSha&&receipt.targetFilesDigest===approval.targetFilesDigest
+            &&receipt.note===approval.note&&!!receipt.identity&&sameExecutionIdentity(receipt.identity as ExecutionIdentity,approval.identity);
+        }))throw new Error('WORKSPACE_DELIVERY_PUBLICATION_UNRESOLVED');
+    }else if(this.approvalTransition(ledger,published)){
+      // The sidecar cannot approve. Roll back only a known publication boundary, retaining the verified artifact and any other workspace's winner.
+      const saved=this.store.getAttentionItem(`delivery-approval:${published.approval!.approvalRequestId}`);
+      if(saved&&(saved.data.kind!=='delivery_approval'||saved.data.workspaceId===record.id))throw new Error('WORKSPACE_DELIVERY_PUBLICATION_UNRESOLVED');
+    }else throw new Error('WORKSPACE_SIDECAR_CHANGED');
+    const owner=record.payload.execution.identity;await this.proveStopped(record,owner);
+    if(!this.options.runtime)throw new Error('WORKSPACE_PHYSICAL_STOP_REQUIRED');
+    await stoppedProof(this.options.runtime,join(record.controlRoot,'.meta','runtime',`${record.id}.json`),owner);
+    this.current(record);
+    if(JSON.stringify(JSON.parse(await readFile(this.sidecar(record),'utf8')))!==JSON.stringify(sidecar))throw new Error('WORKSPACE_SIDECAR_CHANGED');
+    await atomic(this.sidecar(record),record);
   }
   async saveDelivery(record:WorkspaceRecord,delivery:DeliveryRecord,phase:WorkspaceRecord['phase']=record.phase):Promise<WorkspaceRecord>{
     if(!this.leases.has(record.id))throw new Error('WORKSPACE_PHYSICAL_STOP_REQUIRED');
@@ -131,8 +171,10 @@ export class WorkspaceService implements WorkspacePort {
   }
   async saveDeliveryTask(record:WorkspaceRecord,delivery:DeliveryRecord,task:ManagedTask,nextTask:ManagedTask,approval?:SupportingRecord):Promise<WorkspaceRecord>{
     this.current(record);if(!this.leases.has(record.id))throw new Error('WORKSPACE_PHYSICAL_STOP_REQUIRED');
-    const next={...record,payload:{...record.payload,delivery}};await atomic(this.sidecar(record),next);
-    if(!this.store.casWorkspaceTask(record,next,task,nextTask,approval))throw new Error('DELIVERY_TASK_CAS_FAILED');return next;
+    const next={...record,payload:{...record.payload,delivery}};
+    if(!approval)await atomic(this.sidecar(record),next);
+    if(!this.store.casWorkspaceTask(record,next,task,nextTask,approval))throw new Error('DELIVERY_TASK_CAS_FAILED');
+    if(approval)await atomic(this.sidecar(record),next);return next;
   }
   async refreshStopped(record:WorkspaceRecord,owner:ExecutionIdentity){
     await this.assertStopped(record,owner);if(!this.options.runtime)throw new Error('WORKSPACE_PHYSICAL_STOP_REQUIRED');
@@ -312,7 +354,8 @@ export class WorkspaceService implements WorkspacePort {
       if(record.ownership==='external')return await this.save(record,{phase:'preserved',directoryIdentity:await identity(record.cwd),error:'WORKSPACE_EXTERNAL_OBSERVATION_ONLY'});
       if(record.setupStatus==='unknown'||record.phase==='setup_running')return await this.reconcileSetup(record,signal);
       if(record.phase==='preserved'||record.phase==='cleanup_pending'||record.phase==='removed')return record;
-      if(record.phase==='ready'){await this.verifyEntity(record);if(!await this.registered(record,signal))throw new Error('WORKSPACE_DIRECTORY_MISSING');return record;}
+      if(record.phase==='ready'){await this.verifyEntity(record);if(!await this.registered(record,signal))throw new Error('WORKSPACE_DIRECTORY_MISSING');
+        await this.reconcileDeliverySidecar(record,JSON.parse(await readFile(this.sidecar(record),'utf8')) as WorkspaceRecord);return record;}
       if(record.phase==='intent')record=await this.save(record,{phase:'occupied'});
       if(record.phase==='occupied'){
         const lock=await this.options.locks.acquire(record.commonDir,signal);

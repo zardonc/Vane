@@ -268,6 +268,7 @@ export class DeliveryService {
       if(saved.data.kind!=='delivery_approval'||saved.data.workspaceId!==request.workspaceId||!approval
         ||approval.approvalRequestId!==request.approvalRequestId||approval.manifestSha256!==request.manifestSha256
         ||!sameExecutionIdentity(approval.identity,request.identity)||approval.note!==request.note)throw new Error('DELIVERY_APPROVAL_ID_REUSED');
+      await this.workspaces.reconcile(request.workspaceId);
       return result;
     }
     const record=this.require(request.workspaceId);await this.workspaces.assertStopped(record,request.identity);
