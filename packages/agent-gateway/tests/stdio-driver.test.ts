@@ -43,7 +43,7 @@ test.skipIf(process.platform !== 'win32')('close captures and physically stops e
     const message = (await reader.read()).value as { params: { provider: number; descendant: number } };
     const owned = [transport.processId!, message.params.provider, message.params.descendant];
     expect(owned.every(alive)).toBe(true);
-    await transport.close();
+    await captureCleanup('multigeneration-first-close', () => transport.close());
     expect(owned.filter(alive)).toEqual([]);
   } finally { reader.releaseLock(); await captureCleanup('multigeneration-close', () => transport.close()); }
 });
