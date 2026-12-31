@@ -34,6 +34,9 @@ async function noLinks(path:string):Promise<void> {
     if(dirname(current)===current)break;
   }
 }
+async function directoryOrMissing(path:string):Promise<void>{
+  if(await exists(path)&&!(await lstat(path)).isDirectory())throw new Error('WORKSPACE_METADATA_INVALID');
+}
 async function identity(path:string):Promise<string>{await noLinks(path);const stat=await lstat(path,{bigint:true});
   if(!stat.isDirectory()&&!stat.isFile())throw new Error('WORKSPACE_ENTITY_UNSUPPORTED');
   return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
@@ -237,6 +240,8 @@ export class WorkspaceService implements WorkspacePort {
     const commonDir=await realpath(resolve(source,(await git(source,['rev-parse','--git-common-dir'],signal)).trim()));
     if([source,commonDir].some(root=>relative(root,requestedRoot)===''||within(root,requestedRoot)))throw new Error('WORKSPACE_ROOT_INSIDE_REPOSITORY');
     await this.preflight(source,request.selectedCommit,signal);
+    const metadataPaths=[requestedRoot,join(requestedRoot,'.meta'),join(requestedRoot,'.meta','.reservations'),join(requestedRoot,'.meta','workspaces'),join(requestedRoot,'.meta','runtime')];
+    for(const path of metadataPaths){await noLinks(path);await directoryOrMissing(path);}
     await mkdir(requestedRoot,{recursive:true});const controlRoot=await realpath(requestedRoot);
     await mkdir(join(controlRoot,'.meta','.reservations'),{recursive:true});await noLinks(join(controlRoot,'.meta','.reservations'));
     await mkdir(join(controlRoot,'.meta','workspaces'),{recursive:true});await mkdir(join(controlRoot,'.meta','runtime'),{recursive:true});

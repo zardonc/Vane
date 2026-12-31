@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync, renameSync, symlinkSync, readdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync, renameSync, symlinkSync, readdirSync, lstatSync, readlinkSync, unlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -20,6 +20,55 @@ function fixture(){
   const locks={async acquire(){return {release:async()=>{},onLost:()=>{}};}};
   return {root,source,sha,store,request,git,locks,close(){this.store.close();rmSync(root,{recursive:true,force:true});}};
 }
+
+function treeSnapshot(root:string):string[]{
+  if(!existsSync(root))return [];
+  const entries:string[]=[];
+  const visit=(path:string,relativePath:string)=>{
+    const stat=lstatSync(path),kind=stat.isSymbolicLink()?'link':stat.isDirectory()?'directory':stat.isFile()?'file':'other';
+    const value=kind==='link'?readlinkSync(path):kind==='file'?createHash('sha256').update(readFileSync(path)).digest('hex'):'';
+    entries.push(`${relativePath}\t${kind}\t${value}`);
+    if(stat.isDirectory())for(const name of readdirSync(path).sort())visit(join(path,name),relativePath?join(relativePath,name):name);
+  };
+  visit(root,'');return entries.sort();
+}
+
+function gitState(f:ReturnType<typeof fixture>){
+  return {head:f.git('rev-parse','HEAD'),index:readFileSync(join(f.source,'.git','index')),refs:f.git('for-each-ref','--format=%(refname) %(objectname)'),config:readFileSync(join(f.source,'.git','config')),
+    backlinks:treeSnapshot(join(f.source,'.git','worktrees')),gitTree:treeSnapshot(join(f.source,'.git'))};
+}
+
+test.each(['meta','reservations','workspaces','runtime'] as const)('W12 rejects a linked metadata destination before any metadata or host Git mutation (%s)',async destination=>{
+  const f=fixture(),control=f.request.controlRoot,target=join(f.root,'unrelated-target');mkdirSync(target);writeFileSync(join(target,'sentinel'),'preserve');
+  const meta=join(control,'.meta');mkdirSync(control);if(destination!=='meta')mkdirSync(meta);
+  const linkPath=destination==='meta'?meta:join(meta,destination==='reservations'?'.reservations':destination);
+  symlinkSync(destination==='meta'?join(f.source,'.git'):target,linkPath,process.platform==='win32'?'junction':'dir');
+  const beforeTarget=treeSnapshot(target),beforeControl=treeSnapshot(control),beforeGit=gitState(f),service=new WorkspaceService(f.store,{locks:f.locks});
+  try{
+    await expect(service.prepare(f.request)).rejects.toThrow('WORKSPACE_LINK_UNSUPPORTED');
+    expect(service.get('w1')).toBeUndefined();expect(treeSnapshot(target)).toEqual(beforeTarget);expect(treeSnapshot(control)).toEqual(beforeControl);
+    const afterGit=gitState(f);expect(afterGit.head).toBe(beforeGit.head);expect(afterGit.index).toEqual(beforeGit.index);expect(afterGit.refs).toBe(beforeGit.refs);
+    expect(afterGit.config).toEqual(beforeGit.config);expect(afterGit.backlinks).toEqual(beforeGit.backlinks);expect(afterGit.gitTree).toEqual(beforeGit.gitTree);
+  }finally{await service.close();unlinkSync(linkPath);f.close();}
+});
+
+test.each(['absent','existing'] as const)('W01 ordinary %s metadata directories remain valid',async state=>{
+  const f=fixture();if(state==='existing')for(const directory of ['.meta','.meta/.reservations','.meta/workspaces','.meta/runtime'])mkdirSync(join(f.request.controlRoot,directory),{recursive:true});
+  const service=new WorkspaceService(f.store,{locks:f.locks});
+  try{const workspace=await service.prepare(f.request);expect(workspace.phase).toBe('ready');expect(workspace.cwd).toBe(join(f.request.controlRoot,'w1'));}
+  finally{await service.close();f.close();}
+});
+
+test('W12 a non-directory metadata destination fails before unrelated writes',async()=>{
+  const f=fixture(),control=f.request.controlRoot;mkdirSync(control);writeFileSync(join(control,'.meta'),'preserve');
+  const beforeControl=treeSnapshot(control),beforeGit=gitState(f),service=new WorkspaceService(f.store,{locks:f.locks});
+  try{
+    await expect(service.prepare(f.request)).rejects.toThrow('WORKSPACE_METADATA_INVALID');
+    expect(treeSnapshot(control)).toEqual(beforeControl);const afterGit=gitState(f);
+    expect(afterGit.head).toBe(beforeGit.head);expect(afterGit.index).toEqual(beforeGit.index);expect(afterGit.refs).toBe(beforeGit.refs);
+    expect(afterGit.config).toEqual(beforeGit.config);expect(afterGit.gitTree).toEqual(beforeGit.gitTree);
+  }finally{await service.close();f.close();}
+});
 
 test('W01 selected clean local commit creates a detached independent materialized workspace',async()=>{
   const f=fixture();try{
