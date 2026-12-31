@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { DeliveryService, type ApproveRequest } from '@vane/orchestrator';
+import { DeliveryService, type ApproveRequest } from '../packages/orchestrator/dist/index.js';
 import { startDaemon } from '../apps/daemon/src/server.js';
 
 // Owned fixture policy matches #32's public scenario. It grants no arbitrary
