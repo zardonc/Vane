@@ -34,6 +34,20 @@ test('successful transport close removes every captured owned process', async ()
   reader.releaseLock();
 });
 
+test.skipIf(process.platform !== 'win32')('close captures and physically stops every generation of the owned stdio tree', async () => {
+  const grandchild = 'setInterval(() => {},1000)';
+  const provider = `const {spawn}=require('node:child_process');const child=spawn(process.execPath,['-e',${JSON.stringify(grandchild)}],{stdio:'ignore',windowsHide:true});child.once('spawn',()=>{process.stdout.write(JSON.stringify({method:'ready',params:{provider:process.pid,descendant:child.pid}})+'\\n');});setInterval(()=>{},1000);`;
+  const transport = new StdioTransport({ command: process.execPath, args: ['-e', provider] }, process.cwd());
+  const reader = transport.stream.readable.getReader();
+  try {
+    const message = (await reader.read()).value as { params: { provider: number; descendant: number } };
+    const owned = [transport.processId!, message.params.provider, message.params.descendant];
+    expect(owned.every(alive)).toBe(true);
+    await transport.close();
+    expect(owned.filter(alive)).toEqual([]);
+  } finally { reader.releaseLock(); await captureCleanup('multigeneration-close', () => transport.close()); }
+});
+
 test.skipIf(process.platform!=='win32')('close rechecks an inaccessible exited process instead of failing its stop fence',async()=>{
   const transport=new StdioTransport({command:process.execPath,args:['-e','process.stdout.write(JSON.stringify({method:"ready",params:{}})+"\\n");setInterval(()=>{},1000)']},process.cwd());
   const reader=transport.stream.readable.getReader();let denied=0;

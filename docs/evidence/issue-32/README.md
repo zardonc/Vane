@@ -106,6 +106,11 @@ evidence are CI artifacts. Local fixtures are retained under ignored target
 for diagnosis; no primary checkout or unrelated process/data is removed.
 #26, #33 and #17 remain open for the later human decision.
 
+The subsequent [default-suite repair notes](repair.md) describe the reproduced
+cleanup/startup failures, retained evidence, scoped fresh CIM queries and stricter
+source sealing. Final repair results live separately in ignored
+`target/issue-32-repair/receipt.json`; earlier failed receipts remain historical.
+
 ## Integrated repair
 
 The new dual-copy workflow reproduced `DELIVERY_PROTECTED_DRIFT` after the

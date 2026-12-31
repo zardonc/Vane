@@ -26,7 +26,7 @@ export function snapshotOptions<T extends StdioOptions>(options: T): T {
 
 // Batch requests queued in the same turn. Once OS collection has started, a
 // later close or verification needs a newer snapshot, even before this one ends.
-const activeWindowsInventories: Partial<Record<'ids' | 'tree', { started: boolean; result: Promise<unknown> }>> = {};
+const activeWindowsInventories = new Map<string, { started: boolean; result: Promise<unknown> }>();
 
 /** Bounded NDJSON transport. Raw messages exist only in transit, never in logs/history. */
 export class StdioTransport {
@@ -174,7 +174,7 @@ export class StdioTransport {
             // Windows can deny OpenProcess during exit. Confirm absence through a
             // fresh OS inventory; EPERM alone never proves a writer has stopped.
             if (inaccessible) {
-              const present = await Promise.race([this.windowsProcessIds(), deadline]);
+              const present = await Promise.race([this.windowsProcessIds(remainingOwned), deadline]);
               remainingOwned = remainingOwned.filter(pid => present.has(pid));
               if (!remainingOwned.length) break;
             }
@@ -184,15 +184,15 @@ export class StdioTransport {
       if (!this.failureValue) { this.failureValue = new Error('transport_closed'); this.failResolve(this.failureValue); this.controller.error(this.failureValue); }
     } finally { clearTimeout(timer); }
   }
-  private async windowsProcessIds(): Promise<ReadonlySet<number>> {
-    const rows = await this.windowsInventory('ids');
+  private async windowsProcessIds(ids: number | readonly number[] = process.pid): Promise<ReadonlySet<number>> {
+    const rows = await this.windowsInventory('ids', typeof ids === 'number' ? [ids] : ids);
     if (!Array.isArray(rows) || rows.some(pid => !Number.isSafeInteger(pid) || pid < 0)) {
       throw new Error('cleanup_inspection_failed', { cause: { inventory: 'ids', reason: 'shape' } });
     }
     return new Set(rows as number[]);
   }
   private async windowsTree(root: number): Promise<number[]> {
-    const rows = await this.windowsInventory('tree');
+    const rows = await this.windowsInventory('tree', [root]);
     if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object'
       || !Number.isSafeInteger(row.ProcessId) || row.ProcessId < 0
       || !Number.isSafeInteger(row.ParentProcessId) || row.ParentProcessId < 0)) {
@@ -205,22 +205,35 @@ export class StdioTransport {
     }
     return [...owned];
   }
-  private windowsInventory(inventory: 'ids' | 'tree'): Promise<unknown> {
-    const active = activeWindowsInventories[inventory];
+  private windowsInventory(inventory: 'ids' | 'tree', ids: readonly number[]): Promise<unknown> {
+    const key = `${inventory}:${[...ids].sort((a, b) => a - b).join(',')}`;
+    const active = activeWindowsInventories.get(key);
     if (active && !active.started) return active.result;
     const query: { started: boolean; result: Promise<unknown> } = { started: false,
-      result: Promise.resolve().then(() => { query.started = true; return this.queryWindowsInventory(inventory); }) };
-    query.result = query.result.finally(() => { if (activeWindowsInventories[inventory] === query) delete activeWindowsInventories[inventory]; });
-    activeWindowsInventories[inventory] = query;
+      result: Promise.resolve().then(() => { query.started = true; return this.queryWindowsInventory(inventory, ids); }) };
+    query.result = query.result.finally(() => { if (activeWindowsInventories.get(key) === query) activeWindowsInventories.delete(key); });
+    activeWindowsInventories.set(key, query);
     return query.result;
   }
-  private async queryWindowsInventory(inventory: 'ids' | 'tree'): Promise<unknown> {
+  private async queryWindowsInventory(inventory: 'ids' | 'tree', ids: readonly number[]): Promise<unknown> {
     const started = performance.now();
     let reason = 'query';
     try {
+      if (!ids.length || ids.some(pid => !Number.isSafeInteger(pid) || pid < 1)) throw new Error();
+      // Enumerate only the captured cohort. A full Win32_Process scan also
+      // fetches unrelated providers and can exhaust the fixed CIM deadline.
+      // Discover each generation before killing the still-live supervisor;
+      // this is a new OS query on every inspection, never a retained snapshot.
       const selection = inventory === 'ids' ? '-ExpandProperty ProcessId' : 'ProcessId,ParentProcessId';
+      const filter = ids.map(pid => `ProcessId=${pid}`).join(' OR ');
+      const collect = inventory === 'ids'
+        ? `Get-CimInstance Win32_Process -Filter '${filter}' | Select-Object ${selection}`
+        : `$pending=@(${ids.join(',')}); $seen=@{}; $rows=@(); while ($pending.Count -gt 0) { `
+          + `$filter=($pending | ForEach-Object { 'ProcessId='+$_+' OR ParentProcessId='+$_ }) -join ' OR '; `
+          + `$found=@(Get-CimInstance Win32_Process -Filter $filter | Select-Object ${selection}); $pending=@(); `
+          + `foreach ($row in $found) { if (!$seen.ContainsKey($row.ProcessId)) { $seen[$row.ProcessId]=$true; $rows+=$row; $pending+=$row.ProcessId } } }; $rows`;
       const { stdout, stderr } = await promisify(execFile)('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command',
-        `$ErrorActionPreference = "Stop"; ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process | Select-Object ${selection})`],
+        `$ErrorActionPreference = "Stop"; ConvertTo-Json -Compress -InputObject @(${collect})`],
       { windowsHide: true, timeout: 2500, maxBuffer: 1_048_576 });
       reason = 'stderr';
       if (stderr.trim()) throw new Error();
