@@ -1,4 +1,5 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { expect, test } from 'vitest';
@@ -68,6 +69,21 @@ test('CLI cleans descendants when the stdio peer exits unexpectedly', async () =
   const pid = record.recording.find((message) => message.method === 'probe/child')!.params!.childPid;
   try { expect(() => process.kill(pid, 0)).toThrow(); }
   finally { try { process.kill(pid); } catch { /* Already cleaned. */ } }
+});
+
+test('CLI descendant cleanup after provider exit preserves an unrelated live process', async () => {
+  const unrelated=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{windowsHide:true,stdio:'ignore'});
+  try {
+    await once(unrelated,'spawn');
+    const failure=await probe('descendant-exit').catch((error:unknown)=>error) as {stdout:string};
+    const record=JSON.parse(failure.stdout) as {recording:{method?:string;params?:{childPid:number}}[]};
+    const pid=record.recording.find(message=>message.method==='probe/child')!.params!.childPid;
+    expect(()=>process.kill(pid,0)).toThrow();
+    expect(unrelated.exitCode).toBeNull();expect(unrelated.signalCode).toBeNull();
+    expect(()=>process.kill(unrelated.pid!,0)).not.toThrow();
+  } finally {
+    const closed=once(unrelated,'close');unrelated.kill();await closed;
+  }
 });
 
 test('a server request cannot satisfy an outbound request with the same ID', async () => {

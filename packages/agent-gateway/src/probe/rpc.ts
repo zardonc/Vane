@@ -1,5 +1,6 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { fork, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
+import { fileURLToPath } from 'node:url';
 
 type Message = Record<string, unknown>;
 type Pending = { resolve: (value: Message) => void; reject: (error: Error) => void };
@@ -14,9 +15,24 @@ export class RpcPeer {
   private failure: Error | undefined;
   private readonly events = new EventEmitter();
   private readonly timer: NodeJS.Timeout;
+  private closed = false;
 
   constructor(command: string, args: readonly string[], timeoutMs = 5000) {
-    this.child = spawn(command, [...args], { windowsHide: true, stdio: 'pipe' });
+    if (process.platform === 'win32') {
+      this.child = spawn(command, [...args], { windowsHide: true, stdio: 'pipe' });
+    } else {
+      // Reuse the stdio owner that remains alive after provider exit. Its new
+      // process group gives close a live anchor for descendants, never an
+      // unowned/recycled provider PID or the caller's process group.
+      const source = import.meta.url.endsWith('.ts');
+      this.child = fork(fileURLToPath(new URL(`../drivers/stdio/supervisor.${source ? 'ts' : 'js'}`, import.meta.url)), [], {
+        silent: true, detached: true, execArgv: source ? ['--import', 'tsx'] : [],
+      }) as ChildProcessWithoutNullStreams;
+      this.child.on('message', () => this.fail(new Error('child_exited')));
+      this.child.send({ command, args: [...args], cwd: process.cwd() }, error => {
+        if (error) this.fail(new Error('child_start_failed'));
+      });
+    }
     this.timer = setTimeout(() => this.fail(new Error('probe_timeout')), timeoutMs);
     this.child.stdout.setEncoding('utf8').on('data', (chunk: string) => this.consume(chunk));
     this.child.stderr.on('data', () => { /* Drain without recording private diagnostics. */ });
@@ -92,12 +108,20 @@ export class RpcPeer {
 
   async close(): Promise<void> {
     clearTimeout(this.timer);
-    if (!this.child.pid || this.child.exitCode !== null || this.child.signalCode !== null) return;
+    if (this.closed || !this.child.pid) return;
+    if (this.child.exitCode !== null || this.child.signalCode !== null) {
+      if (process.platform !== 'win32') throw new Error('cleanup_ownership_lost');
+      return;
+    }
     const closed = once(this.child, 'close');
     if (process.platform === 'win32') {
       const killer = spawn('taskkill.exe', ['/pid', String(this.child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' });
       await once(killer, 'close');
-    } else this.child.kill('SIGKILL');
+    } else {
+      try { process.kill(-this.child.pid, 'SIGKILL'); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+    }
     await closed;
+    this.closed = true;
   }
 }

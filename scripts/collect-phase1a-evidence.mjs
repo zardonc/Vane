@@ -1,10 +1,11 @@
 import { spawn, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import process from 'node:process';
 import { Buffer } from 'node:buffer';
+import { collectorEnvironment, commandFailed, nativeCounts } from './phase1a-evidence-support.mjs';
 
 // No test concurrency/timeout overrides. Only Windows libtest's heavy native
 // processes are serialized; Vitest uses the checked-in default configuration.
@@ -42,8 +43,7 @@ if (process.argv.includes('--seal')) {
 } else {
   if (existsSync(join(output, 'default-tests.json')) || existsSync(receiptPath)) throw new Error('OUTPUT_ALREADY_CONTAINS_EVIDENCE');
   const cargo = execFileSync('rustup', ['which', 'cargo'], { encoding: 'utf8', windowsHide: true }).trim();
-  const environment = { ...process.env, ...(process.platform === 'win32' ? { RUST_TEST_THREADS: '1' } : {}) };
-  environment.PATH = `${dirname(cargo)}${process.platform === 'win32' ? ';' : ':'}${environment.PATH ?? ''}`;
+  const environment = collectorEnvironment(process.env, cargo, process.platform);
   const target = environment.CARGO_TARGET_DIR ?? resolve('target/native'); environment.CARGO_TARGET_DIR = target;
   const version = (command, args) => execFileSync(command, args, { encoding: 'utf8', windowsHide: true }).trim();
   const commands = [], before = sourceSnapshot(), previousScenarios = new Set(scenarioPaths()), previousCleanup = new Set(cleanupPaths());
@@ -58,9 +58,7 @@ if (process.argv.includes('--seal')) {
     const log = join(output, `${id}.log`), text = safeLog(Buffer.concat(chunks).toString()); writeFileSync(log, text);
     const record = { id, command, category, cwd: root, durationMs: performance.now() - start, ...result, exitCode: result.exit, log, logSha256: sha256(readFileSync(log)) };
     if (category === 'native-runtime') {
-      const summaries = [...text.matchAll(/test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured; (\d+) filtered out/g)];
-      record.counts = summaries.reduce((sum, row) => ({ passed: sum.passed + Number(row[1]), failed: sum.failed + Number(row[2]), skipped: sum.skipped + Number(row[3]), filtered: sum.filtered + Number(row[5]) }), { passed: 0, failed: 0, skipped: 0, filtered: 0 });
-      record.counts.collected = record.counts.passed + record.counts.failed + record.counts.skipped;
+      record.counts = nativeCounts(text);
       if (!record.counts.collected) record.zeroCollection = true;
     }
     commands.push(record); process.stdout.write(`${id}: exit=${result.exit}, ${(record.durationMs / 1000).toFixed(2)}s\n`);
@@ -71,6 +69,7 @@ if (process.argv.includes('--seal')) {
     pnpm: process.platform === 'win32' ? version(process.env.ComSpec ?? 'cmd.exe', ['/d', '/c', 'pnpm --version']) : version('pnpm', ['--version']),
     declaredPackageManager: JSON.parse(readFileSync('package.json', 'utf8')).packageManager, vitest: JSON.parse(readFileSync('node_modules/vitest/package.json', 'utf8')).version,
     typescript: JSON.parse(readFileSync('node_modules/typescript/package.json', 'utf8')).version };
+  await run('collector-regressions', 'node --test scripts/phase1a-evidence-support.test.mjs', 'static');
   const build = await run('native-build', `"${cargo}" build --locked -p vane-mcp`, 'compilation');
   if (build.exit === 0) { mkdirSync(resolve('target/debug'), { recursive: true }); copyFileSync(join(target, 'debug', nativeName), binary); environment.VANE_TEST_NATIVE_SHA256 = sha256(readFileSync(binary)); }
   environment.VANE_TEST_CLEANUP_EVIDENCE_DIR = join(output, 'cleanup-diagnostics');
@@ -120,7 +119,7 @@ if (process.argv.includes('--seal')) {
       testDuration: durations.length ? { n: durations.length, p50Ms: percentile(durations, .5), p95Ms: percentile(durations, .95), interpretation: 'test case duration, not product latency' } : null };
   });
   const after = sourceSnapshot(), sourceChangedDuringChecks = JSON.stringify(before.files) !== JSON.stringify(after.files);
-  const failed = sourceChangedDuringChecks || commands.some(command => command.exitCode !== 0 || command.zeroCollection || command.counts?.failed > 0 || command.reportSuccess === false)
+  const failed = sourceChangedDuringChecks || commands.some(commandFailed)
     || scenarios.length !== 3 || scenarios.some(item => item.evidence.outcome !== 'passed' || item.evidence.actualResults.passed !== 1) || coverage.some(group => group.collected === 0);
   const receipt = { schema: 1, generatedAt: new Date().toISOString(), platform: process.platform, architecture: process.arch, cwd: root, commit: before.head, sourceBefore: before, sourceAfter: after, sourceChangedDuringChecks,
     tools, cargoPaths: { target: metadata.target_directory, intermediate: metadata.build_directory },

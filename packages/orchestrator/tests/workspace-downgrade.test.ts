@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
@@ -7,7 +7,7 @@ import { RuntimeStore, WorkspaceService } from '../src/index.js';
 
 test.each(['non-git', 'unborn', 'gitlink', 'symlink', 'conflict'] as const)(
   'W12 unsupported %s source preserves its files and index without admitting a workspace', async kind => {
-    const root = mkdtempSync(join(tmpdir(), 'vane-w28-downgrade-')), source = join(root, 'source');
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'vane-w28-downgrade-'))), source = join(root, 'source');
     mkdirSync(source);
     const git = (...args: string[]) => execFileSync('git', ['-c', 'gc.auto=0', '-c', 'maintenance.auto=0', '-C', source, ...args],
       { encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
