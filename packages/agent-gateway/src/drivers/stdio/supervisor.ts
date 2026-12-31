@@ -1,10 +1,13 @@
 import { spawn } from 'node:child_process';
 import { createConnection } from 'node:net';
+import { stdioLaunchDigest } from '../../runtime/stdio-launch.js';
 // Remain alive after provider exit so the owner can kill this entire process tree.
 const keepAlive = setInterval(() => {}, 60_000);
 if(process.env.VANE_OWNED_STDIO_PORT){
   const port=Number(process.env.VANE_OWNED_STDIO_PORT);const token=process.env.VANE_OWNED_STDIO_TOKEN;
+  const expectedLaunch=process.env.VANE_OWNED_STDIO_LAUNCH_SHA256;
   delete process.env.VANE_OWNED_STDIO_PORT;delete process.env.VANE_OWNED_STDIO_TOKEN;
+  delete process.env.VANE_OWNED_STDIO_LAUNCH_SHA256;
   if(!Number.isSafeInteger(port)||port<1||port>65535||!token)throw new Error('owned_stdio_configuration_missing');
   const channel=createConnection({host:'127.0.0.1',port},()=>channel.write(JSON.stringify({pid:process.pid,token})+'\n'));
   channel.setEncoding('utf8');let buffer='';
@@ -14,6 +17,8 @@ if(process.env.VANE_OWNED_STDIO_PORT){
     channel.off('data',launch);
     try {
       const input=JSON.parse(buffer.slice(0,end)) as {command:string;args:string[];cwd:string;env:NodeJS.ProcessEnv;windowsVerbatimArguments?:boolean};
+      if(expectedLaunch&&(!Array.isArray(input.args)||input.windowsVerbatimArguments
+        ||stdioLaunchDigest(input.command,input.args,input.cwd,input.env)!==expectedLaunch))throw new Error('owned_stdio_launch_changed');
       const child=spawn(input.command,input.args,{cwd:input.cwd,env:input.env,windowsHide:true,stdio:'pipe',...(input.windowsVerbatimArguments!==undefined?{windowsVerbatimArguments:input.windowsVerbatimArguments}:{})});
       child.stdout.pipe(channel,{end:false});child.stderr.on('data',()=>{});child.stdin.on('error',()=>{});
       child.on('error',()=>channel.destroy());

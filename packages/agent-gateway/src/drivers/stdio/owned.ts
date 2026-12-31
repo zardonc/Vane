@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type { OwnedRuntime } from '../../runtime/platform.js';
 import type { StdioOptions } from './transport.js';
+import { stdioLaunchEnvironment } from '../../runtime/stdio-launch.js';
 
 /** Engineering-only protocol channel. The same native owner contains supervisor/provider. */
 export class OwnedStdioConnection {
@@ -12,6 +13,7 @@ export class OwnedStdioConnection {
   static async launch(options:StdioOptions,cwd:string,onData:(chunk:string)=>void,onFailure:()=>void):Promise<OwnedStdioConnection> {
     const owned=options.owned;
     if(!owned||owned.request.cwd!==cwd||!owned.request.executionIdentity||owned.request.command!==options.command||JSON.stringify(owned.request.args??[])!==JSON.stringify(options.args??[]))throw new Error('OWNED_STDIO_BINDING_MISMATCH');
+    const launchEnv=stdioLaunchEnvironment({...process.env,...options.env});
     const token=randomUUID();let runtime:OwnedRuntime|undefined;let socket:Socket|undefined;
     let accept!:(connection:OwnedStdioConnection)=>void;let reject!:(error:Error)=>void;
     const connected=new Promise<OwnedStdioConnection>((resolve,fail)=>{accept=resolve;reject=fail;});
@@ -32,7 +34,7 @@ export class OwnedStdioConnection {
           const inspection=await owner.inspect();
           if(inspection.phase!=='running'||!inspection.members?.some(member=>member.pid===runtime!.starting.process!.pid&&member.birth===runtime!.starting.process!.birth&&member.bootId===runtime!.starting.process!.bootId))throw new Error('OWNED_STDIO_MEMBERSHIP_UNKNOWN');
           bound=true;peer.on('data',onData);
-          const launch=JSON.stringify({command:options.command,args:[...(options.args??[])],cwd,env:{...process.env,...options.env},windowsVerbatimArguments:options.windowsVerbatimArguments})+'\n';
+          const launch=JSON.stringify({command:options.command,args:[...(options.args??[])],cwd,env:launchEnv,windowsVerbatimArguments:options.windowsVerbatimArguments})+'\n';
           if(Buffer.byteLength(launch)>65536)throw new Error('OWNED_STDIO_LAUNCH_LIMIT');
           peer.write(launch);
           if(buffer.length>end+1)onData(buffer.slice(end+1));
@@ -48,7 +50,10 @@ export class OwnedStdioConnection {
       const address=server.address();if(!address||typeof address==='string')throw new Error('OWNED_STDIO_LISTENER_UNKNOWN');
       timer=setTimeout(()=>reject(new Error('OWNED_STDIO_START_DEADLINE')),5000);
       const source=import.meta.url.endsWith('.ts');
-      runtime=await owned.platform.start({...owned.request,command:process.execPath,args:[...(source?['--import','tsx']:[]),fileURLToPath(new URL(`./supervisor.${source?'ts':'js'}`,import.meta.url))],
+      if(owned.request.purpose==='code_write'){
+        if(!owned.platform.startStdio||options.windowsVerbatimArguments)throw new Error('OWNED_STDIO_AUTHORIZED_ADAPTER_REQUIRED');
+        runtime=await owned.platform.startStdio({...owned.request,env:launchEnv},{port:address.port,token});
+      }else runtime=await owned.platform.start({...owned.request,command:process.execPath,args:[...(source?['--import','tsx']:[]),fileURLToPath(new URL(`./supervisor.${source?'ts':'js'}`,import.meta.url))],
         env:{...owned.request.env,VANE_OWNED_STDIO_PORT:String(address.port),VANE_OWNED_STDIO_TOKEN:token}});
       await runtime.release();
       const connection=await connected;
