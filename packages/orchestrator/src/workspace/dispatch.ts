@@ -14,7 +14,7 @@ const execute=promisify(execFile);
 /** Detect protected main files/index, common configuration and user refs; this is cooperative detection, not a sandbox. */
 export async function protectedGitDigest(record:WorkspaceRecord,declaredRefs:readonly string[]=[],metadataOnly=false,store?:RuntimeStore):Promise<string>{
   const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.toUpperCase().startsWith('GIT_')));
-  const git=async(args:string[])=>(await execute('git',['-c','core.hooksPath=','-c','gc.auto=0','-C',record.sourceCwd,...args],{encoding:'utf8',windowsHide:true,timeout:30000,maxBuffer:16*1024*1024,env:{...env,GIT_OPTIONAL_LOCKS:'0'}})).stdout;
+  const git=async(args:string[])=>(await execute('git',['-c','core.hooksPath=','-c','gc.auto=0','-c','maintenance.auto=0','-C',record.sourceCwd,...args],{encoding:'utf8',windowsHide:true,timeout:30000,maxBuffer:16*1024*1024,env:{...env,GIT_OPTIONAL_LOCKS:'0'}})).stdout;
   const digest=createHash('sha256');
   const lines=(await git(['for-each-ref','--format=%(refname):%(objectname)'])).split('\n'),allowed=[...declaredRefs];
   // A sibling's published immutable delivery legitimately adds common refs.
@@ -30,7 +30,7 @@ export async function protectedGitDigest(record:WorkspaceRecord,declaredRefs:rea
     for(const [ref,sha] of expected){if(!lines.includes(`${ref}:${sha}`))throw new Error('WORKSPACE_MANAGED_DELIVERY_REF_DRIFT');allowed.push(ref);}
   }
   digest.update(lines.filter(line=>!allowed.some(ref=>line.startsWith(`${ref}:`))).join('\n'));
-  const gitDir=resolve(record.cwd,(await execute('git',['-C',record.cwd,'rev-parse','--git-dir'],{encoding:'utf8',windowsHide:true,timeout:30000,env:{...env,GIT_OPTIONAL_LOCKS:'0'}})).stdout.trim());
+  const gitDir=resolve(record.cwd,(await execute('git',['-c','core.hooksPath=','-c','gc.auto=0','-c','maintenance.auto=0','-C',record.cwd,'rev-parse','--git-dir'],{encoding:'utf8',windowsHide:true,timeout:30000,env:{...env,GIT_OPTIONAL_LOCKS:'0'}})).stdout.trim());
   async function metadata(directory:string,root:'common'|'copy'|undefined):Promise<void>{
     for(const name of (await readdir(directory)).sort()){
       if(root==='common'&&['objects','logs','worktrees'].includes(name)||root==='copy'&&['index','index.lock','logs'].includes(name))continue;
