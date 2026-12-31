@@ -56,17 +56,26 @@ async function fixture(mutate?:(point:'checkpoint'|'lock-wait')=>Promise<void>){
     protectedDigest:await protectedGitDigest(record,['refs/vane/artifacts/empty','refs/vane/candidates/empty'])};
   record={...record,payload:{...record.payload,delivery}};
   const store={getTask:()=>task,getRun:()=>({taskId:'t',identity}),listWorkspaces:()=>[record]} as unknown as RuntimeStore;
-  const released=vi.fn(),assertStopped=vi.fn(async()=>{}),withGitLock=vi.fn(async(_record:WorkspaceRecord,action:()=>Promise<unknown>)=>{
-    await mutate?.('lock-wait');return action();
+  let recycleGate=false,lockDepth=0;
+  const coordinate=async(action:()=>Promise<unknown>)=>{
+    expect(lockDepth).toBe(0);lockDepth++;
+    try{return await action();}finally{lockDepth--;}
+  };
+  const captureLocks=vi.fn(async(_record:WorkspaceRecord,action:()=>Promise<unknown>)=>coordinate(action));
+  const released=vi.fn(),assertStopped=vi.fn(async()=>{}),recycleLocks=vi.fn(async(_record:WorkspaceRecord,action:()=>Promise<unknown>)=>{
+    await mutate?.('lock-wait');return coordinate(action);
   });
+  // Fake ownership/locking ports: keep fault injection at the destructive gate,
+  // after the new coordinated read capture, and reject any nested acquisition.
+  const withGitLock=(record:WorkspaceRecord,action:()=>Promise<unknown>)=>(recycleGate?recycleLocks:captureLocks)(record,action);
   const workspaces={get:()=>record,list:()=>[record],refreshStopped:assertStopped,assertStopped,withGitLock,
     saveDelivery:async(_record:WorkspaceRecord,next:DeliveryRecord,phase:WorkspaceRecord['phase'])=>(record={...record,phase,payload:{...record.payload,delivery:next}}),
     releaseRemoved:released} as unknown as WorkspaceService;
   const resources=new ResourceCoordinator(),service=new DeliveryService(store,workspaces,resources,{runtime,
-    checkpoint:async phase=>{if(phase==='before_recycle')await mutate?.('checkpoint');}});
+    checkpoint:async phase=>{if(phase==='before_recycle'){recycleGate=true;await mutate?.('checkpoint');}}});
   const request={workspaceId:'w',identity,manifestSha256:delivery.manifestSha256!,authorization:'recycle_verified_workspace' as const};
   vi.mocked(git).mockClear();
-  return {source,cwd,candidateCwd,directory,runtimePath,delivery,service,request,reconcile,released,withGitLock,
+  return {source,cwd,candidateCwd,directory,runtimePath,delivery,service,request,reconcile,released,recycleLocks,captureLocks,
     setStopped(value:boolean){stopped=value;},record:()=>record,
     async assertFrozen(){
       expect(hash(await readFile(join(directory,'manifest.json')))).toBe(delivery.manifestSha256);
@@ -85,6 +94,7 @@ test('W11 same-identity empty candidate with rebound stopped proof can be recycl
       ['worktree','remove','--force',f.candidateCwd],['worktree','remove','--force',f.cwd],
     ]);
     expect(f.reconcile).toHaveBeenCalledTimes(2);expect(f.released).toHaveBeenCalledOnce();
+    expect(f.captureLocks).toHaveBeenCalledOnce();expect(f.recycleLocks).toHaveBeenCalledOnce();
     await expect(lstat(f.candidateCwd)).rejects.toMatchObject({code:'ENOENT'});await expect(lstat(f.cwd)).rejects.toMatchObject({code:'ENOENT'});
     await f.assertFrozen();
   }finally{await f.close();}
@@ -100,7 +110,7 @@ test.each(['checkpoint','lock-wait'] as const)('W11 empty candidate root replace
   try{
     await expect(f.service.recycle(f.request)).rejects.toThrow('DELIVERY_CANDIDATE_PRESERVED');
     expect(replacementDigest).toBe(f.delivery.candidate!.diskDigest);
-    expect(f.withGitLock).toHaveBeenCalledOnce();expect(f.removals()).toEqual([]);expect(f.released).not.toHaveBeenCalled();
+    expect(f.recycleLocks).toHaveBeenCalledOnce();expect(f.removals()).toEqual([]);expect(f.released).not.toHaveBeenCalled();
     expect(await readdir(f.candidateCwd)).toEqual(['.git']);expect(await readdir(preserved)).toEqual(['.git']);
     expect(await readFile(join(f.candidateCwd,'.git'))).toEqual(await readFile(join(preserved,'.git')));
     expect((await lstat(f.cwd)).isDirectory()).toBe(true);expect(f.record().phase).toBe('cleanup_pending');
@@ -123,7 +133,7 @@ test.each(['backlink','HEAD','unknown-stop','runtime-identity'] as const)('W11 %
   });
   try{
     await expect(f.service.recycle(f.request)).rejects.toThrow(scenario==='backlink'||scenario==='HEAD'?'DELIVERY_CANDIDATE_PRESERVED':'WORKSPACE_PHYSICAL_STOP_REQUIRED');
-    expect(f.removals()).toEqual([]);expect(f.released).not.toHaveBeenCalled();expect(f.withGitLock).toHaveBeenCalledOnce();
+    expect(f.removals()).toEqual([]);expect(f.released).not.toHaveBeenCalled();expect(f.recycleLocks).toHaveBeenCalledOnce();
     expect((await lstat(f.cwd)).isDirectory()).toBe(true);expect((await lstat(f.candidateCwd)).isDirectory()).toBe(true);
     expect(await diskDigest(f.candidateCwd)).toBe(f.delivery.candidate!.diskDigest);
     if(changedBytes)expect(await readFile(changedPath)).toEqual(changedBytes);

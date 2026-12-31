@@ -11,7 +11,12 @@ import { ResourceCoordinator,type ResourcePermit } from '../resources/coordinato
 import type { SetupAuthorization,WorkspaceService } from './service.js';
 import type { WorkspaceRecord } from './types.js';
 const execute=promisify(execFile);
-/** Detect protected main files/index, common configuration and user refs; this is cooperative detection, not a sandbox. */
+/** Keep refs, the managed ledger and loose-ref metadata in one preparation boundary. */
+export async function coordinatedProtectedGitDigest(workspaces:WorkspaceService,record:WorkspaceRecord,declaredRefs:readonly string[]=[],metadataOnly=false,store?:RuntimeStore):Promise<string>{
+  return workspaces.withGitLock(record,()=>protectedGitDigest(record,declaredRefs,metadataOnly,store));
+}
+/** Low-level capture under the common-Git lock: detect protected main files/index,
+ * common configuration and user refs. This is cooperative detection, not a sandbox. */
 export async function protectedGitDigest(record:WorkspaceRecord,declaredRefs:readonly string[]=[],metadataOnly=false,store?:RuntimeStore):Promise<string>{
   const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.toUpperCase().startsWith('GIT_')));
   const git=async(args:string[])=>(await execute('git',['-c','core.hooksPath=','-c','core.fsmonitor=false','-c','gc.auto=0','-c','maintenance.auto=0','-C',record.sourceCwd,...args],{encoding:'utf8',windowsHide:true,timeout:30000,maxBuffer:16*1024*1024,env:{...env,GIT_OPTIONAL_LOCKS:'0'}})).stdout;
@@ -107,7 +112,7 @@ export class WorkspaceDispatcher implements TaskExecutionGate {
         ||!approval.controlledStart||!approval.ownership||!approval.physicalStop||approval.command!==launch.command
         ||!sameArguments(approval.args,launch.args)||launch.driverType!=='codex_app_server')throw new Error('WORKSPACE_CODE_WRITE_APPROVAL_REQUIRED');
       if(!this.runnerMatches(active))throw new Error('WORKSPACE_RUNNER_CONFIGURATION_CHANGED');
-      const digest=await protectedGitDigest(record,[],false,this.store);this.current(task);signal.throwIfAborted();
+      const digest=await coordinatedProtectedGitDigest(this.workspaces,record,[],false,this.store);this.current(task);signal.throwIfAborted();
       active.record=await this.workspaces.reserveExecution(record,identity,digest);
       if(!this.runnerMatches(active))throw new Error('WORKSPACE_RUNNER_CONFIGURATION_CHANGED');
     }catch(error){if(!active.record){active.unregister?.();permit.release(ownerToken);this.active.delete(identity.runId);}throw error;}
@@ -117,7 +122,7 @@ export class WorkspaceDispatcher implements TaskExecutionGate {
     if(!active)throw new Error('WORKSPACE_DISPATCH_NOT_RESERVED');
     if(active.record&&!this.runnerMatches(active))throw new Error('WORKSPACE_RUNNER_CONFIGURATION_CHANGED');
     if(active.record){
-      if(await protectedGitDigest(active.record,[],false,this.store)!==active.record.payload.execution!.protectedDigest)throw new Error('WORKSPACE_PROTECTED_GIT_DRIFT');
+      if(await coordinatedProtectedGitDigest(this.workspaces,active.record,[],false,this.store)!==active.record.payload.execution!.protectedDigest)throw new Error('WORKSPACE_PROTECTED_GIT_DRIFT');
       this.current(task);active.record=await this.workspaces.finalizeExecution(active.record,active.identity);this.current(task);
       if(!this.runnerMatches(active))throw new Error('WORKSPACE_RUNNER_CONFIGURATION_CHANGED');
     }
@@ -143,7 +148,7 @@ export class WorkspaceDispatcher implements TaskExecutionGate {
   async finish(task:ManagedTask,stopped:boolean){
     const active=task.dispatch&&this.active.get(task.dispatch.identity.runId);if(!active)return;
     let valid=stopped;
-    try{if(active.record){valid=valid&&await protectedGitDigest(active.record,[],false,this.store)===active.record.payload.execution!.protectedDigest;await this.workspaces.settleExecution(active.record,active.identity,valid);}}
+    try{if(active.record){valid=valid&&await coordinatedProtectedGitDigest(this.workspaces,active.record,[],false,this.store)===active.record.payload.execution!.protectedDigest;await this.workspaces.settleExecution(active.record,active.identity,valid);}}
     finally{
       // Unknown physical ownership retains both Workspace and budget/slot. No timeout grants takeover.
       if(stopped){active.unregister?.();active.permit.release(JSON.stringify(active.identity));this.active.delete(active.identity.runId);}

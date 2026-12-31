@@ -9,7 +9,7 @@ import type { WorkspaceService } from './service.js';
 import type { WorkspaceRecord } from './types.js';
 import type { ApproveRequest, ArtifactFile, ArtifactManifest, CandidateReceipt, DeliveryOptions, DeliveryRecord, FreezeRequest, VerifyRequest } from './delivery-types.js';
 import { assertObject, diskDigest, git, hash, noLinks, stoppedProof, text, writeSynced } from './delivery-git.js';
-import { protectedGitDigest } from './dispatch.js';
+import { coordinatedProtectedGitDigest, protectedGitDigest } from './dispatch.js';
 
 export function requirementsDigest(task:ManagedTask){return hash(JSON.stringify([task.goal,task.acceptance,task.requirementRevision,task.deliveryContract??'branch',task.cwd,task.workspace]));}
 /** Durable delivery operations use the existing Workspace payload, native ownership and Task lifecycle. */
@@ -50,8 +50,8 @@ export class DeliveryService {
     try{
       await noLinks(directory);await mkdir(dirname(directory),{recursive:true});await mkdir(directory);
       record=await this.save(record,delivery);
-      const before=await diskDigest(record.cwd),protectedBefore=await protectedGitDigest(record,[],false,this.store);
-      const protectedMetadataDigest=await protectedGitDigest(record,[],true,this.store);
+      const before=await diskDigest(record.cwd),protectedBefore=await coordinatedProtectedGitDigest(this.workspaces,record,[],false,this.store);
+      const protectedMetadataDigest=await coordinatedProtectedGitDigest(this.workspaces,record,[],true,this.store);
       if(protectedBefore!==record.payload.execution?.protectedDigest)throw new Error('DELIVERY_PROTECTED_DRIFT');
       const actualIndex=await text(record.cwd,['rev-parse','--git-path','index']);
       await noLinks(resolve(record.cwd,actualIndex));if(!(await lstat(resolve(record.cwd,actualIndex))).isFile())throw new Error('DELIVERY_INDEX_UNVERIFIED');
@@ -88,7 +88,7 @@ export class DeliveryService {
       }
       const patch=await git(record.sourceCwd,['diff','--no-ext-diff','--no-textconv','--binary','--full-index',record.baselineSha,resultSha,'--']);await writeSynced(join(directory,'baseline.patch'),patch);
       await this.workspaces.assertStopped(record,request.identity);
-      if(before!==await diskDigest(record.cwd)||indexBytes!==hash(await readFile(resolve(record.cwd,actualIndex)))||protectedBefore!==await protectedGitDigest(record,[],false,this.store))throw new Error('DELIVERY_SOURCE_CHANGED');
+      if(before!==await diskDigest(record.cwd)||indexBytes!==hash(await readFile(resolve(record.cwd,actualIndex)))||protectedBefore!==await coordinatedProtectedGitDigest(this.workspaces,record,[],false,this.store))throw new Error('DELIVERY_SOURCE_CHANGED');
       if(requirements!==requirementsDigest(this.task(record,request.identity)))throw new Error('DELIVERY_REQUIREMENTS_CHANGED');
       const manifest:ArtifactManifest={schema:1,artifactId:request.artifactId,workspaceId:record.id,taskId:task.id,identity:request.identity,baselineSha:record.baselineSha,resultTree,resultSha,targetRef:request.targetRef,targetSha:request.targetSha,
         targetFilesDigest:hash(await git(record.sourceCwd,['ls-tree','-r','-z',request.targetSha])),
@@ -96,7 +96,7 @@ export class DeliveryService {
       const bytes=JSON.stringify(manifest);await writeSynced(join(directory,'manifest.json'),bytes);delivery={...delivery,manifest,manifestSha256:hash(bytes)};
       await this.options.checkpoint?.('before_pin',delivery);
       await this.workspaces.assertStopped(record,request.identity);
-      if(before!==await diskDigest(record.cwd)||indexBytes!==hash(await readFile(resolve(record.cwd,actualIndex)))||protectedBefore!==await protectedGitDigest(record,[],false,this.store))throw new Error('DELIVERY_SOURCE_CHANGED');
+      if(before!==await diskDigest(record.cwd)||indexBytes!==hash(await readFile(resolve(record.cwd,actualIndex)))||protectedBefore!==await coordinatedProtectedGitDigest(this.workspaces,record,[],false,this.store))throw new Error('DELIVERY_SOURCE_CHANGED');
       await this.workspaces.withGitLock(record,async()=>{
         if(protectedMetadataDigest!==await protectedGitDigest(record,[],true,this.store)||request.targetSha!==await text(record.sourceCwd,['rev-parse',request.targetRef]))throw new Error('DELIVERY_TARGET_OR_PROTECTED_DRIFT');
         await git(record.sourceCwd,['update-ref','--no-deref','--stdin'],Buffer.from(`start\nverify ${request.targetRef} ${request.targetSha}\nverify refs/vane/baselines/${record.lastOpId} ${record.baselineSha}\nverify refs/vane/runs/${record.id} ${record.baselineSha}\ncreate refs/vane/artifacts/${request.artifactId} ${resultSha}\nprepare\ncommit\n`));
@@ -137,7 +137,7 @@ export class DeliveryService {
     if(await text(record.sourceCwd,['rev-parse',`refs/vane/artifacts/${delivery.artifactId}`])!==delivery.manifest!.resultSha)throw new Error('DELIVERY_ARTIFACT_UNREACHABLE');
     await this.directRef(record,`refs/vane/artifacts/${delivery.artifactId}`);
   }
-  private async verifyArtifact(record:WorkspaceRecord,expected:string):Promise<DeliveryRecord>{
+  private async verifyArtifact(record:WorkspaceRecord,expected:string,gitLocked=false):Promise<DeliveryRecord>{
     const delivery=record.payload.delivery,manifest=delivery?.manifest;
     if(!delivery||!manifest||delivery.manifestSha256!==expected)throw new Error('DELIVERY_STALE_MANIFEST');
     await noLinks(delivery.directory);
@@ -155,7 +155,10 @@ export class DeliveryService {
     if((await git(record.sourceCwd,['ls-tree','-r','-z',manifest.resultTree])).toString()!==expectedEntries)throw new Error('DELIVERY_ARTIFACT_TAMPERED');
     for(const file of manifest.files){const bytes=await git(record.sourceCwd,['cat-file','blob',file.objectSha]);assertObject('blob',bytes,file.objectSha);if(hash(bytes)!==file.sha256||bytes.length!==file.size)throw new Error('DELIVERY_ARTIFACT_TAMPERED');}
     }catch(error){throw new Error('DELIVERY_ARTIFACT_TAMPERED',{cause:error});}
-    if(delivery.protectedDigest!==await protectedGitDigest(record,this.declared(delivery),false,this.store))throw new Error('DELIVERY_PROTECTED_DRIFT');
+    // Recycle already owns the non-reentrant lock; all other callers capture under it.
+    const protectedDigest=gitLocked?await protectedGitDigest(record,this.declared(delivery),false,this.store):
+      await coordinatedProtectedGitDigest(this.workspaces,record,this.declared(delivery),false,this.store);
+    if(delivery.protectedDigest!==protectedDigest)throw new Error('DELIVERY_PROTECTED_DRIFT');
     return delivery;
   }
   private async publish(record:WorkspaceRecord,delivery:DeliveryRecord){
@@ -346,7 +349,7 @@ export class DeliveryService {
       await this.assertRecycleCandidate(record,delivery);
       await this.options.checkpoint?.('before_recycle',delivery);
       await this.workspaces.withGitLock(record,async()=>{
-        await this.workspaces.assertStopped(record,request.identity);await this.verifyArtifact(record,request.manifestSha256);
+        await this.workspaces.assertStopped(record,request.identity);await this.verifyArtifact(record,request.manifestSha256,true);
         if(delivery.manifest!.diskDigest!==await diskDigest(record.cwd))throw new Error('DELIVERY_NEW_CHANGES_PRESERVED');
         if(delivery.candidate){
           await this.assertRecycleCandidate(record,delivery);
