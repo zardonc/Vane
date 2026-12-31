@@ -42,7 +42,7 @@ if(m.method==='turn/interrupt'){send({id:m.id,result:{}});send({method:'turn/com
     await daemon.close();daemon=await startDaemon(options);
     const approvalRequest={...bound,approvalRequestId:'public-human-request',note:'automated approval mechanism; human T02/H4b unverified'};
     expect((await request('/api/workspaces/owned/approve',{...bound,note:'missing required request ID'})).status).toBe(400);
-    const approval=await request('/api/workspaces/owned/approve',approvalRequest);expect(approval.status).toBe(200);
+    const approval=await request('/api/workspaces/owned/approve',approvalRequest);expect(approval.status,await approval.clone().text()).toBe(200);
     const approved=await approval.json() as DeliveryRecord;
     expect(await(await request('/api/workspaces/owned/approve',approvalRequest)).json()).toEqual(approved);
     expect((await request('/api/workspaces/owned/approve',{...approvalRequest,note:'changed reuse'})).status).toBe(409);
