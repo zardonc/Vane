@@ -8,7 +8,8 @@ import { WorkspaceService } from '../src/workspace/service.js';
 import type { RuntimePlatformPort, RuntimeEvidence } from '@vane/agent-gateway';
 
 function fixture(){
-  const root=realpathSync(mkdtempSync(join(tmpdir(),'vane-w28-'))),source=join(root,'source');mkdirSync(source);
+  // Expand Windows 8.3 temp aliases before deriving the expected physical paths.
+  const root=realpathSync.native(mkdtempSync(join(tmpdir(),'vane-w28-'))),source=join(root,'source');mkdirSync(source);
   const git=(...args:string[])=>execFileSync('git',['-c','gc.auto=0','-c','maintenance.auto=0','-C',source,...args],{encoding:'utf8',windowsHide:true}).trim();
   git('init','-b','main');git('config','core.autocrlf','false');git('config','user.email','fixture@example.invalid');git('config','user.name','fixture');
   writeFileSync(join(source,'hello.txt'),'selected baseline\n');git('add','.');git('commit','-m','baseline');
