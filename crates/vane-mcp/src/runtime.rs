@@ -33,6 +33,12 @@ pub struct ProcessIdentity {
     pub birth: String,
     pub boot_id: String,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProcessObservation {
+    Exited,
+    Running,
+    IdentityReplaced,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExecutionIdentity {
@@ -741,10 +747,8 @@ fn reconcile(path: &Path, owner: &str, workspace: &str) -> io::Result<Value> {
     if crate::platform::physical_identity(parent)? != *expected_directory {
         return Err(invalid("record_directory_changed"));
     }
-    let mut all_exited = record
-        .process
-        .as_ref()
-        .is_some_and(|_| record.phase == "stopped");
+    let stopped_record = record.phase == "stopped" && record.writer_stopped;
+    let mut all_exited = record.process.is_some() && stopped_record;
     for process in record
         .process
         .iter()
@@ -752,8 +756,18 @@ fn reconcile(path: &Path, owner: &str, workspace: &str) -> io::Result<Value> {
         .chain(&record.services)
         .chain(std::iter::once(&record.owner))
     {
-        // The live original owner prevents same-entity takeover even if its child stopped.
-        all_exited &= os::has_exited(process)?;
+        // A changed birth proves only that this preserved identity is no longer
+        // the process at that PID. Use it as stop evidence only for a record
+        // whose prior native owner already sealed physical stop. Keep all other
+        // identity changes strict, and preserve query/permission failures.
+        match os::observe(process)? {
+            ProcessObservation::Exited => {}
+            ProcessObservation::Running => all_exited = false,
+            ProcessObservation::IdentityReplaced if stopped_record => {}
+            ProcessObservation::IdentityReplaced => {
+                return Err(invalid("process_identity_changed"));
+            }
+        }
     }
     Ok(
         json!({"type":"reconciled","phase":if all_exited {"stopped"} else {"unknown"},
@@ -925,6 +939,195 @@ mod checkpoint_tests {
             "recordPath":root.join("owner.json"),"command":String::from_utf8(node.stdout).unwrap().trim(),
             "args":["-e","setInterval(()=>{},1000)"],"cwd":root,"mode":"cooperative"
         })).unwrap()).unwrap()
+    }
+
+    struct LiveChild(std::process::Child);
+    impl Drop for LiveChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn node_executable() -> PathBuf {
+        let node = Command::new("node")
+            .args(["-p", "process.execPath"])
+            .output()
+            .unwrap();
+        assert!(node.status.success());
+        PathBuf::from(String::from_utf8(node.stdout).unwrap().trim())
+    }
+
+    #[test]
+    fn stopped_reconcile_accepts_only_a_sealed_synthetic_reused_identity() {
+        let node = node_executable();
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/stopped-reconcile-repair/cases")
+            .join(format!("reuse-{}-{}", std::process::id(), crate::now()));
+        let workspace = root.join("workspace");
+        let records = root.join("records");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&records).unwrap();
+        let record_path = records.join("owned.json");
+        let mut current = start(serde_json::from_value(json!({
+            "operationId":"reconcile-reuse","ownerIncarnation":"owner-reuse",
+            "workspaceId":"workspace-reuse",
+            "executionIdentity":{"workspaceId":"workspace-reuse","ownerIncarnation":"owner-reuse",
+                "runId":"reconcile-reuse","runEpoch":1,"expectedTurnId":"turn-reuse","requirementRevision":1},
+            "recordPath":record_path,"command":node,
+            "args":["-e","setInterval(()=>{},1000)"],"cwd":workspace,"mode":"cooperative"
+        })).unwrap()).unwrap();
+        let stopped = current.stop(0, 5000).unwrap();
+        assert_eq!(stopped["phase"], "stopped");
+        assert_eq!(stopped["writerStopped"], true);
+
+        let mut unrelated = LiveChild(
+            Command::new(&node)
+                .args(["-e", "setInterval(()=>{},1000)"])
+                .spawn()
+                .unwrap(),
+        );
+        let replacement_identity = os::identity(unrelated.0.id()).unwrap();
+        // Synthetic PID-reuse fixture: the original owner birth is deliberately
+        // replaced while preserving the PID of this unrelated, live child.
+        current.record.owner = ProcessIdentity {
+            pid: replacement_identity.pid,
+            birth: format!("synthetic-prior-birth:{}", replacement_identity.birth),
+            boot_id: replacement_identity.boot_id.clone(),
+        };
+        persist(&current.record_path, &current.record).unwrap();
+        persist(&current.sidecar_path, &current.record).unwrap();
+        let before = std::fs::read(&current.record_path).unwrap();
+
+        assert_eq!(
+            os::has_exited(&current.record.owner)
+                .as_ref()
+                .err()
+                .map(crate::fault::error_code),
+            Some("process_identity_changed"),
+            "the global strict process observation must remain unchanged"
+        );
+        let result = reconcile(&current.record_path, "owner-reuse", "workspace-reuse");
+        assert_eq!(
+            result.as_ref().unwrap()["phase"],
+            "stopped",
+            "a prior physical-stop receipt makes a replaced PID proof that the preserved identity exited"
+        );
+        assert_eq!(result.as_ref().unwrap()["writerStopped"], true);
+        assert_eq!(result.as_ref().unwrap()["takeoverAllowed"], false);
+        assert_eq!(result.as_ref().unwrap()["cleanupAllowed"], false);
+        let replacement_still_running = unrelated.0.try_wait().unwrap().is_none();
+        assert!(replacement_still_running);
+        let record_bytes_unchanged = std::fs::read(&current.record_path).unwrap() == before;
+        assert!(record_bytes_unchanged);
+
+        // A member PID replacement has the same read-only interpretation after
+        // the owner is known absent; it still must leave the replacement alone.
+        current.record.owner = ProcessIdentity {
+            pid: u32::MAX,
+            birth: "synthetic-missing-owner".into(),
+            boot_id: replacement_identity.boot_id.clone(),
+        };
+        current.record.members.push(ProcessIdentity {
+            pid: replacement_identity.pid,
+            birth: format!(
+                "synthetic-prior-member-birth:{}",
+                replacement_identity.birth
+            ),
+            boot_id: replacement_identity.boot_id.clone(),
+        });
+        persist(&current.record_path, &current.record).unwrap();
+        persist(&current.sidecar_path, &current.record).unwrap();
+        let before_member_reconcile = std::fs::read(&current.record_path).unwrap();
+        let member_replaced =
+            reconcile(&current.record_path, "owner-reuse", "workspace-reuse").unwrap();
+        assert_eq!(member_replaced["phase"], "stopped");
+        let member_replacement_stayed_alive = unrelated.0.try_wait().unwrap().is_none();
+        assert!(member_replacement_stayed_alive);
+        let member_record_bytes_unchanged =
+            std::fs::read(&current.record_path).unwrap() == before_member_reconcile;
+        assert!(member_record_bytes_unchanged);
+
+        // Same-birth, live owner remains a hard reconciliation block.
+        current.record.owner = replacement_identity.clone();
+        persist(&current.record_path, &current.record).unwrap();
+        persist(&current.sidecar_path, &current.record).unwrap();
+        let live_owner = reconcile(&current.record_path, "owner-reuse", "workspace-reuse").unwrap();
+        assert_eq!(live_owner["phase"], "unknown");
+        assert_eq!(live_owner["writerStopped"], false);
+
+        // Identity replacement cannot repair a record without the sealed stop state.
+        current.record.owner.birth =
+            format!("synthetic-prior-birth:{}", replacement_identity.birth);
+        current.record.phase = "running".into();
+        current.record.writer_stopped = false;
+        persist(&current.record_path, &current.record).unwrap();
+        let running_replacement = reconcile(&current.record_path, "owner-reuse", "workspace-reuse");
+        assert_eq!(
+            running_replacement
+                .as_ref()
+                .err()
+                .map(crate::fault::error_code),
+            Some("process_identity_changed")
+        );
+
+        current.record.phase = "stopped".into();
+        current.record.writer_stopped = false;
+        persist(&current.record_path, &current.record).unwrap();
+        let unsealed_replacement =
+            reconcile(&current.record_path, "owner-reuse", "workspace-reuse");
+        assert_eq!(
+            unsealed_replacement
+                .as_ref()
+                .err()
+                .map(crate::fault::error_code),
+            Some("process_identity_changed")
+        );
+
+        // Existing directory and boot identity fences continue to reject drift.
+        current.record.writer_stopped = true;
+        current.record.directory_identity = "synthetic-changed-directory".into();
+        persist(&current.record_path, &current.record).unwrap();
+        let changed_directory = reconcile(&current.record_path, "owner-reuse", "workspace-reuse");
+        assert_eq!(
+            changed_directory
+                .as_ref()
+                .err()
+                .map(crate::fault::error_code),
+            Some("record_directory_changed")
+        );
+        current.record.directory_identity = crate::platform::physical_identity(&records).unwrap();
+        current.record.owner.boot_id = "synthetic-changed-boot".into();
+        persist(&current.record_path, &current.record).unwrap();
+        let changed_boot = reconcile(&current.record_path, "owner-reuse", "workspace-reuse");
+        assert_eq!(
+            changed_boot.as_ref().err().map(crate::fault::error_code),
+            Some("boot_identity_changed")
+        );
+
+        let report = json!({
+            "fixture":"synthetic_pid_reuse_on_test_owned_live_unrelated_child",
+            "nativePlatform":"windows",
+            "ownedWriterStop":"native_stop_returned_phase_stopped_writerStopped_true",
+            "replacedIdentity":"owner",
+            "replacementPid":replacement_identity.pid,
+            "replacementBirth":replacement_identity.birth,
+            "replacementStayedAliveDuringReconcile":replacement_still_running,
+            "recordBytesUnchangedDuringReadOnlyReconcile":record_bytes_unchanged,
+            "replacedMember":"accepted_as_original_exited",
+            "memberReplacementStayedAliveDuringReconcile":member_replacement_stayed_alive,
+            "recordBytesUnchangedDuringMemberReconcile":member_record_bytes_unchanged,
+            "globalHasExitedStillRejectsReplacedIdentity":true,
+            "sealedStoppedReconcile":"passed",
+            "sameIdentityLiveOwner":"blocked_unknown",
+            "runningRecordIdentityReplacement":"rejected",
+            "writerStoppedFalseIdentityReplacement":"rejected",
+            "changedDirectory":"rejected",
+            "changedBootIdentity":"rejected"
+        });
+        let evidence = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/stopped-reconcile-repair/windows-regression.json");
+        std::fs::write(evidence, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
     }
 
     #[test]

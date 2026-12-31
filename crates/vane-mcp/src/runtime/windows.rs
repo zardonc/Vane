@@ -96,7 +96,7 @@ pub fn identity(pid: u32) -> io::Result<ProcessIdentity> {
     })?;
     identity_handle(pid, process.0)
 }
-pub fn has_exited(expected: &ProcessIdentity) -> io::Result<bool> {
+pub fn observe(expected: &ProcessIdentity) -> io::Result<super::ProcessObservation> {
     if expected.boot_id != boot_id()? {
         return Err(invalid("boot_identity_changed"));
     }
@@ -110,19 +110,26 @@ pub fn has_exited(expected: &ProcessIdentity) -> io::Result<bool> {
     if raw.is_null() {
         let error = io::Error::last_os_error();
         return if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
-            Ok(true)
+            Ok(super::ProcessObservation::Exited)
         } else {
             Err(error)
         };
     }
     let process = Handle(raw);
     if identity_handle(expected.pid, process.0)? != *expected {
-        return Err(invalid("process_identity_changed"));
+        return Ok(super::ProcessObservation::IdentityReplaced);
     }
     match unsafe { WaitForSingleObject(process.0, 0) } {
-        WAIT_OBJECT_0 => Ok(true),
-        WAIT_TIMEOUT => Ok(false),
+        WAIT_OBJECT_0 => Ok(super::ProcessObservation::Exited),
+        WAIT_TIMEOUT => Ok(super::ProcessObservation::Running),
         _ => Err(io::Error::last_os_error()),
+    }
+}
+pub fn has_exited(expected: &ProcessIdentity) -> io::Result<bool> {
+    match observe(expected)? {
+        super::ProcessObservation::Exited => Ok(true),
+        super::ProcessObservation::Running => Ok(false),
+        super::ProcessObservation::IdentityReplaced => Err(invalid("process_identity_changed")),
     }
 }
 // Quote arguments according to the Windows CRT rules; never invoke a shell implicitly.

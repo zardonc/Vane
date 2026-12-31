@@ -137,26 +137,37 @@ pub fn identity(pid: u32) -> io::Result<ProcessIdentity> {
         boot_id: boot_id()?,
     })
 }
-pub fn has_exited(expected: &ProcessIdentity) -> io::Result<bool> {
+pub fn observe(expected: &ProcessIdentity) -> io::Result<super::ProcessObservation> {
     if boot_id()? != expected.boot_id {
         return Err(invalid("boot_identity_changed"));
     }
     match info(expected.pid) {
         Ok(current) => {
             if format!("{}:{}", current.start_sec, current.start_usec) != expected.birth {
-                return Err(invalid("process_identity_changed"));
+                return Ok(super::ProcessObservation::IdentityReplaced);
             }
-            Ok(current.status == 5)
+            Ok(if current.status == 5 {
+                super::ProcessObservation::Exited
+            } else {
+                super::ProcessObservation::Running
+            })
         }
         Err(error) => {
             if unsafe { kill(expected.pid as i32, 0) } != 0
                 && io::Error::last_os_error().raw_os_error() == Some(3)
             {
-                Ok(true)
+                Ok(super::ProcessObservation::Exited)
             } else {
                 Err(error)
             }
         }
+    }
+}
+pub fn has_exited(expected: &ProcessIdentity) -> io::Result<bool> {
+    match observe(expected)? {
+        super::ProcessObservation::Exited => Ok(true),
+        super::ProcessObservation::Running => Ok(false),
+        super::ProcessObservation::IdentityReplaced => Err(invalid("process_identity_changed")),
     }
 }
 struct Attr(*mut c_void);
