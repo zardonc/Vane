@@ -55,6 +55,28 @@ test('restart at a durable Step checkpoint resumes completed children without du
     expect(result.artifacts.filter(item=>receipts.includes(item.id))).toHaveLength(receipts.length);await reopened.close();
   }finally{await service.close();await f.close();}
 });
+test.each([['pass',1,'converged',7],['revise',2,'arbitration_required',11]] as const)(
+  'restart after durable round %s/%s restores its terminal outcome without another dispatch',async(verdict,round,outcome,runs)=>{
+    const f=fixture(verdict);let interrupted=false;
+    const service=new RunbookService(f.store,f.tasks,join(f.root,'runbooks'),()=>{
+      const saved=service.list()[0];
+      if(!interrupted&&saved?.status==='running'&&saved.rounds.length===round&&!saved.outcome){
+        interrupted=true;throw new Error('CRASH_AFTER_DURABLE_ROUND');
+      }
+    });
+    try{
+      const stopped=await service.execute(f.create().id);
+      expect(interrupted).toBe(true);expect(stopped.status).toBe('recovery');expect(stopped.outcome).toBeUndefined();
+      expect(stopped.rounds).toHaveLength(round);expect(f.prompts).toHaveLength(runs);
+      const reopened=new RunbookService(f.store,f.tasks,join(f.root,'runbooks'),()=>{});
+      const result=await reopened.resume(stopped.id,stopped.revision);
+      expect(result.status).toBe('in_review');expect(result.outcome).toBe(outcome);expect(result.artifactDigest).toMatch(/^[a-f0-9]{64}$/);
+      expect(result.rounds).toHaveLength(round);expect(f.prompts).toHaveLength(runs);
+      expect((await reopened.execute(result.id)).artifactDigest).toBe(result.artifactDigest);
+      expect(f.store.listAttentionItems().filter(item=>item.data.kind==='human_review')).toHaveLength(0);
+      await reopened.close();
+    }finally{await service.close();await f.close();}
+  });
 test('canceling static work stops children and makes no final approval',async()=>{
   const f=fixture('pass',1);try{const original=f.create(),running=f.runbooks.execute(original.id);
     await vi.waitFor(()=>expect(f.store.listRuns().length).toBeGreaterThan(0));await f.runbooks.stop(original.id,original.revision);

@@ -141,7 +141,12 @@ export class RunbookService {
       const steps=this.require(id).steps,proposals=await Promise.allSettled(steps.filter(step=>step.kind==='proposal').map(step=>this.step(id,step)));
       if(proposals.some(item=>item.status==='rejected'))throw new Error('PROPOSAL_STEP_FAILED');
       for(let round=1;round<=2;round++){
-        if(this.require(id).rounds.some(item=>item.round===round))continue;
+        const saved=this.require(id).rounds.find(item=>item.round===round);
+        if(saved){
+          const outcome=ReviewLoopStep.evaluate(round,saved.verdicts);
+          if(outcome==='continue')continue;
+          return this.publishOutcome(id,saved,outcome);
+        }
         const synthesis=steps.find(step=>step.kind==='synthesis'&&step.round===round)!;await this.step(id,synthesis);
         const reviewers=steps.filter(step=>step.kind==='review'&&step.round===round),reviews=await Promise.allSettled(reviewers.map(step=>this.step(id,step)));
         if(reviews.some(item=>item.status==='rejected'))throw new Error('REVIEW_STEP_FAILED');
@@ -149,12 +154,17 @@ export class RunbookService {
         const verdicts=outputs.map(item=>({...parseStructuredVerdict(item.content),taskId:item.taskId})),book=this.require(id);
         this.save({...book,rounds:[...book.rounds,{round,candidateTaskId:synthesis.taskId,verdicts}],candidateTaskId:synthesis.taskId,disagreements:verdicts.flatMap(item=>item.issues.map(issue=>`${item.taskId}: ${issue}`))});
         const outcome=ReviewLoopStep.evaluate(round,verdicts);if(outcome!=='continue'){
-          const current=this.require(id);for(const artifact of current.artifacts)this.checked(artifact);
-          return this.save({...current,status:'in_review',outcome,artifactDigest:sha(JSON.stringify(current.artifacts.map(item=>[item.id,item.identity,item.digest])))});
+          return this.publishOutcome(id,{round,candidateTaskId:synthesis.taskId,verdicts},outcome);
         }
       }
       throw new Error('REVIEW_LIMIT');
     }catch{const current=this.require(id);return this.save({...current,status:'recovery',reason:'execution_or_artifact_requires_reconciliation'});}
+  }
+  private publishOutcome(id:string,round:ReviewLoopRound,outcome:'converged'|'arbitration_required'):ManagedRunbook{
+    const current=this.require(id);for(const artifact of current.artifacts)this.checked(artifact);
+    return this.save({...current,status:'in_review',outcome,candidateTaskId:round.candidateTaskId,
+      disagreements:round.verdicts.flatMap(item=>item.issues.map(issue=>`${item.taskId}: ${issue}`)),
+      artifactDigest:sha(JSON.stringify(current.artifacts.map(item=>[item.id,item.identity,item.digest])))});
   }
   review(id:string,input:{revision:number;artifactDigest:string;decision:'accept'|'revise';note:string}):ManagedRunbook{
     const book=this.require(id);if(book.revision!==input.revision)throw new Error('STALE_RUNBOOK');
