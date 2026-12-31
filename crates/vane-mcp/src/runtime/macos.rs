@@ -3,6 +3,7 @@ use super::{ProcessIdentity, Start, invalid};
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::ExitStatusExt;
 use std::ptr::null_mut;
 #[repr(C)]
 #[derive(Default)]
@@ -105,48 +106,6 @@ fn info(pid: u32) -> io::Result<BsdInfo> {
     Ok(info)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
-
-    #[test]
-    fn an_unreaped_zombie_keeps_its_birth_identity_and_proves_execution_exit() {
-        let mut child = Command::new("/bin/cat")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
-        let expected = identity(child.id()).unwrap();
-        // EOF is the deterministic exit barrier; keep wait() until after the
-        // identity/exit assertions so this child remains an unreaped zombie.
-        drop(child.stdin.take());
-        let end = Instant::now() + Duration::from_secs(2);
-        let result = (|| {
-            loop {
-                if info(child.id())?.status == 5 {
-                    break;
-                }
-                if Instant::now() >= end {
-                    return Err(invalid("fixture_zombie_not_observed"));
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            assert_eq!(identity(child.id())?, expected);
-            assert!(has_exited(&expected)?);
-            let mut stale = expected;
-            stale.birth = "stale_birth".into();
-            assert_eq!(
-                has_exited(&stale).unwrap_err().to_string(),
-                "process_identity_changed"
-            );
-            Ok::<_, io::Error>(())
-        })();
-        child.wait().unwrap();
-        result.unwrap();
-    }
-}
 fn boot_id() -> io::Result<String> {
     let mut boot = Timeval { sec: 0, usec: 0 };
     let mut size = std::mem::size_of::<Timeval>();
@@ -439,7 +398,11 @@ impl Owned {
             let status = unsafe { waitpid(self.pid as i32, &mut exit_status, 1) };
             if status == self.pid as i32 {
                 self.reaped.set(true);
-                self.exit_status.set(Some(exit_status as u32));
+                self.exit_status.set(
+                    std::process::ExitStatus::from_raw(exit_status)
+                        .code()
+                        .map(|code| code as u32),
+                );
             } else if status < 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -453,5 +416,48 @@ impl Drop for Owned {
         unsafe {
             waitpid(self.pid as i32, null_mut(), 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn an_unreaped_zombie_keeps_its_birth_identity_and_proves_execution_exit() {
+        let mut child = Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let expected = identity(child.id()).unwrap();
+        // EOF is the deterministic exit barrier; keep wait() until after the
+        // identity/exit assertions so this child remains an unreaped zombie.
+        drop(child.stdin.take());
+        let end = Instant::now() + Duration::from_secs(2);
+        let result = (|| {
+            loop {
+                if info(child.id())?.status == 5 {
+                    break;
+                }
+                if Instant::now() >= end {
+                    return Err(invalid("fixture_zombie_not_observed"));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(identity(child.id())?, expected);
+            assert!(has_exited(&expected)?);
+            let mut stale = expected;
+            stale.birth = "stale_birth".into();
+            assert_eq!(
+                has_exited(&stale).unwrap_err().to_string(),
+                "process_identity_changed"
+            );
+            Ok::<_, io::Error>(())
+        })();
+        child.wait().unwrap();
+        result.unwrap();
     }
 }
