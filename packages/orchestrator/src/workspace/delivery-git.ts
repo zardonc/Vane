@@ -8,7 +8,7 @@ export const hash=(bytes:string|Buffer)=>createHash('sha256').update(bytes).dige
 export function git(cwd:string,args:readonly string[],input?:Buffer,index?:string,signal?:AbortSignal):Promise<Buffer>{
   const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.toUpperCase().startsWith('GIT_')));
   return new Promise((done,reject)=>{
-    const child=execFile('git',[...(args[0]==='check-ignore'?[]:['--literal-pathspecs']),'-c','core.hooksPath=','-c','gc.auto=0','-c','maintenance.auto=0','-C',cwd,...args],
+    const child=execFile('git',[...(args[0]==='check-ignore'?[]:['--literal-pathspecs']),'-c','core.hooksPath=','-c','gc.auto=0','-c','maintenance.auto=0','-c','core.fsmonitor=false','-C',cwd,...args],
       {encoding:'buffer',windowsHide:true,timeout:30000,maxBuffer:64*1024*1024,...(signal?{signal}:{}),env:{...env,GIT_OPTIONAL_LOCKS:'0',GIT_TERMINAL_PROMPT:'0',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:process.platform==='win32'?'NUL':'/dev/null',...(index?{GIT_INDEX_FILE:index}:{}),
         GIT_AUTHOR_NAME:'Vane',GIT_AUTHOR_EMAIL:'vane@localhost',GIT_COMMITTER_NAME:'Vane',GIT_COMMITTER_EMAIL:'vane@localhost'}},
       (error,stdout)=>error?reject(error):done(stdout));

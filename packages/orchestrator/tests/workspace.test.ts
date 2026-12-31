@@ -6,6 +6,7 @@ import { join, sep } from 'node:path';
 import { expect, test } from 'vitest';
 import { RuntimeStore } from '../src/store/runtime-store.js';
 import { WorkspaceService } from '../src/workspace/service.js';
+import { git as managedGit } from '../src/workspace/delivery-git.js';
 import type { RuntimePlatformPort, RuntimeEvidence } from '@vane/agent-gateway';
 
 function fixture(){
@@ -86,6 +87,35 @@ test('W01 selected clean local commit creates a detached independent materialize
     await service.close();
   }finally{f.close();}
 });
+
+test.each(['WorkspaceService.prepare','shared managed Git helper'] as const)('%s disables an executable fsmonitor hook that writes a git metadata marker',async path=>{
+  await fsmonitorWriteFixture(path,'git metadata marker');
+});
+
+test.each(['WorkspaceService.prepare','shared managed Git helper'] as const)('%s disables an executable fsmonitor hook that mutates tracked source',async path=>{
+  await fsmonitorWriteFixture(path,'tracked source mutation');
+});
+
+async function fsmonitorWriteFixture(path:'WorkspaceService.prepare'|'shared managed Git helper',mutation:'git metadata marker'|'tracked source mutation'){
+  const f=fixture(),hook=join(f.root,'fsmonitor-hook.cjs'),marker=join(f.source,'.git','fsmonitor-was-run'),sourceFile=join(f.source,'hello.txt');
+  const mutationCode=mutation==='git metadata marker'
+    ? `fs.writeFileSync(${JSON.stringify(marker)},'hook ran');`
+    : `fs.writeFileSync(${JSON.stringify(sourceFile)},'hook changed tracked source\\n');`;
+  writeFileSync(hook,`const fs=require('node:fs');${mutationCode}process.exit(1);`);
+  f.git('config','core.fsmonitor',`"${process.execPath}" "${hook}"`);
+  const beforeSource=readFileSync(sourceFile),beforeIndex=readFileSync(join(f.source,'.git','index')),
+    beforeHeads=f.git('for-each-ref','--format=%(refname) %(objectname)','refs/heads'),beforeConfig=readFileSync(join(f.source,'.git','config')),
+    service=new WorkspaceService(f.store,{locks:f.locks});
+  try{
+    if(path==='WorkspaceService.prepare')expect((await service.prepare(f.request)).phase).toBe('ready');
+    else expect((await managedGit(f.source,['status','--porcelain=v1','-z','--untracked-files=all'])).length).toBe(0);
+    expect(existsSync(marker)).toBe(false);
+    expect(readFileSync(sourceFile)).toEqual(beforeSource);
+    expect(readFileSync(join(f.source,'.git','index'))).toEqual(beforeIndex);
+    expect(f.git('for-each-ref','--format=%(refname) %(objectname)','refs/heads')).toBe(beforeHeads);
+    expect(readFileSync(join(f.source,'.git','config'))).toEqual(beforeConfig);
+  }finally{await service.close();f.close();}
+}
 
 test('W12 explicit workspace registration rejects ancestor links and accepts the registered canonical identity',async()=>{
   const f=fixture(),alias=join(f.root,'source-alias');

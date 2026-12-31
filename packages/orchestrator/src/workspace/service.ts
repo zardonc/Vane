@@ -51,7 +51,7 @@ async function canonicalPath(path:string):Promise<string>{
 }
 async function git(cwd:string,args:readonly string[],signal?:AbortSignal):Promise<string>{
   const environment=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.toUpperCase().startsWith('GIT_')));
-  const result=await execute('git',['-c','gc.auto=0','-c','maintenance.auto=0','-c','core.hooksPath=', '-C',cwd,...args],
+  const result=await execute('git',['-c','gc.auto=0','-c','maintenance.auto=0','-c','core.hooksPath=','-c','core.fsmonitor=false','-C',cwd,...args],
     {encoding:'utf8',windowsHide:true,maxBuffer:16*1024*1024,timeout:30000,...(signal?{signal}:{}),env:{...environment,GIT_OPTIONAL_LOCKS:'0',GIT_TERMINAL_PROMPT:'0'}});
   return result.stdout;
 }
