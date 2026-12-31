@@ -40,6 +40,12 @@ async function identity(path:string):Promise<string>{await noLinks(path);const s
 }
 function safeId(value:string){if(!/^[a-zA-Z0-9_-]{1,64}$/.test(value))throw new Error('WORKSPACE_INVALID_ID');}
 function within(root:string,path:string){const tail=relative(root,path);return tail!==''&&!tail.startsWith(`..${sep}`)&&tail!=='..'&&!isAbsolute(tail);}
+async function canonicalPath(path:string):Promise<string>{
+  const absolute=resolve(path);let ancestor=absolute;
+  // Resolve existing ancestors too, so a not-yet-created root uses native casing/aliases.
+  while(!await exists(ancestor)&&dirname(ancestor)!==ancestor)ancestor=dirname(ancestor);
+  return resolve(await realpath(ancestor),relative(ancestor,absolute));
+}
 async function git(cwd:string,args:readonly string[],signal?:AbortSignal):Promise<string>{
   const environment=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.toUpperCase().startsWith('GIT_')));
   const result=await execute('git',['-c','gc.auto=0','-c','maintenance.auto=0','-c','core.hooksPath=', '-C',cwd,...args],
@@ -227,10 +233,11 @@ export class WorkspaceService implements WorkspacePort {
     if(!await exists(join(source,'.git')))throw new Error('WORKSPACE_DOWNGRADE_NON_GIT');
     if(!(await optionalGit(source,['rev-parse','--verify','--quiet','HEAD'],signal)).trim())throw new Error('WORKSPACE_DOWNGRADE_UNBORN');
     await noLinks(request.controlRoot);
+    const requestedRoot=await canonicalPath(request.controlRoot);
     const commonDir=await realpath(resolve(source,(await git(source,['rev-parse','--git-common-dir'],signal)).trim()));
-    if(within(source,resolve(request.controlRoot))||within(commonDir,resolve(request.controlRoot))||resolve(request.controlRoot)===source)throw new Error('WORKSPACE_ROOT_INSIDE_REPOSITORY');
+    if([source,commonDir].some(root=>relative(root,requestedRoot)===''||within(root,requestedRoot)))throw new Error('WORKSPACE_ROOT_INSIDE_REPOSITORY');
     await this.preflight(source,request.selectedCommit,signal);
-    await mkdir(request.controlRoot,{recursive:true});const controlRoot=await realpath(request.controlRoot);
+    await mkdir(requestedRoot,{recursive:true});const controlRoot=await realpath(requestedRoot);
     await mkdir(join(controlRoot,'.meta','.reservations'),{recursive:true});await noLinks(join(controlRoot,'.meta','.reservations'));
     await mkdir(join(controlRoot,'.meta','workspaces'),{recursive:true});await mkdir(join(controlRoot,'.meta','runtime'),{recursive:true});
     await noLinks(join(controlRoot,'.meta','workspaces'));await noLinks(join(controlRoot,'.meta','runtime'));

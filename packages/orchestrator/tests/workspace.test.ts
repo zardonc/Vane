@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync, renameSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync, renameSync, symlinkSync, readdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { expect, test } from 'vitest';
 import { RuntimeStore } from '../src/store/runtime-store.js';
 import { WorkspaceService } from '../src/workspace/service.js';
@@ -126,10 +127,59 @@ test.each(['offline-root','missing-sidecar'] as const)('W06 %s never recreates o
   }finally{await service.close();f.close();}
 });
 
-test('W02 an existing external linked worktree is observed without nested worktrees or host ref writes',async()=>{
+function snapshotTree(root:string):Record<string,string>{
+  const entries:Record<string,string>={};
+  function visit(directory:string,prefix:string){
+    for(const entry of readdirSync(directory,{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name))){
+      const key=prefix+entry.name,path=join(directory,entry.name);
+      if(entry.isDirectory()){entries[key+'/']='directory';visit(path,key+'/');}
+      else {expect(entry.isFile()).toBe(true);entries[key]=createHash('sha256').update(readFileSync(path)).digest('hex');}
+    }
+  }
+  visit(root,'');return entries;
+}
+function retainControlRootEvidence(name:string,evidence:unknown){
+  const directory=process.env.VANE_NS4_EVIDENCE_DIR;if(!directory)return;
+  mkdirSync(directory,{recursive:true});writeFileSync(join(directory,`${name}.json`),JSON.stringify(evidence,null,2));
+}
+
+const rejectedControlRoots=['common-equal','common-descendant','source-equal','source-descendant','normalized',
+  ...(process.platform==='win32'?['case-equivalent','native-equivalent']:[])] as const;
+test.each(rejectedControlRoots)('NS4 external linked worktree rejects %s control root before any host mutation',async kind=>{
+  const f=fixture(),external=join(f.root,'external'),commonDir=realpathSync.native(join(f.source,'.git'));
+  f.git('worktree','add','--detach',external,f.sha);
+  expect(f.git('-C',external,'status','--porcelain')).toBe('');
+  const controlRoot=kind==='common-descendant'?join(commonDir,'must-not-create'):
+    kind==='source-equal'?external:kind==='source-descendant'?join(external,'must-not-create'):
+    kind==='normalized'?`${commonDir}${sep}..${sep}.git${sep}`:
+    kind==='case-equivalent'?commonDir.toUpperCase():kind==='native-equivalent'?commonDir.replaceAll('\\','/'):commonDir;
+  const before={host:snapshotTree(f.source),external:snapshotTree(external),refs:f.git('show-ref'),worktrees:f.git('worktree','list','--porcelain')};
+  // The host snapshot includes config, refs, objects and both main/private indexes.
+  expect(existsSync(join(commonDir,'.meta'))).toBe(false);expect(existsSync(join(external,'.meta'))).toBe(false);
+  const service=new WorkspaceService(f.store,{locks:f.locks});
+  try{
+    await expect(service.prepare({...f.request,sourceCwd:external,controlRoot})).rejects.toThrow('WORKSPACE_ROOT_INSIDE_REPOSITORY');
+    expect(service.get('w1')).toBeUndefined();
+    expect(existsSync(join(commonDir,'.meta'))).toBe(false);expect(existsSync(join(external,'.meta'))).toBe(false);
+    expect(snapshotTree(f.source)).toEqual(before.host);expect(snapshotTree(external)).toEqual(before.external);
+    expect(f.git('show-ref')).toBe(before.refs);expect(f.git('worktree','list','--porcelain')).toBe(before.worktrees);
+  }finally{
+    retainControlRootEvidence(kind,{controlRoot,before,after:{host:snapshotTree(f.source),external:snapshotTree(external),
+      refs:f.git('show-ref'),worktrees:f.git('worktree','list','--porcelain')},workspace:service.get('w1')??null});
+    await service.close();f.close();
+  }
+});
+
+test.each(['absent','existing'] as const)('W02 external linked worktree uses an %s external control root without host mutation',async kind=>{
   const f=fixture(),external=join(f.root,'external');f.git('worktree','add','--detach',external,f.sha);const refs=f.git('show-ref');
-  const service=new WorkspaceService(f.store,{locks:f.locks});try{const record=await service.prepare({...f.request,sourceCwd:external});
+  const controlRoot=join(f.root,'source-control');if(kind==='existing')mkdirSync(controlRoot);
+  const suppliedRoot=kind==='existing'&&process.platform==='win32'?controlRoot.toUpperCase().replaceAll('\\','/'):controlRoot;
+  const before={host:snapshotTree(f.source),external:snapshotTree(external)};
+  const service=new WorkspaceService(f.store,{locks:f.locks});try{const record=await service.prepare({...f.request,sourceCwd:external,controlRoot:suppliedRoot});
     expect(record.mode).toBe('read_only');expect(record.ownership).toBe('external');expect(record.cwd).toBe(external);expect(record.phase).toBe('preserved');
+    expect(record.controlRoot).toBe(realpathSync.native(controlRoot));
+    expect(JSON.parse(readFileSync(join(controlRoot,'.meta','workspaces','w1.json'),'utf8'))).toEqual(record);
+    expect(snapshotTree(f.source)).toEqual(before.host);expect(snapshotTree(external)).toEqual(before.external);
     expect(f.git('show-ref')).toBe(refs);expect(f.git('worktree','list','--porcelain').match(/detached/g)).toHaveLength(1);
   }finally{await service.close();f.close();}
 });
