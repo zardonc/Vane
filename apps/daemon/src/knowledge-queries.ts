@@ -1,4 +1,4 @@
-import { realpathSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { z } from 'zod';
 import type { ManagedTask } from '@vane/orchestrator';
 import type { Principal } from './auth.js';
@@ -15,7 +15,9 @@ export class KnowledgeQueries {
     if(task.workspace?.mode==='worktree'){
       const confirmation=task.workspace.confirmation;
       if(!confirmation||confirmation.cwd!==task.cwd||confirmation.writeBoundary!==task.cwd)throw new Error('WORKSPACE_CONFIRMATION_REQUIRED');
-      return realpathSync(task.cwd);
+      const canonical=realpathSync(task.cwd),stat=lstatSync(task.cwd);
+      if(canonical!==confirmation.cwd||!stat.isDirectory()||stat.isSymbolicLink())throw new Error('WORKSPACE_MUTABLE_LINK_UNSUPPORTED');
+      return canonical;
     }
     return realpathSync(task.workspace?.sourceCwd??task.cwd);
   }
