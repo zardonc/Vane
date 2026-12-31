@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
@@ -84,16 +84,21 @@ test('receipt fsync before artifact registration recovers the same frozen bytes 
   }finally{receiptFault.armed=false;await f.close();}
 });
 
-test('receipt recovery preserves conflicting preexisting bytes instead of adopting or overwriting them',async()=>{
+test.each(['bytes','mode','directory','identity','physical-stop'])('receipt recovery rejects conflicting %s without replacing the frozen receipt',async conflict=>{
   const f=fixture();receiptFault.armed=true;receiptFault.interrupted=false;
   try{
     const stopped=await f.runbooks.execute(f.create().id);receiptFault.armed=false;expect(receiptFault.interrupted).toBe(true);
     const step=stopped.steps.find(item=>!stopped.artifacts.some(artifact=>artifact.taskId===item.taskId)&&f.tasks.require(item.taskId).state==='done')!;
-    const path=join(f.root,'runbooks',stopped.id,'frozen',step.id,'receipt.md');writeFileSync(path,'foreign receipt');
+    const root=join(f.root,'runbooks',stopped.id,'frozen',step.id),path=join(root,'receipt.md'),original=readFileSync(path);
+    if(conflict==='bytes')writeFileSync(path,'foreign receipt');
+    if(conflict==='mode')chmodSync(path,0o400);
+    if(conflict==='directory'){renameSync(root,`${root}.preserved`);mkdirSync(root);writeFileSync(path,original);}
+    if(conflict==='identity'){const task=f.tasks.require(step.taskId);f.store.putTask({...task,requirementRevision:task.requirementRevision+1});}
+    const stop=conflict==='physical-stop'?vi.spyOn(f.tasks,'closeForArtifact').mockRejectedValue(new Error('PHYSICAL_STOP_UNCONFIRMED')):undefined;
     const count=f.store.listRuns().length,reopened=new RunbookService(f.store,f.tasks,join(f.root,'runbooks'),()=>{});
     try{const result=await reopened.resume(stopped.id,stopped.revision);expect(result.status).toBe('recovery');
-      expect(result.artifacts.some(item=>item.taskId===step.taskId)).toBe(false);expect(readFileSync(path,'utf8')).toBe('foreign receipt');expect(f.store.listRuns()).toHaveLength(count);
-    }finally{await reopened.close();}
+      expect(result.artifacts.some(item=>item.taskId===step.taskId)).toBe(false);expect(readFileSync(path)).toEqual(conflict==='bytes'?Buffer.from('foreign receipt'):original);expect(f.store.listRuns()).toHaveLength(count);
+    }finally{stop?.mockRestore();chmodSync(path,0o600);await reopened.close();}
   }finally{receiptFault.armed=false;await f.close();}
 });
 test.each([['pass',1,'converged',7],['revise',2,'arbitration_required',11]] as const)(
