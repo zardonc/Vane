@@ -93,6 +93,35 @@ fn service_leaf() -> &'static str {
     "const fs=require('node:fs'); const net=require('node:net'); const s=net.createServer(); s.listen(0,'127.0.0.1',()=>{fs.writeFileSync('service.json.next',JSON.stringify({pid:process.pid,port:s.address().port}));fs.renameSync('service.json.next','service.json')})"
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn inspection_reports_the_child_exit_code_and_preserves_it_after_reaping() {
+    let root = root();
+    let mut peer = Peer::new();
+    let mut request = launch(&root);
+    request["args"] = json!(["-e", "process.exit(9)"]);
+    peer.send(request);
+    assert_eq!(peer.read()["type"], "starting");
+    peer.send(json!({"type":"release","operationId":"op","ownerIncarnation":"owner-a"}));
+    assert_eq!(peer.read()["type"], "running");
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        peer.send(json!({"type":"inspect","operationId":"op","ownerIncarnation":"owner-a"}));
+        let state = peer.read();
+        assert_eq!(state["type"], "inspection", "{state}");
+        if !state["exitCode"].is_null() {
+            assert_eq!(state["exitCode"], 9, "{state}");
+            break;
+        }
+        assert!(Instant::now() < end, "actual child exit missing: {state}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    peer.send(json!({"type":"inspect","operationId":"op","ownerIncarnation":"owner-a"}));
+    let repeated = peer.read();
+    assert_eq!(repeated["type"], "inspection", "{repeated}");
+    assert_eq!(repeated["exitCode"], 9, "{repeated}");
+}
+
 #[test]
 fn service_fixture_is_published_only_after_payload_write() {
     let root = root();
