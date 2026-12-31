@@ -111,6 +111,7 @@ fn inspection_reports_the_child_exit_code_and_preserves_it_after_reaping() {
         assert_eq!(state["type"], "inspection", "{state}");
         if !state["exitCode"].is_null() {
             assert_eq!(state["exitCode"], 9, "{state}");
+            assert!(state["exitSignal"].is_null(), "{state}");
             break;
         }
         assert!(Instant::now() < end, "actual child exit missing: {state}");
@@ -120,6 +121,30 @@ fn inspection_reports_the_child_exit_code_and_preserves_it_after_reaping() {
     let repeated = peer.read();
     assert_eq!(repeated["type"], "inspection", "{repeated}");
     assert_eq!(repeated["exitCode"], 9, "{repeated}");
+    assert!(repeated["exitSignal"].is_null(), "{repeated}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn inspection_reports_signal_exit_without_inventing_a_numeric_exit_code() {
+    let root = root();
+    let mut peer = Peer::new();
+    peer.send(launch(&root));
+    assert_eq!(peer.read()["type"], "starting");
+    peer.send(json!({"type":"release","operationId":"op","ownerIncarnation":"owner-a"}));
+    assert_eq!(peer.read()["type"], "running");
+    wait_file(&root.join("ran"));
+    peer.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":1000,"deadlineMs":2000}));
+    let stopped = peer.read();
+    assert_eq!(stopped["writerStopped"], true, "{stopped}");
+    assert_eq!(stopped["takeoverAllowed"], false, "{stopped}");
+    for _ in 0..2 {
+        peer.send(json!({"type":"inspect","operationId":"op","ownerIncarnation":"owner-a"}));
+        let state = peer.read();
+        assert_eq!(state["type"], "inspection", "{state}");
+        assert!(state["exitCode"].is_null(), "{state}");
+        assert_eq!(state["exitSignal"], 15, "{state}");
+    }
 }
 
 #[test]
@@ -658,25 +683,50 @@ fn descendants_first_observed_during_stop_remain_in_recovery_after_owner_loss() 
         }
     }
     let _finish = Finish(root.clone());
-    let python = "import os,time,pathlib,json,signal\nsignal.signal(signal.SIGTERM,signal.SIG_IGN)\npid=os.getpid()\npathlib.Path('member').write_text(str(pid))\nwhile True:\n try:\n  record=json.loads(pathlib.Path('owner.json').read_text())\n  if any(member['pid']==pid for member in record['members']): break\n except (OSError,ValueError,KeyError): pass\n time.sleep(.01)\nos.setsid()\npathlib.Path('escaped').write_text('yes')\nwhile not pathlib.Path('finish').exists(): time.sleep(.01)";
+    // Load the interpreter before the readiness barrier. Only fork the child
+    // on SIGTERM, after the native stop's initial inventory. The child still
+    // waits for its birth identity to be persisted before escaping the group.
+    let python = r#"import os,time,pathlib,json,signal
+def descendant():
+ signal.signal(signal.SIGTERM,signal.SIG_IGN)
+ pid=os.getpid()
+ pathlib.Path('member').write_text(str(pid))
+ while not pathlib.Path('finish').exists():
+  try:
+   record=json.loads(pathlib.Path('owner.json').read_text())
+   if any(member['pid']==pid for member in record['members']): break
+  except (OSError,ValueError,KeyError): pass
+  time.sleep(.01)
+ if pathlib.Path('finish').exists(): os._exit(0)
+ os.setsid()
+ pathlib.Path('escaped').write_text('yes')
+ while not pathlib.Path('finish').exists(): time.sleep(.01)
+ os._exit(0)
+def stopping(signum,frame):
+ if os.fork()==0:
+  try: descendant()
+  except BaseException as error:
+   pathlib.Path('escape-exit').write_text(repr(error))
+   raise
+signal.signal(signal.SIGTERM,stopping)
+pathlib.Path('root-ready').write_text('yes')
+while not pathlib.Path('finish').exists(): time.sleep(.01)
+"#;
     let mut request = launch(&root);
-    request["args"] = json!([
-        "-e",
-        format!(
-            "const fs=require('node:fs');process.once('SIGTERM',()=>{{const fd=fs.openSync('escape-stderr','w');const child=require('node:child_process').spawn('/usr/bin/python3',['-c',{}],{{stdio:['ignore','ignore',fd]}});fs.closeSync(fd);child.on('error',error=>fs.writeFileSync('escape-exit',JSON.stringify({{code:error.code}})));child.on('exit',(code,signal)=>fs.writeFileSync('escape-exit',JSON.stringify({{code,signal}})))}});fs.writeFileSync('root-ready','yes');setInterval(()=>{{if(fs.existsSync('finish'))process.exit(0)}},10)",
-            serde_json::to_string(python).unwrap()
-        )
-    ]);
+    request["command"] = json!("/usr/bin/python3");
+    request["args"] = json!(["-c", python]);
     let mut peer = Peer::new();
     peer.send(request);
     assert_eq!(peer.read()["type"], "starting");
     peer.send(json!({"type":"release","operationId":"op","ownerIncarnation":"owner-a"}));
-    peer.read();
+    assert_eq!(peer.read()["type"], "running");
     wait_file(&root.join("root-ready"));
+    assert!(!root.join("member").exists());
+    assert!(!root.join("escaped").exists());
     // No inspect captures this descendant before the stop grace period.
     peer.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":1000,"deadlineMs":2000}));
     let stopped = peer.read();
-    let escape_stderr = std::fs::read_to_string(root.join("escape-stderr")).unwrap_or_default();
+    let escape_stderr = std::fs::read_to_string(root.join("child.log")).unwrap_or_default();
     let escape_exit = std::fs::read_to_string(root.join("escape-exit")).unwrap_or_default();
     assert_eq!(
         stopped["writerStopped"], false,

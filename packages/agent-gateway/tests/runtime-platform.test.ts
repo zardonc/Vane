@@ -102,7 +102,12 @@ test.skipIf(!supported)('actual public Codex provider and descendant belong to t
     const controller=new OwnedExecutionController(f.driver,f.turn,f.runtime,()=>{});
     expect(await controller.stop(identity,{graceMs:1000,deadlineMs:2000})).toMatchObject({writerStopped:true});
     for(const port of [provider.port,descendant.port])await expect(fetch(`http://127.0.0.1:${port}`)).rejects.toThrow();
-    expect((await f.runtime.inspect()).exitCode).not.toBeNull();
+    expect(await readFile(join(f.root,'graceful-finished'),'utf8')).toBe('yes');
+    // Owned stdio launches a supervisor as the native root. On macOS that
+    // supervisor takes SIGTERM while the provider finishes its RPC interrupt.
+    const exit=await f.runtime.inspect();
+    if(process.platform==='darwin')expect(exit).toMatchObject({exitCode:null,exitSignal:15});
+    else expect(exit.exitCode).not.toBeNull();
   }finally{await f.driver.closeSession(f.session);}
 });
 

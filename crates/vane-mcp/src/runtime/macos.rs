@@ -185,7 +185,7 @@ pub struct Owned {
     birth: ProcessIdentity,
     released: bool,
     reaped: std::cell::Cell<bool>,
-    exit_status: std::cell::Cell<Option<u32>>,
+    exit_status: std::cell::Cell<Option<std::process::ExitStatus>>,
     known: std::cell::RefCell<Vec<ProcessIdentity>>,
 }
 impl Owned {
@@ -290,12 +290,33 @@ impl Owned {
     }
     pub fn exit_code(&self) -> io::Result<Option<u32>> {
         self.reap()?;
-        Ok(self.exit_status.get())
+        Ok(self
+            .exit_status
+            .get()
+            .and_then(|status| status.code())
+            .map(|code| code as u32))
+    }
+    pub fn exit_signal(&self) -> io::Result<Option<i32>> {
+        self.reap()?;
+        Ok(self.exit_status.get().and_then(|status| status.signal()))
     }
     pub fn container(&self) -> String {
         format!("pgid:{}", self.pid)
     }
     fn signal(&self, signal: i32) -> io::Result<()> {
+        self.signal_with(signal, |pid, signal| {
+            if unsafe { kill(pid, signal) } == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::last_os_error())
+            }
+        })
+    }
+    fn signal_with(
+        &self,
+        signal: i32,
+        send: impl FnOnce(i32, i32) -> io::Result<()>,
+    ) -> io::Result<()> {
         // XNU killpg1 excludes zombies and can return EPERM for a group
         // with no signalable members. Prove the complete stop before sending
         // another stop signal; a permission error is never exit evidence.
@@ -324,8 +345,14 @@ impl Owned {
                 return Err(invalid("group_identity_unknown"));
             }
         }
-        if unsafe { kill(-(self.pid as i32), signal) } != 0 {
-            let error = io::Error::last_os_error();
+        if let Err(error) = send(-(self.pid as i32), signal) {
+            // The last live member can exit after the precheck. Only a fresh
+            // complete proof (reaped root, successful inventory and known birth
+            // identities) can supersede the signal error. Unknown stays failed.
+            // Release must never turn an error into instruction authorization.
+            if signal != 19 && self.stopped().unwrap_or(false) {
+                return Ok(());
+            }
             if error.raw_os_error() != Some(3) {
                 return Err(error);
             }
@@ -407,11 +434,8 @@ impl Owned {
             let status = unsafe { waitpid(self.pid as i32, &mut exit_status, 1) };
             if status == self.pid as i32 {
                 self.reaped.set(true);
-                self.exit_status.set(
-                    std::process::ExitStatus::from_raw(exit_status)
-                        .code()
-                        .map(|code| code as u32),
-                );
+                self.exit_status
+                    .set(Some(std::process::ExitStatus::from_raw(exit_status)));
             } else if status < 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -433,6 +457,75 @@ mod tests {
     use super::*;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
+
+    fn suspended_child() -> Owned {
+        let cwd = std::env::current_dir().unwrap();
+        let request: Start = serde_json::from_value(serde_json::json!({
+            "executionIdentity":{"workspaceId":"workspace","ownerIncarnation":"owner",
+                "runId":"run","runEpoch":1,"expectedTurnId":"turn","requirementRevision":1},
+            "operationId":"run","ownerIncarnation":"owner","workspaceId":"workspace",
+            "recordPath":cwd.join("unused-owner.json"),"command":"/bin/sleep",
+            "args":["30"],"cwd":cwd,"mode":"cooperative"
+        }))
+        .unwrap();
+        Owned::launch(&request).unwrap()
+    }
+
+    fn kill_and_observe_zombie(child: &Owned) {
+        assert_eq!(unsafe { kill(child.pid as i32, 9) }, 0);
+        let end = Instant::now() + Duration::from_secs(2);
+        while info(child.pid).unwrap().status != 5 {
+            assert!(Instant::now() < end, "fixture zombie deadline");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn signal_error_after_the_precheck_requires_a_fresh_complete_stop_proof() {
+        let child = suspended_child();
+        let result = child.signal_with(9, |pid, signal| {
+            assert_eq!((pid, signal), (-(child.pid as i32), 9));
+            // Deterministically exit between the precheck and the signal result.
+            kill_and_observe_zombie(&child);
+            Err(io::Error::from_raw_os_error(1))
+        });
+        result.unwrap();
+        assert!(child.stopped().unwrap());
+        assert_eq!(child.exit_code().unwrap(), None);
+        assert_eq!(child.exit_signal().unwrap(), Some(9));
+    }
+
+    #[test]
+    fn signal_permission_error_preserves_live_or_unknown_member_failure() {
+        for unknown in [false, true] {
+            let child = suspended_child();
+            let result = child.signal_with(9, |_, _| {
+                if unknown {
+                    let mut stale = child.birth.clone();
+                    stale.birth = "stale_birth".into();
+                    child.known.borrow_mut().push(stale);
+                }
+                Err(io::Error::from_raw_os_error(1))
+            });
+            // Remove the injected stale identity before task-owned cleanup.
+            child.known.borrow_mut().clear();
+            kill_and_observe_zombie(&child);
+            child.reap().unwrap();
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(1));
+        }
+    }
+
+    #[test]
+    fn release_signal_error_is_never_converted_into_release_authorization() {
+        let child = suspended_child();
+        let result = child.signal_with(19, |_, _| {
+            kill_and_observe_zombie(&child);
+            Err(io::Error::from_raw_os_error(1))
+        });
+        child.reap().unwrap();
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(1));
+        assert!(!child.released);
+    }
 
     #[test]
     fn an_unreaped_zombie_keeps_its_birth_identity_and_proves_execution_exit() {

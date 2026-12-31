@@ -624,6 +624,10 @@ impl Owned {
         self.persist()?;
         let mut event = self.event("inspection");
         event["exitCode"] = json!(self.child.exit_code()?);
+        #[cfg(target_os = "macos")]
+        {
+            event["exitSignal"] = json!(self.child.exit_signal()?);
+        }
         Ok(event)
     }
     fn stop(&mut self, grace_ms: u64, deadline_ms: u64) -> io::Result<Value> {
