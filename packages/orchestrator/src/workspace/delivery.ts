@@ -180,7 +180,8 @@ export class DeliveryService {
   private async candidateEntity(record:WorkspaceRecord,candidate:CandidateReceipt){
     await noLinks(join(candidate.cwd,'.git'));const marker=join(candidate.cwd,'.git');if(!(await lstat(marker)).isFile())throw new Error('DELIVERY_CANDIDATE_PRESERVED');
     if(await realpath(resolve(candidate.cwd,await text(candidate.cwd,['rev-parse','--git-common-dir'])))!==record.commonDir)throw new Error('DELIVERY_CANDIDATE_PRESERVED');
-    const gitDir=await realpath(resolve(candidate.cwd,await text(candidate.cwd,['rev-parse','--git-dir'])));
+    const gitPath=resolve(candidate.cwd,await text(candidate.cwd,['rev-parse','--git-dir']));await noLinks(gitPath);
+    const gitDir=await realpath(gitPath);await noLinks(join(gitDir,'gitdir'));
     if(await realpath((await readFile(join(gitDir,'gitdir'),'utf8')).trim())!==await realpath(marker)||await text(candidate.cwd,['rev-parse','HEAD'])!==candidate.commitSha)throw new Error('DELIVERY_CANDIDATE_PRESERVED');
     try{await git(candidate.cwd,['symbolic-ref','--quiet','HEAD']);throw new Error('DELIVERY_CANDIDATE_USER_BRANCH');}catch(error){if((error as {code?:number}).code!==1)throw error;}
   }
@@ -314,6 +315,19 @@ export class DeliveryService {
   async recycle(request:{workspaceId:string;identity:FreezeRequest['identity'];manifestSha256:string;authorization:'recycle_verified_workspace'}):Promise<DeliveryRecord>{
     return this.exclusive(request.workspaceId,()=>this.recycleOwned(request));
   }
+  private async assertRecycleCandidate(record:WorkspaceRecord,delivery:DeliveryRecord):Promise<void>{
+    const candidate=delivery.candidate;if(!candidate)return;
+    if(candidate.cwd!==join(delivery.directory,'candidate')||candidate.evidence.writerStopped!==true)throw new Error('DELIVERY_CANDIDATE_PRESERVED');
+    await noLinks(candidate.cwd);const physical=await lstat(candidate.cwd,{bigint:true});
+    if(!physical.isDirectory()||candidate.directoryIdentity!==`${physical.dev}:${physical.ino}:${physical.birthtimeNs}`)throw new Error('DELIVERY_CANDIDATE_PRESERVED');
+    const identity={...delivery.identity,runId:`verify-${delivery.operationId}`,expectedTurnId:`verify-${delivery.artifactId}`};
+    await stoppedProof(this.options.runtime,join(record.controlRoot,'.meta','runtime',`${identity.runId}.json`),identity);
+    await this.candidateEntity(record,candidate);
+    if(candidate.diskDigest!==await diskDigest(candidate.cwd))throw new Error('DELIVERY_CANDIDATE_PRESERVED');
+    // The digest omits the root and its .git marker, so also bind the entity after the asynchronous proof.
+    const current=await lstat(candidate.cwd,{bigint:true});
+    if(!current.isDirectory()||candidate.directoryIdentity!==`${current.dev}:${current.ino}:${current.birthtimeNs}`)throw new Error('DELIVERY_CANDIDATE_PRESERVED');
+  }
   private async recycleOwned(request:{workspaceId:string;identity:FreezeRequest['identity'];manifestSha256:string;authorization:'recycle_verified_workspace'}):Promise<DeliveryRecord>{
     let record=this.require(request.workspaceId);if(request.authorization!=='recycle_verified_workspace')throw new Error('DELIVERY_RECYCLE_AUTHORIZATION_REQUIRED');
     await this.workspaces.refreshStopped(record,request.identity);let delivery=await this.verifyArtifact(record,request.manifestSha256);
@@ -321,20 +335,13 @@ export class DeliveryService {
     if(this.workspaces.list().some(other=>other.id!==record.id&&other.commonDir===record.commonDir&&other.baselineSha===record.baselineSha&&other.phase!=='removed'))throw new Error('DELIVERY_SHARED_BASELINE_PRESERVED');
     if(delivery.manifest!.diskDigest!==await diskDigest(record.cwd))throw new Error('DELIVERY_NEW_CHANGES_PRESERVED');
     {
-      if(delivery.candidate){
-        const candidate=delivery.candidate;await noLinks(candidate.cwd);const physical=await lstat(candidate.cwd,{bigint:true});
-        await this.candidateEntity(record,candidate);
-        if(candidate.cwd!==join(delivery.directory,'candidate')||candidate.evidence.writerStopped!==true||candidate.diskDigest!==await diskDigest(candidate.cwd)
-          ||candidate.directoryIdentity!==`${physical.dev}:${physical.ino}:${physical.birthtimeNs}`||await text(candidate.cwd,['rev-parse','HEAD'])!==candidate.commitSha)throw new Error('DELIVERY_CANDIDATE_PRESERVED');
-        const identity={...delivery.identity,runId:`verify-${delivery.operationId}`,expectedTurnId:`verify-${delivery.artifactId}`};
-        await stoppedProof(this.options.runtime,join(record.controlRoot,'.meta','runtime',`${identity.runId}.json`),identity);
-      }
+      await this.assertRecycleCandidate(record,delivery);
       await this.options.checkpoint?.('before_recycle',delivery);
       await this.workspaces.withGitLock(record,async()=>{
         await this.workspaces.assertStopped(record,request.identity);await this.verifyArtifact(record,request.manifestSha256);
         if(delivery.manifest!.diskDigest!==await diskDigest(record.cwd))throw new Error('DELIVERY_NEW_CHANGES_PRESERVED');
         if(delivery.candidate){
-          if(delivery.candidate.diskDigest!==await diskDigest(delivery.candidate.cwd))throw new Error('DELIVERY_CANDIDATE_PRESERVED');
+          await this.assertRecycleCandidate(record,delivery);
           await git(record.sourceCwd,['worktree','remove','--force',delivery.candidate.cwd]);
         }
         await git(record.sourceCwd,['worktree','remove','--force',record.cwd]);
