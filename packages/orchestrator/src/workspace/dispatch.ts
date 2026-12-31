@@ -16,11 +16,19 @@ export async function protectedGitDigest(record:WorkspaceRecord,declaredRefs:rea
   const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.toUpperCase().startsWith('GIT_')));
   const git=async(args:string[])=>(await execute('git',['-c','core.hooksPath=','-c','gc.auto=0','-c','maintenance.auto=0','-C',record.sourceCwd,...args],{encoding:'utf8',windowsHide:true,timeout:30000,maxBuffer:16*1024*1024,env:{...env,GIT_OPTIONAL_LOCKS:'0'}})).stdout;
   const digest=createHash('sha256');
-  const lines=(await git(['for-each-ref','--format=%(refname):%(objectname)'])).split('\n'),allowed=[...declaredRefs];
-  // A sibling's published immutable delivery legitimately adds common refs.
+  const references=(await git(['for-each-ref','--format=%(refname):%(objectname):%(symref)'])).split('\n');
+  const lines=references.map(line=>line?line.split(':').slice(0,2).join(':'):''),allowed=[...declaredRefs],pins=new Map<string,string>();
+  // Sibling preparation and immutable delivery legitimately add common refs.
   // Exclude only exact ledger-bound values, never the whole Vane namespace.
   for(const sibling of store?.listWorkspaces()??[]){
     if(sibling.id===record.id||sibling.commonDir!==record.commonDir||sibling.ownership!=='managed')continue;
+    if(sibling.payload.selectedCommit!==sibling.baselineSha)throw new Error('WORKSPACE_MANAGED_BASELINE_REF_IDENTITY');
+    for(const ref of [`refs/vane/baselines/${sibling.lastOpId}`,`refs/vane/runs/${sibling.id}`]){
+      const found=references.find(line=>line.startsWith(ref+':'));
+      if(found){const [,value,symbolic]=found.split(':');if(value!==sibling.baselineSha||symbolic)throw new Error('WORKSPACE_MANAGED_BASELINE_REF_DRIFT');}
+      else if(!['intent','occupied','preserved'].includes(sibling.phase))throw new Error('WORKSPACE_MANAGED_BASELINE_REF_DRIFT');
+      pins.set(ref,sibling.baselineSha);allowed.push(ref);
+    }
     const delivery=sibling.payload.delivery,manifest=delivery?.manifest;
     if(!delivery||!manifest||['freezing','removed'].includes(delivery.phase))continue;
     if(manifest.workspaceId!==sibling.id||manifest.taskId!==sibling.taskId||!sameExecutionIdentity(manifest.identity,delivery.identity))throw new Error('WORKSPACE_MANAGED_DELIVERY_REF_IDENTITY');
@@ -34,7 +42,11 @@ export async function protectedGitDigest(record:WorkspaceRecord,declaredRefs:rea
   async function metadata(directory:string,root:'common'|'copy'|undefined):Promise<void>{
     for(const name of (await readdir(directory)).sort()){
       if(root==='common'&&['objects','logs','worktrees'].includes(name)||root==='copy'&&['index','index.lock','logs'].includes(name))continue;
-      const path=join(directory,name),ref=relative(record.commonDir,path).replaceAll('\\','/');if(allowed.includes(ref))continue;
+      const path=join(directory,name),ref=relative(record.commonDir,path).replaceAll('\\','/');
+      if(allowed.includes(ref)){
+        const pin=pins.get(ref);if(pin){const stat=await lstat(path);if(!stat.isFile()||stat.nlink!==1||(await readFile(path,'utf8')).trim()!==pin)throw new Error('WORKSPACE_MANAGED_BASELINE_REF_DRIFT');}
+        continue;
+      }
       const stat=await lstat(path);if(stat.isDirectory())await metadata(path,undefined);
       else if(stat.isFile()){if(stat.size>16*1024*1024)throw new Error('WORKSPACE_PROTECTED_METADATA_CAPACITY');digest.update(JSON.stringify([path,stat.mode,stat.nlink]));digest.update(await readFile(path));}
       else throw new Error('WORKSPACE_PROTECTED_METADATA_TYPE');
