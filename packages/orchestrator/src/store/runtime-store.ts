@@ -145,6 +145,18 @@ export class RuntimeStore {
   putAttentionItems(records:readonly SupportingRecord[]):void {
     this.db.transaction(()=>{for(const record of records)this.putSupporting('attention_items','attention_id',record);}).immediate();
   }
+  /** Reserve one knowledge approval owner and publish its durable intent in a short transaction. */
+  putKnowledgeApprovalItems(approvalRequestId:string,ownerId:string,records:readonly SupportingRecord[]):void {
+    this.db.transaction(()=>{
+      for(const record of this.listAttentionItems()){
+        if(record.id===ownerId)continue;
+        const approval=record.data.kind==='knowledge_write'?record.data.approval as {approvalRequestId?:string}
+          :record.data.kind==='knowledge_replacement'?record.data.batch as {approvalRequestId?:string}:undefined;
+        if(approval?.approvalRequestId===approvalRequestId)throw new Error('APPROVAL_ID_REUSED');
+      }
+      for(const record of records)this.putSupporting('attention_items','attention_id',record);
+    }).immediate();
+  }
   getAttentionItem(id: string): SupportingRecord | undefined { return this.readJson<SupportingRecord>('attention_items', 'attention_id', id); }
   listAttentionItems(): readonly SupportingRecord[] { return this.listJson<SupportingRecord>('attention_items'); }
   private putSupporting(table: string, key: string, record: SupportingRecord): void {

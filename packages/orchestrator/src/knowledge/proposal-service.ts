@@ -79,8 +79,12 @@ export class ProposalService {
     .map(item=>item.data.batch as unknown as KnowledgeReplacementBatch).filter(batch=>batch.projectId===projectId);}
   requireReplacement(id:string):KnowledgeReplacementBatch{const record=this.store.getAttentionItem(`replacement:${id}`);
     if(!record||record.data.kind!=='knowledge_replacement')throw new Error('REPLACEMENT_NOT_FOUND');return record.data.batch as unknown as KnowledgeReplacementBatch;}
-  private saveReplacement(batch:KnowledgeReplacementBatch):KnowledgeReplacementBatch{this.store.putAttentionItem({id:`replacement:${batch.id}`,taskId:batch.taskId,
-    data:{kind:'knowledge_replacement',batch,unresolved:!!batch.approvalRequestId&&batch.status!=='effective'}});this.changed();return batch;}
+  private saveReplacement(batch:KnowledgeReplacementBatch):KnowledgeReplacementBatch{
+    const record={id:`replacement:${batch.id}`,taskId:batch.taskId,data:{kind:'knowledge_replacement',batch,unresolved:!!batch.approvalRequestId&&batch.status!=='effective'}};
+    if(batch.approvalRequestId)this.store.putKnowledgeApprovalItems(batch.approvalRequestId,record.id,[record]);
+    else this.store.putAttentionItem(record);
+    this.changed();return batch;
+  }
   proposeReplacement(input:{projectId:string;taskId:string;identity:ExecutionIdentity;packId:string;newPath:string;newContent:string;oldPath:string;oldContent:string;appliesTo:readonly string[];evidence:readonly string[]}):KnowledgeReplacementBatch{
     this.identity(input.taskId,input.projectId,input.identity);
     const task=this.store.getTask(input.taskId);if(task?.kind!=='kb_maintenance')throw new Error('LIBRARIAN_REQUIRED');
@@ -275,7 +279,8 @@ export class ProposalService {
     proposedDocument(proposal);
     if(!sameExecutionIdentity(proposal.identity,approval.identity)||proposal.artifactDigest!==approval.artifactDigest
       ||proposal.targetDigest!==approval.targetDigest)throw new Error('APPROVAL_MISMATCH');
-    const intentId=`knowledge-write:${approval.approvalRequestId}`;let existing=this.writeIntent(intentId);
+    const intentId=`knowledge-write:${approval.approvalRequestId}`;this.store.putKnowledgeApprovalItems(approval.approvalRequestId,intentId,[]);
+    let existing=this.writeIntent(intentId);
     if(existing&&(existing.data.proposalId!==id||!sameKnowledgeApproval(existing.data.approval,approval)))throw new Error('APPROVAL_ID_REUSED');
     if(existing?.data.phase==='conflict'&&!existing.data.unresolved)throw new Error('RECOVERY_ABANDONED');
     if(existing?.data.phase==='effective')return this.effective(proposal);
@@ -284,6 +289,7 @@ export class ProposalService {
     if(root!==proposal.root||knowledgeDirectoryIdentity(root)!==proposal.rootIdentity)throw new Error('TARGET_REMOUNTED');
     const held=await this.lock(root);let lost=false;held.onLost(()=>{lost=true;});
     try {
+      this.store.putKnowledgeApprovalItems(approval.approvalRequestId,intentId,[]);
       existing=this.writeIntent(intentId);proposal=this.require(id);
       this.identity(proposal.taskId,proposal.projectId,approval.identity);
       proposedDocument(proposal);
@@ -309,7 +315,7 @@ export class ProposalService {
         if(this.store.listAttentionItems().some(item=>item.data.kind==='knowledge_write'&&item.data.unresolved===true
           &&item.data.root===root&&item.data.path===proposal.path))throw new Error('TARGET_RECOVERY_REQUIRED');
         proposal={...proposal,status:'writing',approvalRequestId:approval.approvalRequestId};
-        this.store.putAttentionItems([{id:intentId,taskId:proposal.taskId,data:{kind:'knowledge_write',proposalId:id,approval,root,path:proposal.path,
+        this.store.putKnowledgeApprovalItems(approval.approvalRequestId,intentId,[{id:intentId,taskId:proposal.taskId,data:{kind:'knowledge_write',proposalId:id,approval,root,path:proposal.path,
           old:{digest:target.digest,type:target.type,mode:target.mode,bytes:target.bytes===null?null:Buffer.from(target.bytes).toString('base64')},
           new:{sha256:nextContent,digest:nextDigest,mode:target.mode,type:'regular'},phase:'prepared',unresolved:true}},
           {id:`proposal:${id}`,taskId:proposal.taskId,data:{kind:'knowledge_proposal',proposal}}]);this.changed();
