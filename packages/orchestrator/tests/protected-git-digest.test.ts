@@ -30,7 +30,7 @@ test('W10 every protected digest Git launch disables hooks, automatic GC and mai
   launches.length=0;
   expect(await protectedGitDigest(record)).toMatch(/^[a-f0-9]{64}$/);
   expect(launches.length).toBeGreaterThan(2);
-  const prefix=['-c','core.hooksPath=','-c','gc.auto=0','-c','maintenance.auto=0'];
+  const prefix=['-c','core.hooksPath=','-c','core.fsmonitor=false','-c','gc.auto=0','-c','maintenance.auto=0'];
   for(const launch of launches){expect(launch.file).toBe('git');expect(launch.args.slice(0,6)).toEqual(prefix);}
   expect(launches.filter(({args})=>args.includes('--git-dir')).map(({args})=>args)).toEqual([
     [...prefix,'-C',copy,'rev-parse','--git-dir'],
