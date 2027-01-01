@@ -22,7 +22,7 @@ export async function protectedGitDigest(record:WorkspaceRecord,declaredRefs:rea
   const git=async(args:string[])=>(await execute('git',['-c','core.hooksPath=','-c','core.fsmonitor=false','-c','gc.auto=0','-c','maintenance.auto=0','-C',record.sourceCwd,...args],{encoding:'utf8',windowsHide:true,timeout:30000,maxBuffer:16*1024*1024,env:{...env,GIT_OPTIONAL_LOCKS:'0'}})).stdout;
   const digest=createHash('sha256');
   const references=(await git(['for-each-ref','--format=%(refname):%(objectname):%(symref)'])).split('\n');
-  const lines=references.map(line=>line?line.split(':').slice(0,2).join(':'):''),allowed=[...declaredRefs],pins=new Map<string,string>();
+  const lines=references.map(line=>line?line.split(':').slice(0,2).join(':'):''),allowed=[...declaredRefs],pins=new Map<string,{sha:string;error:string}>();
   // Sibling preparation and immutable delivery legitimately add common refs.
   // Exclude only exact ledger-bound values, never the whole Vane namespace.
   for(const sibling of store?.listWorkspaces()??[]){
@@ -32,7 +32,7 @@ export async function protectedGitDigest(record:WorkspaceRecord,declaredRefs:rea
       const found=references.find(line=>line.startsWith(ref+':'));
       if(found){const [,value,symbolic]=found.split(':');if(value!==sibling.baselineSha||symbolic)throw new Error('WORKSPACE_MANAGED_BASELINE_REF_DRIFT');}
       else if(!['intent','occupied','preserved'].includes(sibling.phase))throw new Error('WORKSPACE_MANAGED_BASELINE_REF_DRIFT');
-      pins.set(ref,sibling.baselineSha);allowed.push(ref);
+      pins.set(ref,{sha:sibling.baselineSha,error:'WORKSPACE_MANAGED_BASELINE_REF_DRIFT'});allowed.push(ref);
     }
     const delivery=sibling.payload.delivery,manifest=delivery?.manifest;
     if(!delivery||!manifest||['freezing','removed'].includes(delivery.phase))continue;
@@ -40,7 +40,12 @@ export async function protectedGitDigest(record:WorkspaceRecord,declaredRefs:rea
     const expected:[string,string][]=[[`refs/vane/artifacts/${delivery.artifactId}`,manifest.resultSha]];
     if(delivery.candidate)expected.push([`refs/vane/candidates/${delivery.artifactId}`,delivery.candidate.commitSha]);
     if(delivery.branch&&delivery.candidate)expected.push([delivery.branch,delivery.candidate.commitSha]);
-    for(const [ref,sha] of expected){if(!lines.includes(`${ref}:${sha}`))throw new Error('WORKSPACE_MANAGED_DELIVERY_REF_DRIFT');allowed.push(ref);}
+    for(const [ref,sha] of expected){
+      const found=references.find(line=>line.startsWith(ref+':'));
+      if(!found)throw new Error('WORKSPACE_MANAGED_DELIVERY_REF_DRIFT');
+      const [,value,symbolic]=found.split(':');if(value!==sha||symbolic)throw new Error('WORKSPACE_MANAGED_DELIVERY_REF_DRIFT');
+      pins.set(ref,{sha,error:'WORKSPACE_MANAGED_DELIVERY_REF_DRIFT'});allowed.push(ref);
+    }
   }
   digest.update(lines.filter(line=>!allowed.some(ref=>line.startsWith(`${ref}:`))).join('\n'));
   const gitDir=resolve(record.cwd,(await execute('git',['-c','core.hooksPath=','-c','core.fsmonitor=false','-c','gc.auto=0','-c','maintenance.auto=0','-C',record.cwd,'rev-parse','--git-dir'],{encoding:'utf8',windowsHide:true,timeout:30000,env:{...env,GIT_OPTIONAL_LOCKS:'0'}})).stdout.trim());
@@ -49,7 +54,7 @@ export async function protectedGitDigest(record:WorkspaceRecord,declaredRefs:rea
       if(root==='common'&&['objects','logs','worktrees'].includes(name)||root==='copy'&&['index','index.lock','logs'].includes(name))continue;
       const path=join(directory,name),ref=relative(record.commonDir,path).replaceAll('\\','/');
       if(allowed.includes(ref)){
-        const pin=pins.get(ref);if(pin){const stat=await lstat(path);if(!stat.isFile()||stat.nlink!==1||(await readFile(path,'utf8')).trim()!==pin)throw new Error('WORKSPACE_MANAGED_BASELINE_REF_DRIFT');}
+        const pin=pins.get(ref);if(pin){const stat=await lstat(path);if(!stat.isFile()||stat.nlink!==1||(await readFile(path,'utf8')).trim()!==pin.sha)throw new Error(pin.error);}
         continue;
       }
       const stat=await lstat(path);if(stat.isDirectory())await metadata(path,undefined);
