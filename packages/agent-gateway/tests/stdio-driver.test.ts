@@ -99,3 +99,41 @@ test('concurrent close callers wait until the captured provider and grandchild t
     } finally { await captureCleanup('stdio-concurrent-finally', () => transport.close()); reader.releaseLock(); }
   }
 });
+
+test.skipIf(process.platform!=='win32')('close confirms fresh OS absence after a successful stale PID probe',async()=>{
+  const transport=new StdioTransport({command:process.execPath,args:['-e','process.stdout.write(JSON.stringify({method:"ready",params:{}})+"\\n");setInterval(()=>{},1000)']},process.cwd());
+  const reader=transport.stream.readable.getReader();let successfulProbes=0;
+  const kill=process.kill.bind(process);
+  try{
+    expect((await reader.read()).value).toMatchObject({method:'ready'});
+    const owned=await ownedTree(transport.processId!);
+    expect(owned.every(alive)).toBe(true);
+    // Only the signal-0 liveness result is synthetic. The captured native tree,
+    // taskkill, close event and fresh OS inventory retain their real behavior.
+    const probe=vi.spyOn(process,'kill').mockImplementation((pid,signal)=>{
+      if(signal===0&&owned.includes(pid)){successfulProbes++;return true;}
+      return kill(pid,signal);
+    });
+    let closeError:unknown;
+    try{await transport.close();}catch(error){closeError=error;}finally{probe.mockRestore();}
+    const physicalAlive=owned.filter(alive);
+    expect(successfulProbes).toBeGreaterThan(0);expect(physicalAlive).toEqual([]);expect(closeError).toBeUndefined();
+  }finally{vi.restoreAllMocks();await transport.close().catch(()=>{});reader.releaseLock();}
+});
+
+test.skipIf(process.platform!=='win32')('close keeps a successful PID probe fenced while fresh inventory still reports it',async()=>{
+  const transport=new StdioTransport({command:process.execPath,args:['-e','process.stdout.write(JSON.stringify({method:"ready",params:{}})+"\\n");setInterval(()=>{},1000)']},process.cwd());
+  const reader=transport.stream.readable.getReader(),kill=process.kill.bind(process);
+  try{
+    expect((await reader.read()).value).toMatchObject({method:'ready'});
+    const owned=await ownedTree(transport.processId!);
+    vi.spyOn(process,'kill').mockImplementation((pid,signal)=>signal===0&&owned.includes(pid)?true:kill(pid,signal));
+    // Model a retained cohort still present in OS inventory. A successful PID
+    // probe cannot bypass the original deadline, unknown fence or retry checks.
+    const inventory=vi.spyOn(transport as unknown as {windowsProcessIds():Promise<ReadonlySet<number>>},'windowsProcessIds')
+      .mockResolvedValue(new Set(owned));
+    await expect(transport.close()).rejects.toThrow('cleanup_timeout');expect(inventory).toHaveBeenCalled();
+    inventory.mockRejectedValue(new Error('cleanup_inspection_failed'));
+    await expect(transport.close()).rejects.toThrow('cleanup_inspection_failed');
+  }finally{vi.restoreAllMocks();await transport.close().catch(()=>{});reader.releaseLock();}
+});
