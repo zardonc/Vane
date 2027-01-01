@@ -100,8 +100,10 @@ export class DeliveryService {
       await this.workspaces.withGitLock(record,async()=>{
         if(protectedMetadataDigest!==await protectedGitDigest(record,[],true,this.store)||request.targetSha!==await text(record.sourceCwd,['rev-parse',request.targetRef]))throw new Error('DELIVERY_TARGET_OR_PROTECTED_DRIFT');
         await git(record.sourceCwd,['update-ref','--no-deref','--stdin'],Buffer.from(`start\nverify ${request.targetRef} ${request.targetSha}\nverify refs/vane/baselines/${record.lastOpId} ${record.baselineSha}\nverify refs/vane/runs/${record.id} ${record.baselineSha}\ncreate refs/vane/artifacts/${request.artifactId} ${resultSha}\nprepare\ncommit\n`));
+        // Readers bind managed refs to the ledger under this same short lock.
+        delivery={...delivery,phase:'frozen',protectedDigest:protectedBefore,protectedMetadataDigest};await this.publish(record,delivery);
       });
-      delivery={...delivery,phase:'frozen',protectedDigest:protectedBefore,protectedMetadataDigest};await this.publish(record,delivery);return delivery;
+      return delivery;
     }catch(error){delivery={...delivery,phase:'preserved',error:error instanceof Error?error.message:'DELIVERY_FREEZE_FAILED'};
       if(record.payload.delivery)await this.save(record,delivery,'preserved');throw error;
     }
@@ -221,6 +223,11 @@ export class DeliveryService {
         await this.metadata(record,delivery);
         await git(record.sourceCwd,['update-ref','--no-deref','--stdin'],Buffer.from(`create refs/vane/candidates/${delivery.artifactId} ${commitSha}\n`));
         await git(record.sourceCwd,['worktree','add','--detach','--no-checkout',cwd,commitSha]);
+        // Publish only registration and exact pin identity here. Materialization,
+        // VerifySemaphore waiting and verification stay outside the Git lock.
+        delivery={...delivery,candidate:{cwd,targetSha:manifest.targetSha,treeSha,commitSha,command:request.command,args:request.args,exitCode:null,
+          evidence:{type:'starting',writerStopped:false,takeoverAllowed:false},directoryIdentity:await this.candidateDirectory(cwd)}};
+        record=await this.save(record,delivery);
       });
       await git(cwd,['-c','core.autocrlf=false','read-tree','--reset',commitSha]);await git(cwd,['-c','core.autocrlf=false','checkout-index','--all','--force']);
       await this.candidateBytes(cwd,treeSha,record.sourceCwd);
@@ -228,7 +235,7 @@ export class DeliveryService {
       this.verifyPermits.set(record.id,{permit,ownerToken});
       for(const name of ['.vane-tmp','.vane-cache','.vane-build','.vane-data'])await mkdir(join(cwd,name),{recursive:true});
       const identity={...request.identity,runId:`verify-${delivery.operationId}`,expectedTurnId:`verify-${delivery.artifactId}`};
-      const recordPath=join(record.controlRoot,'.meta','runtime',`${identity.runId}.json`),directoryIdentity=await this.candidateDirectory(cwd);
+      const recordPath=join(record.controlRoot,'.meta','runtime',`${identity.runId}.json`),directoryIdentity=await this.candidateDirectory(cwd,delivery.candidate!.directoryIdentity);
       delivery={...delivery,candidate:{cwd,targetSha:manifest.targetSha,treeSha,commitSha,command:request.command,args:request.args,exitCode:null,
         evidence:{type:'starting',writerStopped:false,takeoverAllowed:false},diskDigest:await diskDigest(cwd),directoryIdentity}};
       record=await this.save(record,delivery);this.starts.set(record.id,{recordPath,identity});
@@ -261,8 +268,9 @@ export class DeliveryService {
         await this.metadata(record,delivery);
         if(await text(record.sourceCwd,['rev-parse',manifest.targetRef])!==manifest.targetSha)throw new Error('DELIVERY_TARGET_CHANGED');
         await git(record.sourceCwd,['update-ref','--no-deref','--stdin'],Buffer.from(`start\nverify ${manifest.targetRef} ${manifest.targetSha}\nverify refs/vane/artifacts/${delivery.artifactId} ${manifest.resultSha}\nverify refs/vane/candidates/${delivery.artifactId} ${commitSha}\ncreate ${branch} ${commitSha}\nprepare\ncommit\n`));
+        delivery={...delivery,branch,phase:'verified'};await this.publish(record,delivery);
       });
-      delivery={...delivery,branch,phase:'verified'};await this.publish(record,delivery);return delivery;
+      return delivery;
     }catch(error){
       const runtime=this.runtimes.get(record.id);if(runtime){runtime.fence();try{const evidence=await runtime.stop({graceMs:200,deadlineMs:5000});if(evidence.writerStopped===true){await runtime.close();this.runtimes.delete(record.id);this.starts.delete(record.id);}}catch{/* Unknown ownership retains reservation and Verify permit. */}}
       delivery={...delivery,phase:'pending',error:error instanceof Error?error.message:'DELIVERY_VERIFICATION_FAILED'};
