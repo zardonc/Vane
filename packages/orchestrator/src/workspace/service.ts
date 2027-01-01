@@ -304,9 +304,13 @@ export class WorkspaceService implements WorkspacePort {
     if(!existing)await privateGit(record.sourceCwd,['update-ref','--no-deref','--stdin'],Buffer.from(`create ${ref} ${record.baselineSha}\n`),undefined,signal);
   }
   private async verifyPins(record:WorkspaceRecord){
-    for(const ref of [`refs/vane/baselines/${record.lastOpId}`,`refs/vane/runs/${record.id}`])
-      {await noLinks(join(record.commonDir,ref));if((await optionalGit(record.sourceCwd,['symbolic-ref','--quiet',ref])).trim()
-        ||(await optionalGit(record.sourceCwd,['rev-parse','--verify','--quiet',ref])).trim()!==record.baselineSha)throw new Error('WORKSPACE_PIN_CHANGED');}
+    const refs=[`refs/vane/baselines/${record.lastOpId}`,`refs/vane/runs/${record.id}`];
+    for(const ref of refs)await noLinks(join(record.commonDir,ref));
+    const pins=(await git(record.sourceCwd,['for-each-ref','--format=%(refname):%(objectname):%(symref)',...refs])).split('\n');
+    for(const ref of refs){
+      const matches=pins.filter(line=>line.startsWith(ref+':')),[,sha,symbolic]=matches[0]?.split(':')??[];
+      if(matches.length!==1||sha!==record.baselineSha||symbolic)throw new Error('WORKSPACE_PIN_CHANGED');
+    }
     if((await git(record.sourceCwd,['cat-file','-t',record.baselineSha])).trim()!=='commit')throw new Error('WORKSPACE_PIN_UNREACHABLE');
   }
   private async materialize(record:WorkspaceRecord,signal?:AbortSignal){

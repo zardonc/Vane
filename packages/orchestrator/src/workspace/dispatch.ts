@@ -74,7 +74,7 @@ export async function protectedGitDigest(record:WorkspaceRecord,declaredRefs:rea
   await hooks(join(record.commonDir,'hooks'));
   const hookPath=(await git(['config','--local','--get','core.hooksPath']).catch(()=>'')).trim();if(hookPath)await hooks(resolve(record.sourceCwd,hookPath));
   if(metadataOnly)return digest.digest('hex');
-  const paths=[...new Set([...((await git(['ls-files','-z'])).split('\0')),...((await git(['ls-files','--others','--exclude-standard','-z'])).split('\0'))])].filter(Boolean).sort();
+  const paths=[...new Set((await git(['ls-files','--cached','--others','--exclude-standard','-z'])).split('\0'))].filter(Boolean).sort();
   for(const path of paths){digest.update(path);try{const absolute=join(record.sourceCwd,path),stat=await lstat(absolute);if(!stat.isFile())throw new Error('WORKSPACE_PROTECTED_SOURCE_TYPE');digest.update(JSON.stringify([stat.mode,stat.nlink]));digest.update(await readFile(absolute));}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;digest.update('missing');}}
   return digest.digest('hex');
 }
