@@ -49,6 +49,7 @@ export class StdioTransport {
   private windowsOwned?: number[];
   private windowsBirths?: Map<number, string>;
   private windowsCapturedRoot: number | undefined;
+  private windowsTerminationUncertain = false;
   private windowsInspectionPending = false;
 
   constructor(options: StdioOptions, cwd: string) {
@@ -136,6 +137,12 @@ export class StdioTransport {
       if (this.windowsInspectionPending && (child.exitCode !== null || child.signalCode !== null)) {
         throw new Error('cleanup_inspection_failed', { cause: { inventory: 'tree', reason: 'ownership_lost_before_capture' } });
       }
+      if (process.platform === 'win32' && this.windowsTerminationUncertain
+        && (child.exitCode !== null || child.signalCode !== null)) {
+        // An interrupted traversal can lose descendants born after capture.
+        // Absence of the old cohort cannot establish their physical stop.
+        throw new Error('cleanup_inspection_failed', { cause: { inventory: 'tree', reason: 'ownership_lost_during_termination' } });
+      }
       if (this.processId && child.exitCode === null && child.signalCode === null) {
         if (process.platform === 'win32') {
           // Do not destroy the root before an inventory succeeds: otherwise a
@@ -148,6 +155,9 @@ export class StdioTransport {
           }
           this.windowsOwned = [...new Set([...(this.windowsOwned ?? []), ...owned])];
           this.windowsInspectionPending = false;
+          // Recapture under the same live supervisor restores the full tree
+          // after an earlier failure before that supervisor was terminated.
+          this.windowsTerminationUncertain = false;
           phase = 'terminate';
           await Promise.race([this.terminateWindowsOwned(owned).then(() => { killExitCode = 0; }), deadline]);
           // Termination is not our child-process close event. Wait for that
@@ -250,6 +260,10 @@ export class StdioTransport {
       if (!birth) throw new Error('cleanup_inspection_failed');
       return `@{Id=${pid};Birth=[long]${birth}}`;
     }).join(',');
+    const previouslyUncertain = this.windowsTerminationUncertain;
+    // Set before starting OS work, including races with the stop deadline.
+    // Only acknowledged traversal completion can restore previous certainty.
+    this.windowsTerminationUncertain = true;
     try {
       const { stderr } = await promisify(execFile)('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command',
         `$ErrorActionPreference='Stop'; $handles=@(); try { foreach ($member in @(${members})) { `
@@ -262,6 +276,7 @@ export class StdioTransport {
         + `} finally { foreach ($p in $handles) { $p.Dispose() } }`],
       { windowsHide: true, timeout: 2500, maxBuffer: 1_048_576 });
       if (stderr.trim()) throw new Error('cleanup_failed');
+      this.windowsTerminationUncertain = previouslyUncertain;
     } catch {
       throw new Error('cleanup_failed');
     }
