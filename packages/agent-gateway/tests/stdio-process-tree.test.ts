@@ -159,3 +159,21 @@ test.skipIf(process.platform !== 'win32')('Windows stdio retries retained genera
     input.releaseLock();
   }
 });
+
+test.skipIf(process.platform !== 'win32')('Windows stdio acknowledges completed traversal of an exited captured generation', async () => {
+  const child = spawn(process.execPath, ['-e', 'process.stdout.write("ready");setInterval(()=>{},1000)'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  const closed = once(child, 'close');
+  const transport = Object.create(StdioTransport.prototype) as Reader;
+  try {
+    await once(child.stdout!, 'data');
+    const owned = await transport.windowsTree(child.pid!);
+    expect(owned).toContain(child.pid!);
+    child.kill();
+    await closed;
+    await expect(transport.terminateWindowsOwned(owned)).resolves.toBeUndefined();
+    expect((transport as Reader & { windowsTerminationUncertain?: boolean }).windowsTerminationUncertain).toBeUndefined();
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await closed;
+  }
+});

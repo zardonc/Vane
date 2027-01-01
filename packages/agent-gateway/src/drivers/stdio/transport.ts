@@ -273,7 +273,9 @@ export class StdioTransport {
         + `$ticks=$p.StartTime.ToUniversalTime().Ticks; `
         + `if (($ticks-($ticks % 10)) -ne $member.Birth) { $p.Dispose(); continue }; $handles+=$p `
         + `} catch { $p.Dispose(); throw } }; foreach ($p in $handles) { if (!$p.HasExited) { $p.Kill($true) } } `
-        + `} finally { foreach ($p in $handles) { $p.Dispose() } }`],
+        // A handled missing-process exception can leave PowerShell's last
+        // command status false. Acknowledge only a completed traversal.
+        + `} finally { foreach ($p in $handles) { $p.Dispose() } }; exit 0`],
       { windowsHide: true, timeout: 2500, maxBuffer: 1_048_576 });
       if (stderr.trim()) throw new Error('cleanup_failed');
       this.windowsTerminationUncertain = previouslyUncertain;
