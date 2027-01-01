@@ -49,3 +49,36 @@ export function assertObject(type:'tree'|'commit'|'blob',bytes:Buffer,sha:string
   const actual=createHash(sha.length===64?'sha256':'sha1').update(`${type} ${bytes.length}\0`).update(bytes).digest('hex');
   if(actual!==sha)throw new Error('DELIVERY_ARTIFACT_TAMPERED');
 }
+
+type BlobObject={readonly objectSha:string;readonly size:number};
+export function parseBlobs(output:Buffer,files:readonly BlobObject[]):Buffer[]{
+  let offset=0;const result:Buffer[]=[];
+  for(const file of files){
+    const end=output.indexOf(10,offset),header=end<0?'':output.subarray(offset,end).toString('ascii');
+    const match=/^([0-9a-f]{40}|[0-9a-f]{64}) blob (0|[1-9][0-9]*)$/.exec(header);
+    const size=match?Number(match[2]):NaN;
+    if(!match||match[1]!==file.objectSha||!Number.isSafeInteger(size)||size!==file.size||end-offset>127
+      ||size>output.length-end-2||output[end+1+size]!==10)throw new Error('DELIVERY_ARTIFACT_TAMPERED');
+    const bytes=output.subarray(end+1,end+1+size);assertObject('blob',bytes,file.objectSha);
+    result.push(bytes);offset=end+size+2;
+  }
+  if(offset!==output.length)throw new Error('DELIVERY_ARTIFACT_TAMPERED');return result;
+}
+/** Bound each batch to the existing Git output limit; re-read on every verification. */
+export async function readBlobs<T extends BlobObject>(cwd:string,files:readonly T[],visit:(file:T,bytes:Buffer)=>void):Promise<void>{
+  const limit=64*1024*1024;let group:T[]=[],budget=0;
+  const flush=async()=>{
+    if(!group.length)return;
+    const output=await git(cwd,['cat-file','--batch'],Buffer.from(group.map(file=>file.objectSha).join('\n')+'\n'));
+    const bytes=parseBlobs(output,group);group.forEach((file,index)=>visit(file,bytes[index]!));group=[];budget=0;
+  };
+  for(const file of files){
+    if(!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(file.objectSha)||!Number.isSafeInteger(file.size)||file.size<0)throw new Error('DELIVERY_ARTIFACT_TAMPERED');
+    // The longest accepted header and trailing newline fit inside 128 bytes.
+    const cost=file.size+128;
+    if(cost>limit){await flush();const bytes=await git(cwd,['cat-file','blob',file.objectSha]);assertObject('blob',bytes,file.objectSha);
+      if(bytes.length!==file.size)throw new Error('DELIVERY_ARTIFACT_TAMPERED');visit(file,bytes);continue;}
+    if(budget+cost>limit)await flush();group.push(file);budget+=cost;
+  }
+  await flush();
+}

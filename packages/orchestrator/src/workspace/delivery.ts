@@ -8,7 +8,7 @@ import type { ResourceCoordinator } from '../resources/coordinator.js';
 import type { WorkspaceService } from './service.js';
 import type { WorkspaceRecord } from './types.js';
 import type { ApproveRequest, ArtifactFile, ArtifactManifest, CandidateReceipt, DeliveryOptions, DeliveryRecord, FreezeRequest, VerifyRequest } from './delivery-types.js';
-import { assertObject, diskDigest, git, hash, noLinks, stoppedProof, text, writeSynced } from './delivery-git.js';
+import { assertObject, diskDigest, git, hash, noLinks, readBlobs, stoppedProof, text, writeSynced } from './delivery-git.js';
 import { coordinatedProtectedGitDigest, protectedGitDigest } from './dispatch.js';
 
 export function requirementsDigest(task:ManagedTask){return hash(JSON.stringify([task.goal,task.acceptance,task.requirementRevision,task.deliveryContract??'branch',task.cwd,task.workspace]));}
@@ -130,9 +130,12 @@ export class DeliveryService {
   }
   private async treeObjects(source:string,tree:string){
     assertObject('tree',await git(source,['cat-file','tree',tree]),tree);
+    const entries:string[]=[];
     for(const line of (await git(source,['ls-tree','-r','-t','-z',tree])).toString().split('\0').filter(Boolean)){
       const metadata=line.slice(0,line.indexOf('\t')).split(' ');if(metadata[1]==='tree')assertObject('tree',await git(source,['cat-file','tree',metadata[2]!]),metadata[2]!);
+      else entries.push(line);
     }
+    return entries.length?entries.join('\0')+'\0':'';
   }
   private async metadata(record:WorkspaceRecord,delivery:DeliveryRecord){
     if(delivery.protectedMetadataDigest!==await protectedGitDigest(record,this.declared(delivery),true,this.store))throw new Error('DELIVERY_PROTECTED_DRIFT');
@@ -150,12 +153,13 @@ export class DeliveryService {
     if(await text(record.sourceCwd,['rev-parse',`refs/vane/artifacts/${delivery.artifactId}`])!==manifest.resultSha)throw new Error('DELIVERY_ARTIFACT_UNREACHABLE');
     await this.directRef(record,`refs/vane/artifacts/${delivery.artifactId}`);
     try{
-    assertObject('commit',await git(record.sourceCwd,['cat-file','commit',manifest.resultSha]),manifest.resultSha);
-    await this.treeObjects(record.sourceCwd,manifest.resultTree);
-    if(await text(record.sourceCwd,['rev-parse',`${manifest.resultSha}^{tree}`])!==manifest.resultTree)throw new Error('DELIVERY_ARTIFACT_TAMPERED');
+    const commit=await git(record.sourceCwd,['cat-file','commit',manifest.resultSha]);assertObject('commit',commit,manifest.resultSha);
+    const headerEnd=commit.indexOf(10),treeHeader=headerEnd<0?null:/^tree ([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/.exec(commit.subarray(0,headerEnd).toString('ascii'));
+    if(!treeHeader||treeHeader[1]!.toLowerCase()!==manifest.resultTree)throw new Error('DELIVERY_ARTIFACT_TAMPERED');
+    const entries=await this.treeObjects(record.sourceCwd,manifest.resultTree);
     const expectedEntries=manifest.files.map(file=>`${file.mode} blob ${file.objectSha}\t${file.path}\0`).join('');
-    if((await git(record.sourceCwd,['ls-tree','-r','-z',manifest.resultTree])).toString()!==expectedEntries)throw new Error('DELIVERY_ARTIFACT_TAMPERED');
-    for(const file of manifest.files){const bytes=await git(record.sourceCwd,['cat-file','blob',file.objectSha]);assertObject('blob',bytes,file.objectSha);if(hash(bytes)!==file.sha256||bytes.length!==file.size)throw new Error('DELIVERY_ARTIFACT_TAMPERED');}
+    if(entries!==expectedEntries)throw new Error('DELIVERY_ARTIFACT_TAMPERED');
+    await readBlobs(record.sourceCwd,manifest.files,(file,bytes)=>{assertObject('blob',bytes,file.objectSha);if(hash(bytes)!==file.sha256||bytes.length!==file.size)throw new Error('DELIVERY_ARTIFACT_TAMPERED');});
     }catch(error){throw new Error('DELIVERY_ARTIFACT_TAMPERED',{cause:error});}
     // Recycle already owns the non-reentrant lock; all other callers capture under it.
     const protectedDigest=gitLocked?await protectedGitDigest(record,this.declared(delivery),false,this.store):
