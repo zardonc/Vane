@@ -16,7 +16,7 @@ vi.mock('node:child_process', async () => {
     value: async (file: string, args: readonly string[], options: {
       windowsHide: boolean; timeout: number; maxBuffer: number;
     }) => {
-      const selected = !query.fallbackOnly || args.some(arg => arg.includes('ExpandProperty'));
+      const selected = !query.fallbackOnly || args.some(arg => arg.includes('Select-Object ProcessId,CreationTicks'));
       const mode = query.mode, pause = query.pauseNext; query.pauseNext = undefined;
       if(pause){pause.started();await pause.released;}
       if (selected && mode === 'stderr') {

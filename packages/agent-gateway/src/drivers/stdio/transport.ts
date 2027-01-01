@@ -1,4 +1,4 @@
-import { execFile, fork, spawn } from 'node:child_process';
+import { execFile, fork } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { AnyMessage, Stream } from '@agentclientprotocol/sdk/unstable';
@@ -47,6 +47,8 @@ export class StdioTransport {
   private closing: Promise<void> | undefined;
   private closeStarted = false;
   private windowsOwned?: number[];
+  private windowsBirths?: Map<number, string>;
+  private windowsCapturedRoot: number | undefined;
   private windowsInspectionPending = false;
 
   constructor(options: StdioOptions, cwd: string) {
@@ -140,19 +142,29 @@ export class StdioTransport {
           // retry could no longer discover its orphaned descendants.
           this.windowsInspectionPending = true;
           const owned = await Promise.race([this.windowsTree(this.processId), deadline]);
+          if (this.windowsCapturedRoot !== this.processId || !this.windowsBirths?.has(this.processId)
+            || child.exitCode !== null || child.signalCode !== null) {
+            throw new Error('cleanup_inspection_failed', { cause: { inventory: 'tree', reason: 'ownership_lost_before_capture' } });
+          }
           this.windowsOwned = [...new Set([...(this.windowsOwned ?? []), ...owned])];
           this.windowsInspectionPending = false;
           phase = 'terminate';
-          const killer = spawn('taskkill.exe', ['/pid', String(this.processId), '/t', '/f'], { windowsHide: true, stdio: 'ignore' });
-          await Promise.race([new Promise<void>((resolve, reject) => { killer.once('error', () => reject(new Error('cleanup_failed'))); killer.once('close', (code) => { killExitCode = code; resolve(); }); }), deadline]);
-          // taskkill may report failure for descendants that exited concurrently.
-          // Its completion is not our child-process close event. Wait for that
-          // event and any pending descendant exits within the original deadline.
+          await Promise.race([this.terminateWindowsOwned(owned).then(() => { killExitCode = 0; }), deadline]);
+          // Termination is not our child-process close event. Wait for that
+          // event and pending descendant exits within the original deadline.
           phase = 'wait-close';
           await Promise.race([this.completion, deadline]);
         } else {
           try { process.kill(-this.processId, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
         }
+        await Promise.race([this.completion, deadline]);
+      }
+      if (process.platform === 'win32' && this.windowsOwned
+        && (child.exitCode !== null || child.signalCode !== null) && killExitCode === null) {
+        // A partial earlier stop may have exited the root while leaving a
+        // captured generation alive. Retry those identities, not the reused PID.
+        phase = 'terminate-retained';
+        await Promise.race([this.terminateWindowsOwned(this.windowsOwned).then(() => { killExitCode = 0; }), deadline]);
         await Promise.race([this.completion, deadline]);
       }
       if (process.platform === 'win32' && this.windowsOwned) {
@@ -183,24 +195,76 @@ export class StdioTransport {
   }
   private async windowsProcessIds(ids: number | readonly number[] = process.pid): Promise<ReadonlySet<number>> {
     const rows = await this.windowsInventory('ids', typeof ids === 'number' ? [ids] : ids);
-    if (!Array.isArray(rows) || rows.some(pid => !Number.isSafeInteger(pid) || pid < 0)) {
-      throw new Error('cleanup_inspection_failed', { cause: { inventory: 'ids', reason: 'shape' } });
-    }
-    return new Set(rows as number[]);
+    const births = this.readWindowsBirths(rows, 'ids');
+    return new Set([...births].filter(([pid, birth]) => !this.windowsBirths?.has(pid)
+      || this.windowsBirths.get(pid) === birth).map(([pid]) => pid));
   }
   private async windowsTree(root: number): Promise<number[]> {
+    this.windowsCapturedRoot = undefined;
     const rows = await this.windowsInventory('tree', [root]);
+    const births = this.readWindowsBirths(rows, 'tree');
     if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object'
-      || !Number.isSafeInteger(row.ProcessId) || row.ProcessId < 0
       || !Number.isSafeInteger(row.ParentProcessId) || row.ParentProcessId < 0)) {
       throw new Error('cleanup_inspection_failed', { cause: { inventory: 'tree', reason: 'shape' } });
     }
+    // A successful empty inventory is distinct from an inspection failure,
+    // but stop() requires a captured root identity before any termination.
+    if (!rows.length) return [root];
+    if (!births.has(root)) throw new Error('cleanup_inspection_failed', { cause: { inventory: 'tree', reason: 'missing_root' } });
     const owned = new Set([root]);
     for (let changed = true; changed;) {
       changed = false;
-      for (const row of rows) if (owned.has(row.ParentProcessId) && !owned.has(row.ProcessId)) { owned.add(row.ProcessId); changed = true; }
+      for (const row of rows) if (owned.has(row.ParentProcessId) && !owned.has(row.ProcessId)
+        && BigInt(births.get(row.ProcessId)!) >= BigInt(births.get(row.ParentProcessId)!)) { owned.add(row.ProcessId); changed = true; }
     }
+    for (const pid of owned) if (this.windowsBirths?.has(pid) && this.windowsBirths.get(pid) !== births.get(pid)) {
+      throw new Error('cleanup_inspection_failed', { cause: { inventory: 'tree', reason: 'generation_changed' } });
+    }
+    this.windowsBirths ??= new Map();
+    for (const pid of owned) this.windowsBirths.set(pid, births.get(pid)!);
+    this.windowsCapturedRoot = root;
     return [...owned];
+  }
+  private readWindowsBirths(rows: unknown, inventory: 'tree' | 'ids'): Map<number, string> {
+    if (!Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object'
+      || !Number.isSafeInteger(row.ProcessId) || row.ProcessId < 1
+      || typeof row.CreationTicks !== 'string' || !/^[1-9]\d*$/.test(row.CreationTicks))) {
+      throw new Error('cleanup_inspection_failed', { cause: { inventory, reason: 'identity' } });
+    }
+    const births = new Map<number, string>();
+    for (const row of rows) {
+      if (births.has(row.ProcessId) && births.get(row.ProcessId) !== row.CreationTicks) {
+        throw new Error('cleanup_inspection_failed', { cause: { inventory, reason: 'generation_changed' } });
+      }
+      births.set(row.ProcessId, row.CreationTicks);
+    }
+    return births;
+  }
+  private async terminateWindowsOwned(ids: readonly number[]): Promise<void> {
+    // Bind a process handle before checking its birth. Kill() reuses that
+    // handle, so a concurrent PID replacement cannot become the target.
+    // Kill(true) stops each parent before discovering its descendants, checking
+    // their births through pinned handles, including children born after capture.
+    const members = ids.map(pid => {
+      const birth = this.windowsBirths?.get(pid);
+      if (!birth) throw new Error('cleanup_inspection_failed');
+      return `@{Id=${pid};Birth=[long]${birth}}`;
+    }).join(',');
+    try {
+      const { stderr } = await promisify(execFile)('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        `$ErrorActionPreference='Stop'; $handles=@(); try { foreach ($member in @(${members})) { `
+        + `$p=$null; try { $p=[Diagnostics.Process]::GetProcessById($member.Id) } `
+        + `catch { if ($_.Exception.GetBaseException() -is [ArgumentException]) { continue }; throw }; `
+        + `try { $null=$p.SafeHandle; if ($p.HasExited) { $p.Dispose(); continue }; `
+        + `$ticks=$p.StartTime.ToUniversalTime().Ticks; `
+        + `if (($ticks-($ticks % 10)) -ne $member.Birth) { $p.Dispose(); continue }; $handles+=$p `
+        + `} catch { $p.Dispose(); throw } }; foreach ($p in $handles) { if (!$p.HasExited) { $p.Kill($true) } } `
+        + `} finally { foreach ($p in $handles) { $p.Dispose() } }`],
+      { windowsHide: true, timeout: 2500, maxBuffer: 1_048_576 });
+      if (stderr.trim()) throw new Error('cleanup_failed');
+    } catch {
+      throw new Error('cleanup_failed');
+    }
   }
   private windowsInventory(inventory: 'ids' | 'tree', ids: readonly number[]): Promise<unknown> {
     const key = `${inventory}:${[...ids].sort((a, b) => a - b).join(',')}`;
@@ -221,14 +285,19 @@ export class StdioTransport {
       // fetches unrelated providers and can exhaust the fixed CIM deadline.
       // Discover each generation before killing the still-live supervisor;
       // this is a new OS query on every inspection, never a retained snapshot.
-      const selection = inventory === 'ids' ? '-ExpandProperty ProcessId' : 'ProcessId,ParentProcessId';
+      const projection = `ProcessId,ParentProcessId,@{Name='CreationTicks';Expression={ if ($null -ne $_.CreationDate) { $_.CreationDate.ToUniversalTime().Ticks.ToString() } }}`;
       const filter = ids.map(pid => `ProcessId=${pid}`).join(' OR ');
       const collect = inventory === 'ids'
-        ? `Get-CimInstance Win32_Process -Filter '${filter}' | Select-Object ${selection}`
+        ? `Get-CimInstance Win32_Process -Filter '${filter}' | Select-Object ${projection} | Select-Object ProcessId,CreationTicks`
         : `$pending=@(${ids.join(',')}); $seen=@{}; $rows=@(); while ($pending.Count -gt 0) { `
           + `$filter=($pending | ForEach-Object { 'ProcessId='+$_+' OR ParentProcessId='+$_ }) -join ' OR '; `
-          + `$found=@(Get-CimInstance Win32_Process -Filter $filter | Select-Object ${selection}); $pending=@(); `
-          + `foreach ($row in $found) { if (!$seen.ContainsKey($row.ProcessId)) { $seen[$row.ProcessId]=$true; $rows+=$row; $pending+=$row.ProcessId } } }; $rows`;
+          + `$found=@(Get-CimInstance Win32_Process -Filter $filter | Select-Object ${projection}); $pending=@(); `
+          + `foreach ($row in $found) { if ($seen.ContainsKey($row.ProcessId) -and $seen[$row.ProcessId] -ne $row.CreationTicks) { throw 'generation_changed' } }; `
+          + `foreach ($row in $found) { if (@(${ids.join(',')}) -contains $row.ProcessId) { $seen[$row.ProcessId]=$row.CreationTicks } }; `
+          + `foreach ($row in $found) { if (!$row.CreationTicks) { throw 'missing_identity' }; `
+          + `if (!($rows.ProcessId -contains $row.ProcessId) -and ($seen.ContainsKey($row.ProcessId) `
+          + `-or ($seen.ContainsKey($row.ParentProcessId) -and [long]$row.CreationTicks -ge [long]$seen[$row.ParentProcessId]))) { `
+          + `$seen[$row.ProcessId]=$row.CreationTicks; $rows+=$row; $pending+=$row.ProcessId } } }; $rows`;
       const { stdout, stderr } = await promisify(execFile)('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command',
         `$ErrorActionPreference = "Stop"; ConvertTo-Json -Compress -InputObject @(${collect})`],
       { windowsHide: true, timeout: 2500, maxBuffer: 1_048_576 });
