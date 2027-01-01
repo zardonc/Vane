@@ -61,14 +61,28 @@ function binding(f: ReturnType<typeof fixture>) {
     configSha256: digest(JSON.stringify({ node: process.version, driver: 'owned-synthetic-codex/replay', maxRunning: 2, nativeSha256: digest(readFileSync(nativeBinary)), lockfileSha256: digest(readFileSync('pnpm-lock.yaml')) })), qualitySha256: digest('task file equals owned\\n; binary exactly 00ff80; candidate exit0; main file/index unchanged') };
 }
 
+type H4bPeer = { socket: Socket; cwd: string; pid: number; descendantPid: number; workDurationMs: number };
+
+export function createH4bGate(onPeer: (peer: H4bPeer) => void) {
+  return createServer(socket => {
+    const lines = createInterface({ input: socket });
+    // Readline forwards input errors to its own emitter during provider stop.
+    const close = () => lines.close();
+    socket.on('error', close);
+    lines.on('error', close);
+    lines.on('line', line => onPeer({ socket, ...JSON.parse(line) }));
+    socket.on('close', close);
+  });
+}
+
 export async function runH4b(mode: 'serial' | 'copies-2' | 'copies-3', dedicatedController = false) {
   check(['serial', 'copies-2', 'copies-3'].includes(mode), 'INVALID_MODE'); check(existsSync(nativeBinary), 'BUILD_NATIVE_FIRST');
   const start = performance.now(), f = fixture(`h4b-${mode}`), before = f.snapshot();
   const phases: { phase: string; task?: string; startMs: number; endMs: number; elapsedMs: number }[] = [];
   const measured = async <T>(phase: string, action: () => Promise<T>, task?: string): Promise<T> => { const a = performance.now() - start; try { return await action(); } finally { const b = performance.now() - start, record = { phase, ...(task ? { task } : {}), startMs: a, endMs: b, elapsedMs: b - a }; phases.push(record); appendFileSync(join(f.root, 'phases.jsonl'), JSON.stringify(record) + '\n'); } };
-  type Peer = { socket: Socket; cwd: string; pid: number; descendantPid: number; workDurationMs: number };
+  type Peer = H4bPeer;
   const peers: Peer[] = [], released = new Set<Peer>();
-  const gate = createServer(socket => { socket.on('error', () => {}); const lines = createInterface({ input: socket }); lines.on('line', line => peers.push({ socket, ...JSON.parse(line) })); socket.on('close', () => lines.close()); });
+  const gate = createH4bGate(peer => peers.push(peer));
   gate.listen(0, '127.0.0.1'); await once(gate, 'listening'); const address = gate.address(); if (!address || typeof address === 'string') throw new Error('GATE_ADDRESS');
   const provider = join(f.root, 'provider.cjs');
   writeFileSync(provider, `const fs=require('fs'),net=require('net'),cp=require('child_process'),rl=require('readline');
