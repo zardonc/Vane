@@ -8,8 +8,10 @@ import type { ResourceCoordinator } from '../resources/coordinator.js';
 import type { WorkspaceService } from './service.js';
 import type { WorkspaceRecord } from './types.js';
 import type { ApproveRequest, ArtifactFile, ArtifactManifest, CandidateReceipt, DeliveryOptions, DeliveryRecord, FreezeRequest, VerifyRequest } from './delivery-types.js';
-import { assertObject, diskDigest, git, hash, noLinks, readBlobs, stoppedProof, text, writeSynced } from './delivery-git.js';
-import { coordinatedProtectedGitDigest, protectedGitDigest } from './dispatch.js';
+import { assertObject, commitTreeSha, diskDigest, git, hash, noLinks, readBlobs, readTrees, stoppedProof, text, writeSynced } from './delivery-git.js';
+import { coordinatedProtectedGitDigest, coordinatedProtectedGitDigests, protectedGitDigest } from './dispatch.js';
+
+type TreeEntry={readonly path:string;readonly mode:string;readonly type:string;readonly objectSha:string;readonly size:number};
 
 export function requirementsDigest(task:ManagedTask){return hash(JSON.stringify([task.goal,task.acceptance,task.requirementRevision,task.deliveryContract??'branch',task.cwd,task.workspace]));}
 /** Durable delivery operations use the existing Workspace payload, native ownership and Task lifecycle. */
@@ -50,23 +52,34 @@ export class DeliveryService {
     try{
       await noLinks(directory);await mkdir(dirname(directory),{recursive:true});await mkdir(directory);
       record=await this.save(record,delivery);
-      const before=await diskDigest(record.cwd),protectedBefore=await coordinatedProtectedGitDigest(this.workspaces,record,[],false,this.store);
-      const protectedMetadataDigest=await coordinatedProtectedGitDigest(this.workspaces,record,[],true,this.store);
+      const before=await diskDigest(record.cwd),{fullDigest:protectedBefore,metadataDigest:protectedMetadataDigest}=await coordinatedProtectedGitDigests(this.workspaces,record,[],this.store);
       if(protectedBefore!==record.payload.execution?.protectedDigest)throw new Error('DELIVERY_PROTECTED_DRIFT');
-      const actualIndex=await text(record.cwd,['rev-parse','--git-path','index']);
+      const [actualIndex,baselineRaw,untrackedRaw,indexStageRaw]=await Promise.all([
+        text(record.cwd,['rev-parse','--git-path','index']),
+        git(record.sourceCwd,['ls-tree','-r','-z',record.baselineSha]),
+        git(record.cwd,['ls-files','--others','--exclude-standard','-z']),
+        git(record.cwd,['ls-files','--stage','-z']),
+      ]);
       await noLinks(resolve(record.cwd,actualIndex));if(!(await lstat(resolve(record.cwd,actualIndex))).isFile())throw new Error('DELIVERY_INDEX_UNVERIFIED');
       const indexBytes=hash(await readFile(resolve(record.cwd,actualIndex)));
       await this.options.checkpoint?.('intent',delivery);
-      const baseline=(await git(record.sourceCwd,['ls-tree','-r','-z',record.baselineSha])).toString('utf8').split('\0').filter(Boolean);
+      const baseline=baselineRaw.toString('utf8').split('\0').filter(Boolean);
       const entries=new Map(baseline.map(line=>{const split=line.indexOf('\t');return [line.slice(split+1),line.slice(0,split).split(' ')];}));
-      const untracked=(await git(record.cwd,['ls-files','--others','--exclude-standard','-z'])).toString('utf8').split('\0').filter(Boolean);
+      const untracked=untrackedRaw.toString('utf8').split('\0').filter(Boolean);
       const stage=join(directory,'files');await mkdir(stage);
       const update: string[]=[];
-      const indexModes=new Map((await git(record.cwd,['ls-files','--stage','-z'])).toString().split('\0').filter(Boolean).map(line=>{const split=line.indexOf('\t');return [line.slice(split+1),line.slice(0,split).split(' ')[0]!];}));
+      const indexModes=new Map(indexStageRaw.toString().split('\0').filter(Boolean).map(line=>{const split=line.indexOf('\t');return [line.slice(split+1),line.slice(0,split).split(' ')[0]!];}));
       const paths=[...new Set([...entries.keys(),...indexModes.keys(),...untracked])].sort();this.uniquePaths(paths);
-      for(const path of paths){
-        if(path.split('/').some(part=>part==='.git'||part.startsWith('.vane'))||record.payload.configuration?.includes(path))continue;
-        try{await git(record.cwd,['check-ignore','--no-index','--quiet','--',path]);continue;}catch(error){if((error as {code?:number}).code!==1)throw error;}
+      const candidates=paths.filter(path=>!path.split('/').some(part=>part==='.git'||part.startsWith('.vane'))&&!record.payload.configuration?.includes(path));
+      const ignored=new Set<string>();
+      if(candidates.length){
+        try{
+          const output=await git(record.cwd,['check-ignore','--no-index','-z','--stdin'],Buffer.from(candidates.join('\0')+'\0'));
+          for(const item of output.toString('utf8').split('\0'))if(item)ignored.add(item);
+        }catch(error){if((error as {code?:number}).code!==1)throw error;}
+      }
+      for(const path of candidates){
+        if(ignored.has(path))continue;
         const source=join(record.cwd,path);await noLinks(source);let stat;
         try{stat=await lstat(source);}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;update.push(`0 ${'0'.repeat(record.baselineSha.length)}\t${path}\0`);continue;}
         if(!stat.isFile()||stat.nlink!==1)throw new Error('DELIVERY_TYPE_UNVERIFIED');
@@ -80,12 +93,11 @@ export class DeliveryService {
       const index=join(directory,'index');await git(record.sourceCwd,['read-tree',record.baselineSha],undefined,index);
       await git(record.sourceCwd,['update-index','-z','--index-info'],Buffer.from(update.join('')),index);
       const resultTree=await text(record.sourceCwd,['write-tree'],undefined,index),resultSha=await text(record.sourceCwd,['commit-tree',resultTree,'-p',record.baselineSha],Buffer.from(`Vane artifact ${request.artifactId}\n`));
-      await this.supportedTree(record.sourceCwd,resultTree);
+      const treeEntries=await this.supportedTree(record.sourceCwd,resultTree);
       const files:ArtifactFile[]=[];
-      for(const line of (await git(record.sourceCwd,['ls-tree','-r','-z',resultTree])).toString().split('\0').filter(Boolean)){
-        const split=line.indexOf('\t'),path=line.slice(split+1),[mode,type,objectSha]=line.slice(0,split).split(' ');if(type!=='blob')throw new Error('DELIVERY_TYPE_UNVERIFIED');
-        const bytes=await git(record.sourceCwd,['cat-file','blob',objectSha!]);assertObject('blob',bytes,objectSha!);files.push({path,mode:mode!,objectSha:objectSha!,sha256:hash(bytes),size:bytes.length});
-      }
+      await readBlobs(record.sourceCwd,treeEntries,(entry,bytes)=>{
+        files.push({path:entry.path,mode:entry.mode,objectSha:entry.objectSha,sha256:hash(bytes),size:bytes.length});
+      });
       const patch=await git(record.sourceCwd,['diff','--no-ext-diff','--no-textconv','--binary','--full-index',record.baselineSha,resultSha,'--']);await writeSynced(join(directory,'baseline.patch'),patch);
       await this.workspaces.assertStopped(record,request.identity);
       if(before!==await diskDigest(record.cwd)||indexBytes!==hash(await readFile(resolve(record.cwd,actualIndex)))||protectedBefore!==await coordinatedProtectedGitDigest(this.workspaces,record,[],false,this.store))throw new Error('DELIVERY_SOURCE_CHANGED');
@@ -117,30 +129,55 @@ export class DeliveryService {
     await noLinks(join(record.commonDir,ref));try{await git(record.sourceCwd,['symbolic-ref','--quiet',ref]);throw new Error('DELIVERY_REF_NOT_DIRECT');}
     catch(error){if((error as {code?:number}).code!==1)throw error;}
   }
-  private async supportedTree(source:string,tree:string){
-    await this.treeObjects(source,tree);
-    const entries=(await git(source,['ls-tree','-r','-z',tree])).toString().split('\0').filter(Boolean);
-    if(entries.some(line=>!line.startsWith('100644 blob ')&&!line.startsWith('100755 blob ')))throw new Error('DELIVERY_TYPE_UNVERIFIED');
-    const paths=entries.map(line=>line.slice(line.indexOf('\t')+1));
+  private async resolveDirectRef(record:WorkspaceRecord,ref:string,missingError:string):Promise<string>{
+    await noLinks(join(record.commonDir,ref));
+    const lines=(await git(record.sourceCwd,['for-each-ref','--format=%(refname):%(objectname):%(symref)',ref])).toString('utf8').split('\n').filter(Boolean);
+    const matches=lines.filter(line=>line.startsWith(ref+':'));
+    if(!matches.length){
+      try{await git(record.sourceCwd,['symbolic-ref','--quiet',ref]);throw new Error('DELIVERY_REF_NOT_DIRECT');}
+      catch(error){if((error as {code?:number}).code!==1)throw error;}
+      throw new Error(missingError);
+    }
+    const [,sha,symbolic]=matches[0]!.split(':');
+    if(matches.length!==1||symbolic)throw new Error('DELIVERY_REF_NOT_DIRECT');
+    if(!sha||!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha))throw new Error(missingError);
+    return sha;
+  }
+  private async supportedTree(source:string,tree:string):Promise<TreeEntry[]>{
+    const {entries}=await this.treeObjectsWithSizes(source,tree);
+    if(entries.some(entry=>entry.type!=='blob'||(entry.mode!=='100644'&&entry.mode!=='100755')||!Number.isSafeInteger(entry.size)||entry.size<0))throw new Error('DELIVERY_TYPE_UNVERIFIED');
+    const paths=entries.map(entry=>entry.path);
     this.uniquePaths(paths);
     for(let offset=0;offset<paths.length;offset+=100){
       const attributes=(await git(source,['check-attr',`--source=${tree}`,'-z','--all','--',...paths.slice(offset,offset+100)])).toString().split('\0');
       for(let index=0;index+2<attributes.length;index+=3)if(['filter','working-tree-encoding'].includes(attributes[index+1]!)&&!['unset','unspecified'].includes(attributes[index+2]!))throw new Error('DELIVERY_FILTER_UNVERIFIED');
     }
+    return entries;
+  }
+  private async treeObjectsWithSizes(source:string,tree:string):Promise<{listing:string;entries:TreeEntry[]}>{
+    const raw=(await git(source,['ls-tree','-r','-t','-l','-z',tree])).toString('utf8');
+    const trees=[tree],lines:string[]=[],entries:TreeEntry[]=[];
+    for(const line of raw.split('\0').filter(Boolean)){
+      const split=line.indexOf('\t'),path=line.slice(split+1),metadata=line.slice(0,split).trim().split(/\s+/);
+      const [mode,type,objectSha,sizeText]=metadata;
+      if(split<0||!mode||!type||!objectSha||sizeText===undefined)throw new Error('DELIVERY_ARTIFACT_TAMPERED');
+      if(type==='tree')trees.push(objectSha);
+      else{
+        const size=sizeText==='-'?-1:Number(sizeText);
+        if(sizeText!=='-'&&(!/^(?:0|[1-9][0-9]*)$/.test(sizeText)||!Number.isSafeInteger(size)||size<0))throw new Error('DELIVERY_ARTIFACT_TAMPERED');
+        lines.push(`${mode} ${type} ${objectSha}\t${path}`);
+        entries.push({path,mode,type,objectSha,size});
+      }
+    }
+    await readTrees(source,trees);
+    return {listing:lines.length?lines.join('\0')+'\0':'',entries};
   }
   private async treeObjects(source:string,tree:string){
-    assertObject('tree',await git(source,['cat-file','tree',tree]),tree);
-    const entries:string[]=[];
-    for(const line of (await git(source,['ls-tree','-r','-t','-z',tree])).toString().split('\0').filter(Boolean)){
-      const metadata=line.slice(0,line.indexOf('\t')).split(' ');if(metadata[1]==='tree')assertObject('tree',await git(source,['cat-file','tree',metadata[2]!]),metadata[2]!);
-      else entries.push(line);
-    }
-    return entries.length?entries.join('\0')+'\0':'';
+    return (await this.treeObjectsWithSizes(source,tree)).listing;
   }
   private async metadata(record:WorkspaceRecord,delivery:DeliveryRecord){
     if(delivery.protectedMetadataDigest!==await protectedGitDigest(record,this.declared(delivery),true,this.store))throw new Error('DELIVERY_PROTECTED_DRIFT');
-    if(await text(record.sourceCwd,['rev-parse',`refs/vane/artifacts/${delivery.artifactId}`])!==delivery.manifest!.resultSha)throw new Error('DELIVERY_ARTIFACT_UNREACHABLE');
-    await this.directRef(record,`refs/vane/artifacts/${delivery.artifactId}`);
+    if(await this.resolveDirectRef(record,`refs/vane/artifacts/${delivery.artifactId}`,'DELIVERY_ARTIFACT_UNREACHABLE')!==delivery.manifest!.resultSha)throw new Error('DELIVERY_ARTIFACT_UNREACHABLE');
   }
   private async verifyArtifact(record:WorkspaceRecord,expected:string,gitLocked=false):Promise<DeliveryRecord>{
     const delivery=record.payload.delivery,manifest=delivery?.manifest;
@@ -150,12 +187,10 @@ export class DeliveryService {
       ||hash(await readFile(join(delivery.directory,'baseline.patch')))!==manifest.patchSha256)throw new Error('DELIVERY_ARTIFACT_TAMPERED');
     const task=this.task(record,delivery.identity);
     if(requirementsDigest(task)!==manifest.requirementsDigest)throw new Error('DELIVERY_REQUIREMENTS_CHANGED');
-    if(await text(record.sourceCwd,['rev-parse',`refs/vane/artifacts/${delivery.artifactId}`])!==manifest.resultSha)throw new Error('DELIVERY_ARTIFACT_UNREACHABLE');
-    await this.directRef(record,`refs/vane/artifacts/${delivery.artifactId}`);
+    if(await this.resolveDirectRef(record,`refs/vane/artifacts/${delivery.artifactId}`,'DELIVERY_ARTIFACT_UNREACHABLE')!==manifest.resultSha)throw new Error('DELIVERY_ARTIFACT_UNREACHABLE');
     try{
     const commit=await git(record.sourceCwd,['cat-file','commit',manifest.resultSha]);assertObject('commit',commit,manifest.resultSha);
-    const headerEnd=commit.indexOf(10),treeHeader=headerEnd<0?null:/^tree ([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/.exec(commit.subarray(0,headerEnd).toString('ascii'));
-    if(!treeHeader||treeHeader[1]!.toLowerCase()!==manifest.resultTree)throw new Error('DELIVERY_ARTIFACT_TAMPERED');
+    if(commitTreeSha(commit)!==manifest.resultTree)throw new Error('DELIVERY_ARTIFACT_TAMPERED');
     const entries=await this.treeObjects(record.sourceCwd,manifest.resultTree);
     const expectedEntries=manifest.files.map(file=>`${file.mode} blob ${file.objectSha}\t${file.path}\0`).join('');
     if(entries!==expectedEntries)throw new Error('DELIVERY_ARTIFACT_TAMPERED');
@@ -179,20 +214,36 @@ export class DeliveryService {
   }
   private async candidateBytes(cwd:string,tree:string,source:string){
     await noLinks(cwd);
-    await this.treeObjects(source,tree);
-    for(const line of (await git(source,['ls-tree','-r','-z',tree])).toString().split('\0').filter(Boolean)){
-      const split=line.indexOf('\t'),path=line.slice(split+1),[mode,type,sha]=line.slice(0,split).split(' ');const file=join(cwd,path);await noLinks(file);const stat=await lstat(file),bytes=await git(source,['cat-file','blob',sha!]);assertObject('blob',bytes,sha!);
-      if(type!=='blob'||!stat.isFile()||stat.nlink!==1||!Buffer.from(await readFile(file)).equals(bytes)||(process.platform!=='win32'&&(stat.mode&0o111? '100755':'100644')!==mode))throw new Error('DELIVERY_CANDIDATE_CHANGED');
+    const [{entries},others]=await Promise.all([
+      this.treeObjectsWithSizes(source,tree),
+      git(cwd,['ls-files','--others','--exclude-standard','-z']),
+    ]);
+    if(entries.some(entry=>entry.type!=='blob'||!Number.isSafeInteger(entry.size)||entry.size<0))throw new Error('DELIVERY_CANDIDATE_CHANGED');
+    const expected=new Array<Buffer>(entries.length);
+    await readBlobs(source,entries.map((entry,index)=>({objectSha:entry.objectSha,size:entry.size,index})),(file,bytes)=>{expected[file.index]=bytes;});
+    for(let index=0;index<entries.length;index++){
+      const entry=entries[index]!,file=join(cwd,entry.path);await noLinks(file);const stat=await lstat(file);
+      if(!stat.isFile()||stat.nlink!==1||!Buffer.from(await readFile(file)).equals(expected[index]!)||(process.platform!=='win32'&&(stat.mode&0o111?'100755':'100644')!==entry.mode))throw new Error('DELIVERY_CANDIDATE_CHANGED');
     }
-    if((await git(cwd,['ls-files','--others','--exclude-standard','-z'])).length)throw new Error('DELIVERY_CANDIDATE_CHANGED');
+    if(others.length)throw new Error('DELIVERY_CANDIDATE_CHANGED');
   }
   private async candidateEntity(record:WorkspaceRecord,candidate:CandidateReceipt){
     await noLinks(join(candidate.cwd,'.git'));const marker=join(candidate.cwd,'.git');if(!(await lstat(marker)).isFile())throw new Error('DELIVERY_CANDIDATE_PRESERVED');
-    if(await realpath(resolve(candidate.cwd,await text(candidate.cwd,['rev-parse','--git-common-dir'])))!==record.commonDir)throw new Error('DELIVERY_CANDIDATE_PRESERVED');
-    const gitPath=resolve(candidate.cwd,await text(candidate.cwd,['rev-parse','--git-dir']));await noLinks(gitPath);
+    let revOut:string;
+    try{revOut=await text(candidate.cwd,['rev-parse','--git-common-dir','--git-dir','HEAD','--symbolic-full-name','HEAD']);}
+    catch(error){
+      try{await git(candidate.cwd,['symbolic-ref','--quiet','HEAD']);throw new Error('DELIVERY_CANDIDATE_USER_BRANCH',{cause:error});}
+      catch(inner){if((inner as {code?:number}).code!==1)throw inner;}
+      throw error;
+    }
+    const lines=revOut.split(/\r?\n/);
+    if(lines.length!==4)throw new Error('DELIVERY_CANDIDATE_PRESERVED');
+    const [rawCommon,rawGitDir,headSha,symbolicHead]=lines;
+    if(await realpath(resolve(candidate.cwd,rawCommon!.trim()))!==record.commonDir)throw new Error('DELIVERY_CANDIDATE_PRESERVED');
+    const gitPath=resolve(candidate.cwd,rawGitDir!.trim());await noLinks(gitPath);
     const gitDir=await realpath(gitPath);await noLinks(join(gitDir,'gitdir'));
-    if(await realpath((await readFile(join(gitDir,'gitdir'),'utf8')).trim())!==await realpath(marker)||await text(candidate.cwd,['rev-parse','HEAD'])!==candidate.commitSha)throw new Error('DELIVERY_CANDIDATE_PRESERVED');
-    try{await git(candidate.cwd,['symbolic-ref','--quiet','HEAD']);throw new Error('DELIVERY_CANDIDATE_USER_BRANCH');}catch(error){if((error as {code?:number}).code!==1)throw error;}
+    if(await realpath((await readFile(join(gitDir,'gitdir'),'utf8')).trim())!==await realpath(marker)||headSha!.trim()!==candidate.commitSha)throw new Error('DELIVERY_CANDIDATE_PRESERVED');
+    if(symbolicHead!.trim()!=='HEAD')throw new Error('DELIVERY_CANDIDATE_USER_BRANCH');
   }
   private async candidateDirectory(cwd:string,expected?:string){
     await noLinks(cwd);const physical=await lstat(cwd,{bigint:true});
@@ -213,8 +264,9 @@ export class DeliveryService {
     try{
       delivery={...delivery,phase:'verifying'};record=await this.save(record,delivery);
       if(manifest.targetSha!==await text(record.sourceCwd,['rev-parse',manifest.targetRef]))throw new Error('DELIVERY_TARGET_CHANGED');
-      assertObject('commit',await git(record.sourceCwd,['cat-file','commit',manifest.targetSha]),manifest.targetSha);
-      await this.treeObjects(record.sourceCwd,await text(record.sourceCwd,['rev-parse',`${manifest.targetSha}^{tree}`]));
+      const targetCommit=await git(record.sourceCwd,['cat-file','commit',manifest.targetSha]);
+      assertObject('commit',targetCommit,manifest.targetSha);
+      await this.treeObjectsWithSizes(record.sourceCwd,commitTreeSha(targetCommit));
       const index=join(delivery.directory,'candidate.index');await git(record.sourceCwd,['read-tree',manifest.targetSha],undefined,index);
       const patch=await readFile(join(delivery.directory,'baseline.patch'));
       if(patch.length)await git(record.sourceCwd,['apply','--cached','--binary','--whitespace=nowarn','-'],patch,index);
@@ -299,13 +351,15 @@ export class DeliveryService {
     const delivery=await this.verifyArtifact(record,request.manifestSha256),manifest=delivery.manifest!;
     if(!sameExecutionIdentity(request.identity,delivery.identity)||!request.note.trim())throw new Error('DELIVERY_STALE_IDENTITY');
     if(delivery.phase!=='verified'&&!(manifest.contract==='baseline_patch'&&delivery.phase==='pending'&&!this.runtimes.has(record.id)&&(!delivery.candidate||delivery.candidate.evidence.writerStopped===true)))throw new Error('DELIVERY_CONTRACT_PENDING');
-    if(delivery.phase==='verified'&&(!delivery.branch||delivery.candidate?.exitCode!==0||delivery.candidate.evidence.writerStopped!==true
-      ||await text(record.sourceCwd,['rev-parse',delivery.branch])!==delivery.candidate.commitSha||await text(record.sourceCwd,['rev-parse',manifest.targetRef])!==manifest.targetSha))throw new Error('DELIVERY_CANDIDATE_CHANGED');
     if(delivery.phase==='verified'){
-      const candidate=delivery.candidate!;await this.directRef(record,delivery.branch!);await this.directRef(record,`refs/vane/candidates/${delivery.artifactId}`);
-      if(await text(record.sourceCwd,['rev-parse',`refs/vane/candidates/${delivery.artifactId}`])!==candidate.commitSha)throw new Error('DELIVERY_CANDIDATE_CHANGED');
-      assertObject('commit',await git(record.sourceCwd,['cat-file','commit',candidate.commitSha]),candidate.commitSha);
-      if(await text(record.sourceCwd,['rev-parse',`${candidate.commitSha}^{tree}`])!==candidate.treeSha)throw new Error('DELIVERY_CANDIDATE_CHANGED');
+      if(!delivery.branch||delivery.candidate?.exitCode!==0||delivery.candidate.evidence.writerStopped!==true)throw new Error('DELIVERY_CANDIDATE_CHANGED');
+      const candidate=delivery.candidate;
+      if(await this.resolveDirectRef(record,delivery.branch,'DELIVERY_CANDIDATE_CHANGED')!==candidate.commitSha
+        ||await this.resolveDirectRef(record,`refs/vane/candidates/${delivery.artifactId}`,'DELIVERY_CANDIDATE_CHANGED')!==candidate.commitSha
+        ||await text(record.sourceCwd,['rev-parse',manifest.targetRef])!==manifest.targetSha)throw new Error('DELIVERY_CANDIDATE_CHANGED');
+      const commitBytes=await git(record.sourceCwd,['cat-file','commit',candidate.commitSha]);
+      assertObject('commit',commitBytes,candidate.commitSha);
+      if(commitTreeSha(commitBytes)!==candidate.treeSha)throw new Error('DELIVERY_CANDIDATE_CHANGED');
       await this.candidateEntity(record,candidate);await this.candidateBytes(candidate.cwd,candidate.treeSha,record.sourceCwd);
       const physical=await lstat(candidate.cwd,{bigint:true});
       if(candidate.directoryIdentity!==`${physical.dev}:${physical.ino}:${physical.birthtimeNs}`||candidate.diskDigest!==await diskDigest(candidate.cwd))throw new Error('DELIVERY_CANDIDATE_CHANGED');

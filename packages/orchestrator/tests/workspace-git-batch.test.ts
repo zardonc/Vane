@@ -4,7 +4,7 @@ import { expect, test } from 'vitest';
 import { RuntimeStore } from '../src/store/runtime-store.js';
 import { WorkspaceService } from '../src/workspace/service.js';
 import { git, text } from '../src/workspace/delivery-git.js';
-import { protectedGitDigest } from '../src/workspace/dispatch.js';
+import { protectedGitDigest, protectedGitDigests } from '../src/workspace/dispatch.js';
 
 async function fixture() {
   const parent = resolve('target/phase1a-git-batch-fixtures'); await mkdir(parent, { recursive: true });
@@ -47,5 +47,28 @@ test('protected source enumeration retains ignored tracked files and ordinary un
     await writeFile(join(f.source, 'ignored-tracked'), 'tracked baseline\n'); expect(await digest()).toBe(before);
     await writeFile(join(f.source, 'untracked space.txt'), 'unknown bytes\n'); const unknown = await digest(); expect(unknown).not.toBe(before);
     await writeFile(join(f.source, 'untracked space.txt'), 'changed unknown bytes\n'); expect(await digest()).not.toBe(unknown);
+  } finally { await f.close(); }
+});
+
+test('protectedGitDigests matches separate full and metadata digest calls byte-for-byte', async () => {
+  const f = await fixture();
+  try {
+    const combined = await protectedGitDigests(f.workspace, [], f.store);
+    const full = await protectedGitDigest(f.workspace, [], false, f.store);
+    const metadata = await protectedGitDigest(f.workspace, [], true, f.store);
+    expect(combined.fullDigest).toBe(full);
+    expect(combined.metadataDigest).toBe(metadata);
+    expect(combined.fullDigest).not.toBe(combined.metadataDigest);
+  } finally { await f.close(); }
+});
+
+test.each([
+  ['attached branch', ['checkout', '-b', 'user-branch']],
+  ['unborn attached branch', ['symbolic-ref', 'HEAD', 'refs/heads/unborn']],
+])('validateExecution rejects %s', async (_label, args) => {
+  const f = await fixture();
+  try {
+    await git(f.workspace.cwd, args);
+    await expect(f.service.validateExecution(f.confirmation)).rejects.toThrow('WORKSPACE_USER_BRANCH_ATTACHED');
   } finally { await f.close(); }
 });

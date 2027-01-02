@@ -49,6 +49,38 @@ export function assertObject(type:'tree'|'commit'|'blob',bytes:Buffer,sha:string
   const actual=createHash(sha.length===64?'sha256':'sha1').update(`${type} ${bytes.length}\0`).update(bytes).digest('hex');
   if(actual!==sha)throw new Error('DELIVERY_ARTIFACT_TAMPERED');
 }
+export function commitTreeSha(commit:Buffer):string{
+  const headerEnd=commit.indexOf(10);
+  const treeHeader=headerEnd<0?null:/^tree ([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$/.exec(commit.subarray(0,headerEnd).toString('ascii'));
+  if(!treeHeader)throw new Error('DELIVERY_ARTIFACT_TAMPERED');
+  return treeHeader[1]!.toLowerCase();
+}
+export function parseTrees(output:Buffer,shas:readonly string[]):Buffer[]{
+  let offset=0;const result:Buffer[]=[];
+  for(const sha of shas){
+    const end=output.indexOf(10,offset),header=end<0?'':output.subarray(offset,end).toString('ascii');
+    const match=/^([0-9a-f]{40}|[0-9a-f]{64}) tree (0|[1-9][0-9]*)$/.exec(header);
+    const size=match?Number(match[2]):NaN;
+    if(!match||match[1]!==sha||!Number.isSafeInteger(size)||end-offset>127
+      ||size>output.length-end-2||output[end+1+size]!==10)throw new Error('DELIVERY_ARTIFACT_TAMPERED');
+    const bytes=output.subarray(end+1,end+1+size);assertObject('tree',bytes,sha);
+    result.push(bytes);offset=end+size+2;
+  }
+  if(offset!==output.length)throw new Error('DELIVERY_ARTIFACT_TAMPERED');return result;
+}
+/** Verify tree objects in bounded batches via cat-file --batch. */
+export async function readTrees(cwd:string,shas:readonly string[]):Promise<void>{
+  for(const sha of shas)if(!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha))throw new Error('DELIVERY_ARTIFACT_TAMPERED');
+  for(let offset=0;offset<shas.length;offset+=256){
+    const group=shas.slice(offset,offset+256);
+    try{
+      const output=await git(cwd,['cat-file','--batch'],Buffer.from(group.join('\n')+'\n'));
+      parseTrees(output,group);
+    }catch(error){
+      throw new Error('DELIVERY_ARTIFACT_TAMPERED',{cause:error});
+    }
+  }
+}
 
 type BlobObject={readonly objectSha:string;readonly size:number};
 export function parseBlobs(output:Buffer,files:readonly BlobObject[]):Buffer[]{

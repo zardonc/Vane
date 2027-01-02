@@ -11,17 +11,30 @@ import { ResourceCoordinator,type ResourcePermit } from '../resources/coordinato
 import type { SetupAuthorization,WorkspaceService } from './service.js';
 import type { WorkspaceRecord } from './types.js';
 const execute=promisify(execFile);
+export interface ProtectedGitDigests {
+  readonly fullDigest:string;
+  readonly metadataDigest:string;
+}
+/** Keep refs, the managed ledger and loose-ref metadata in one preparation boundary. */
+export async function coordinatedProtectedGitDigests(workspaces:WorkspaceService,record:WorkspaceRecord,declaredRefs:readonly string[]=[],store?:RuntimeStore):Promise<ProtectedGitDigests>{
+  return workspaces.withGitLock(record,()=>protectedGitDigests(record,declaredRefs,store));
+}
 /** Keep refs, the managed ledger and loose-ref metadata in one preparation boundary. */
 export async function coordinatedProtectedGitDigest(workspaces:WorkspaceService,record:WorkspaceRecord,declaredRefs:readonly string[]=[],metadataOnly=false,store?:RuntimeStore):Promise<string>{
   return workspaces.withGitLock(record,()=>protectedGitDigest(record,declaredRefs,metadataOnly,store));
 }
-/** Low-level capture under the common-Git lock: detect protected main files/index,
- * common configuration and user refs. This is cooperative detection, not a sandbox. */
-export async function protectedGitDigest(record:WorkspaceRecord,declaredRefs:readonly string[]=[],metadataOnly=false,store?:RuntimeStore):Promise<string>{
+async function captureProtectedGitDigests(record:WorkspaceRecord,declaredRefs:readonly string[]=[],metadataOnly=false,store?:RuntimeStore):Promise<ProtectedGitDigests>{
   const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.toUpperCase().startsWith('GIT_')));
-  const git=async(args:string[])=>(await execute('git',['-c','core.hooksPath=','-c','core.fsmonitor=false','-c','gc.auto=0','-c','maintenance.auto=0','-C',record.sourceCwd,...args],{encoding:'utf8',windowsHide:true,timeout:30000,maxBuffer:16*1024*1024,env:{...env,GIT_OPTIONAL_LOCKS:'0'}})).stdout;
+  const git=async(cwd:string,args:string[])=>(await execute('git',['-c','core.hooksPath=','-c','core.fsmonitor=false','-c','gc.auto=0','-c','maintenance.auto=0','-C',cwd,...args],{encoding:'utf8',windowsHide:true,timeout:30000,maxBuffer:16*1024*1024,env:{...env,GIT_OPTIONAL_LOCKS:'0'}})).stdout;
+  const [refsRes,gitDirRes,hookPathRes,lsFilesRes]=await Promise.allSettled([
+    git(record.sourceCwd,['for-each-ref','--format=%(refname):%(objectname):%(symref)']),
+    git(record.cwd,['rev-parse','--git-dir']),
+    git(record.sourceCwd,['config','--local','--get','core.hooksPath']).catch(()=>''),
+    metadataOnly?Promise.resolve(''):git(record.sourceCwd,['ls-files','--cached','--others','--exclude-standard','-z']),
+  ]);
+  if(refsRes.status==='rejected')throw refsRes.reason;
   const digest=createHash('sha256');
-  const references=(await git(['for-each-ref','--format=%(refname):%(objectname):%(symref)'])).split('\n');
+  const references=refsRes.value.split('\n');
   const lines=references.map(line=>line?line.split(':').slice(0,2).join(':'):''),allowed=[...declaredRefs],pins=new Map<string,{sha:string;error:string}>();
   // Sibling preparation and immutable delivery legitimately add common refs.
   // Exclude only exact ledger-bound values, never the whole Vane namespace.
@@ -48,7 +61,8 @@ export async function protectedGitDigest(record:WorkspaceRecord,declaredRefs:rea
     }
   }
   digest.update(lines.filter(line=>!allowed.some(ref=>line.startsWith(`${ref}:`))).join('\n'));
-  const gitDir=resolve(record.cwd,(await execute('git',['-c','core.hooksPath=','-c','core.fsmonitor=false','-c','gc.auto=0','-c','maintenance.auto=0','-C',record.cwd,'rev-parse','--git-dir'],{encoding:'utf8',windowsHide:true,timeout:30000,env:{...env,GIT_OPTIONAL_LOCKS:'0'}})).stdout.trim());
+  if(gitDirRes.status==='rejected')throw gitDirRes.reason;
+  const gitDir=resolve(record.cwd,gitDirRes.value.trim());
   async function metadata(directory:string,root:'common'|'copy'|undefined):Promise<void>{
     for(const name of (await readdir(directory)).sort()){
       if(root==='common'&&['objects','logs','worktrees'].includes(name)||root==='copy'&&['index','index.lock','logs'].includes(name))continue;
@@ -72,11 +86,25 @@ export async function protectedGitDigest(record:WorkspaceRecord,declaredRefs:rea
       if(stat.isDirectory())await hooks(path);else if(stat.isFile())digest.update(await readFile(path));else throw new Error('WORKSPACE_PROTECTED_METADATA_LINK');}
   }
   await hooks(join(record.commonDir,'hooks'));
-  const hookPath=(await git(['config','--local','--get','core.hooksPath']).catch(()=>'')).trim();if(hookPath)await hooks(resolve(record.sourceCwd,hookPath));
-  if(metadataOnly)return digest.digest('hex');
-  const paths=[...new Set((await git(['ls-files','--cached','--others','--exclude-standard','-z'])).split('\0'))].filter(Boolean).sort();
+  if(hookPathRes.status==='rejected')throw hookPathRes.reason;
+  const hookPath=hookPathRes.value.trim();if(hookPath)await hooks(resolve(record.sourceCwd,hookPath));
+  const metadataDigest=digest.copy().digest('hex');
+  if(metadataOnly)return {fullDigest:metadataDigest,metadataDigest};
+  if(lsFilesRes.status==='rejected')throw lsFilesRes.reason;
+  const paths=[...new Set(lsFilesRes.value.split('\0'))].filter(Boolean).sort();
   for(const path of paths){digest.update(path);try{const absolute=join(record.sourceCwd,path),stat=await lstat(absolute);if(!stat.isFile())throw new Error('WORKSPACE_PROTECTED_SOURCE_TYPE');digest.update(JSON.stringify([stat.mode,stat.nlink]));digest.update(await readFile(absolute));}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error;digest.update('missing');}}
-  return digest.digest('hex');
+  return {fullDigest:digest.digest('hex'),metadataDigest};
+}
+/** Low-level capture under the common-Git lock: detect protected main files/index,
+ * common configuration and user refs. This is cooperative detection, not a sandbox. */
+export async function protectedGitDigests(record:WorkspaceRecord,declaredRefs:readonly string[]=[],store?:RuntimeStore):Promise<ProtectedGitDigests>{
+  return captureProtectedGitDigests(record,declaredRefs,false,store);
+}
+/** Low-level capture under the common-Git lock: detect protected main files/index,
+ * common configuration and user refs. This is cooperative detection, not a sandbox. */
+export async function protectedGitDigest(record:WorkspaceRecord,declaredRefs:readonly string[]=[],metadataOnly=false,store?:RuntimeStore):Promise<string>{
+  const digests=await captureProtectedGitDigests(record,declaredRefs,metadataOnly,store);
+  return metadataOnly?digests.metadataDigest:digests.fullDigest;
 }
 interface ApprovedLaunch {readonly runnerId:string;readonly driverType:RunnerConfig['driverType'];readonly command:string;readonly args:readonly string[]}
 function sameArguments(left:readonly string[],right:readonly string[]):boolean {

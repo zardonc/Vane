@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { expect, test } from 'vitest';
-import { parseBlobs, readBlobs } from '../src/workspace/delivery-git.js';
+import { commitTreeSha, parseBlobs, parseTrees, readBlobs, readTrees } from '../src/workspace/delivery-git.js';
 import { DeliveryService } from '../src/workspace/delivery.js';
 
 const objectSha=(bytes:Buffer)=>createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
@@ -49,4 +49,52 @@ test('delivery batch parser rejects mismatched, missing, truncated and trailing 
     valid.subarray(0,valid.length-1),Buffer.concat([valid,Buffer.from('extra')]),
     Buffer.concat([header,Buffer.from([0,10,254]),Buffer.from('\n')]),
   ])expect(()=>parseBlobs(invalid,[file])).toThrow('DELIVERY_ARTIFACT_TAMPERED');
+});
+
+test.each(['sha1','sha256'])('delivery tree batch reads nested trees and rejects missing, wrong-type and invalid SHAs in a %s repository',async format=>{
+  const parent=resolve('target/issue-30/object-tests');mkdirSync(parent,{recursive:true});
+  const root=mkdtempSync(join(parent,'case-'));
+  const git=(args:string[],input?:Buffer)=>execFileSync('git',['-c','core.hooksPath=','-c','core.fsmonitor=false','-C',root,...args],{input,windowsHide:true});
+  try{
+    git(['init',`--object-format=${format}`]);
+    mkdirSync(join(root,'sub','deep'),{recursive:true});
+    writeFileSync(join(root,'top.txt'),'top');
+    writeFileSync(join(root,'sub','deep','nested.txt'),'nested');
+    git(['add','.']);
+    const rootTree=git(['write-tree']).toString().trim();
+    const subTrees=git(['ls-tree','-r','-t','-z',rootTree]).toString('utf8').split('\0').filter(Boolean)
+      .map(line=>line.slice(0,line.indexOf('\t')).split(' '))
+      .filter(parts=>parts[1]==='tree')
+      .map(parts=>parts[2]!);
+    const blobSha=git(['hash-object','-w','--stdin'],Buffer.from('top')).toString().trim();
+    await readTrees(root,[rootTree,...subTrees]);
+    await expect(readTrees(root,['0'.repeat(rootTree.length)])).rejects.toThrow('DELIVERY_ARTIFACT_TAMPERED');
+    await expect(readTrees(root,[blobSha])).rejects.toThrow('DELIVERY_ARTIFACT_TAMPERED');
+    await expect(readTrees(root,['not-a-sha'])).rejects.toThrow('DELIVERY_ARTIFACT_TAMPERED');
+  }finally{rmSync(root,{recursive:true,force:true});}
+});
+
+test('delivery tree batch parser and commitTreeSha reject tampered, wrong-type, truncated and malformed records',()=>{
+  const emptyTree=Buffer.alloc(0);
+  const sha=createHash('sha1').update(`tree ${emptyTree.length}\0`).update(emptyTree).digest('hex');
+  const valid=Buffer.from(`${sha} tree 0\n\n`);
+  expect(parseTrees(valid,[sha])).toEqual([emptyTree]);
+  for(const invalid of [
+    Buffer.from(`${sha} missing\n`),
+    Buffer.from(`${'0'.repeat(40)} tree 0\n\n`),
+    Buffer.from(`${sha} blob 0\n\n`),
+    Buffer.from(`${sha} tree 1\na\n`),
+    Buffer.from(`${sha} tree 0\n`),
+    Buffer.from(`${sha} tree 0\n\nextra`),
+  ])expect(()=>parseTrees(invalid,[sha])).toThrow('DELIVERY_ARTIFACT_TAMPERED');
+
+  expect(commitTreeSha(Buffer.from(`tree ${sha.toUpperCase()}\nauthor a\n`))).toBe(sha);
+  const sha256='a'.repeat(64);
+  expect(commitTreeSha(Buffer.from(`tree ${sha256}\n`))).toBe(sha256);
+  for(const bad of [
+    Buffer.from(''),
+    Buffer.from(`tree ${sha}`),
+    Buffer.from(`parent ${sha}\ntree ${sha}\n`),
+    Buffer.from('tree xyz\n'),
+  ])expect(()=>commitTreeSha(bad)).toThrow('DELIVERY_ARTIFACT_TAMPERED');
 });

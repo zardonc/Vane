@@ -263,9 +263,19 @@ export class WorkspaceService implements WorkspacePort {
     const record=this.get(id);if(!record)throw new Error('WORKSPACE_NOT_FOUND');return this.advance(record,!this.leases.has(id),signal);
   }
   private async preflight(source:string,commit:string,signal?:AbortSignal){
-    if((await git(source,['cat-file','-t',commit],signal)).trim()!=='commit')throw new Error('WORKSPACE_LOCAL_COMMIT_REQUIRED');
-    if((await optionalGit(source,['config','--get','core.sparseCheckout'],signal)).trim()==='true')throw new Error('WORKSPACE_DOWNGRADE_FILTER_OR_SPARSE');
-    const entries=(await git(source,['ls-tree','-r','-z',commit],signal)).split('\0').filter(Boolean);
+    const [typeRes,sparseRes,treeRes,grepRes,statusRes]=await Promise.allSettled([
+      git(source,['cat-file','-t',commit],signal),
+      optionalGit(source,['config','--get','core.sparseCheckout'],signal),
+      git(source,['ls-tree','-r','-z',commit],signal),
+      optionalGit(source,['grep','-I','-l','-z','-E','^version https://git-lfs.github.com/spec/v1$',commit],signal),
+      git(source,['status','--porcelain=v1','-z','--untracked-files=all'],signal),
+    ]);
+    if(typeRes.status==='rejected')throw typeRes.reason;
+    if(typeRes.value.trim()!=='commit')throw new Error('WORKSPACE_LOCAL_COMMIT_REQUIRED');
+    if(sparseRes.status==='rejected')throw sparseRes.reason;
+    if(sparseRes.value.trim()==='true')throw new Error('WORKSPACE_DOWNGRADE_FILTER_OR_SPARSE');
+    if(treeRes.status==='rejected')throw treeRes.reason;
+    const entries=treeRes.value.split('\0').filter(Boolean);
     if(entries.some(entry=>entry.startsWith('120000 ')||entry.startsWith('160000 ')))throw new Error('WORKSPACE_DOWNGRADE_LINK_OR_SUBMODULE');
     const paths=entries.map(entry=>entry.slice(entry.indexOf('\t')+1));
     for(let offset=0;offset<paths.length;offset+=100){
@@ -273,9 +283,11 @@ export class WorkspaceService implements WorkspacePort {
       for(let index=0;index+2<attributes.length;index+=3)
         if(['filter','working-tree-encoding'].includes(attributes[index+1]!)&&!['unset','unspecified'].includes(attributes[index+2]!))throw new Error('WORKSPACE_DOWNGRADE_LFS_OR_FILTER');
     }
-    const pointers=(await optionalGit(source,['grep','-I','-l','-z','-E','^version https://git-lfs.github.com/spec/v1$',commit],signal)).split('\0').filter(Boolean);
+    if(grepRes.status==='rejected')throw grepRes.reason;
+    const pointers=grepRes.value.split('\0').filter(Boolean);
     for(const pointer of pointers)if((await git(source,['show',pointer],signal)).startsWith('version https://git-lfs.github.com/spec/v1\n'))throw new Error('WORKSPACE_DOWNGRADE_LFS_OR_FILTER');
-    if((await git(source,['status','--porcelain=v1','-z','--untracked-files=all'],signal)).length)throw new Error('WORKSPACE_DOWNGRADE_DIRTY');
+    if(statusRes.status==='rejected')throw statusRes.reason;
+    if(statusRes.value.length)throw new Error('WORKSPACE_DOWNGRADE_DIRTY');
   }
   private async verifyEntity(record:WorkspaceRecord){
     this.current(record);
@@ -287,12 +299,24 @@ export class WorkspaceService implements WorkspacePort {
     if(!await exists(record.cwd))return false;
     await noLinks(record.cwd);const marker=join(record.cwd,'.git');
     if(!await exists(marker)||!(await lstat(marker)).isFile())throw new Error('WORKSPACE_UNKNOWN_DIRECTORY');
-    const common=await realpath(resolve(record.cwd,(await git(record.cwd,['rev-parse','--git-common-dir'],signal)).trim()));
-    if((await optionalGit(record.cwd,['symbolic-ref','--quiet','HEAD'],signal)).trim())throw new Error('WORKSPACE_USER_BRANCH_ATTACHED');
-    if(common!==record.commonDir||(await git(record.cwd,['rev-parse','HEAD'],signal)).trim()!==record.baselineSha)throw new Error('WORKSPACE_BACKLINK_OR_HEAD_CHANGED');
-    const inventory=await git(record.sourceCwd,['worktree','list','--porcelain','-z'],signal);
+    const [revRes,invRes]=await Promise.allSettled([
+      git(record.cwd,['rev-parse','--git-common-dir','--git-dir','HEAD','--symbolic-full-name','HEAD'],signal),
+      git(record.sourceCwd,['worktree','list','--porcelain','-z'],signal),
+    ]);
+    if(revRes.status==='rejected'){
+      if((await optionalGit(record.cwd,['symbolic-ref','--quiet','HEAD'],signal)).trim())throw new Error('WORKSPACE_USER_BRANCH_ATTACHED');
+      throw revRes.reason;
+    }
+    const lines=revRes.value.replace(/\r?\n$/,'').split(/\r?\n/);
+    if(lines.length!==4)throw new Error('WORKSPACE_BACKLINK_OR_HEAD_CHANGED');
+    const [rawCommon,rawGitDir,headSha,symbolicHead]=lines;
+    const common=await realpath(resolve(record.cwd,rawCommon!.trim()));
+    if(symbolicHead!.trim()!=='HEAD')throw new Error('WORKSPACE_USER_BRANCH_ATTACHED');
+    if(common!==record.commonDir||headSha!.trim()!==record.baselineSha)throw new Error('WORKSPACE_BACKLINK_OR_HEAD_CHANGED');
+    if(invRes.status==='rejected')throw invRes.reason;
+    const inventory=invRes.value;
     if(!inventory.split('\0').includes(`worktree ${record.cwd.replaceAll('\\','/')}`)&&!inventory.split('\0').includes(`worktree ${record.cwd}`))throw new Error('WORKSPACE_REGISTRATION_UNKNOWN');
-    const gitDir=await realpath(resolve(record.cwd,(await git(record.cwd,['rev-parse','--git-dir'],signal)).trim()));
+    const gitDir=await realpath(resolve(record.cwd,rawGitDir!.trim()));
     const backlink=(await readFile(join(gitDir,'gitdir'),'utf8')).trim();
     if(await realpath(backlink)!==await realpath(marker))throw new Error('WORKSPACE_BACKLINK_CHANGED');
     return true;
@@ -306,12 +330,18 @@ export class WorkspaceService implements WorkspacePort {
   private async verifyPins(record:WorkspaceRecord){
     const refs=[`refs/vane/baselines/${record.lastOpId}`,`refs/vane/runs/${record.id}`];
     for(const ref of refs)await noLinks(join(record.commonDir,ref));
-    const pins=(await git(record.sourceCwd,['for-each-ref','--format=%(refname):%(objectname):%(symref)',...refs])).split('\n');
+    const [pinsRes,typeRes]=await Promise.allSettled([
+      git(record.sourceCwd,['for-each-ref','--format=%(refname):%(objectname):%(symref)',...refs]),
+      git(record.sourceCwd,['cat-file','-t',record.baselineSha]),
+    ]);
+    if(pinsRes.status==='rejected')throw pinsRes.reason;
+    const pins=pinsRes.value.split('\n');
     for(const ref of refs){
       const matches=pins.filter(line=>line.startsWith(ref+':')),[,sha,symbolic]=matches[0]?.split(':')??[];
       if(matches.length!==1||sha!==record.baselineSha||symbolic)throw new Error('WORKSPACE_PIN_CHANGED');
     }
-    if((await git(record.sourceCwd,['cat-file','-t',record.baselineSha])).trim()!=='commit')throw new Error('WORKSPACE_PIN_UNREACHABLE');
+    if(typeRes.status==='rejected')throw typeRes.reason;
+    if(typeRes.value.trim()!=='commit')throw new Error('WORKSPACE_PIN_UNREACHABLE');
   }
   private async materialize(record:WorkspaceRecord,signal?:AbortSignal){
     // Refuse foreign/changed files at every partial checkout replay. Git hashes normalize supported EOLs.
