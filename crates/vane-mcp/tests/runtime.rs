@@ -61,7 +61,8 @@ fn root() -> PathBuf {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
-        ));
+        ))
+        .join("case");
     std::fs::create_dir_all(&root).unwrap();
     root.canonicalize().unwrap()
 }

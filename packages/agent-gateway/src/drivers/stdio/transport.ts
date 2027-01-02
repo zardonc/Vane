@@ -1,4 +1,5 @@
 import { execFile, fork } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { AnyMessage, Stream } from '@agentclientprotocol/sdk/unstable';
@@ -16,10 +17,13 @@ export interface StdioOptions {
   readonly timeoutMs?: number;
   /** Owned supervisor PID, for process-tree acceptance checks; no command/config data. */
   readonly onProcessStarted?: (pid: number) => void;
+  /** Optional explicit vane-mcp executable path for native Windows process inspection/termination. */
+  readonly nativeBinary?: string;
 }
 export type WireMessage = Record<string, unknown>;
 export function snapshotOptions<T extends StdioOptions>(options: T): T {
   if (options.timeoutMs !== undefined && (!Number.isSafeInteger(options.timeoutMs) || options.timeoutMs < 1 || options.timeoutMs > 60_000)) throw new Error('invalid_timeout');
+  if (options.nativeBinary !== undefined && !options.nativeBinary.trim()) throw new Error('invalid_native_binary');
   return Object.freeze({ ...options, ...(options.args ? { args: Object.freeze([...options.args]) } : {}), ...(options.env ? { env: Object.freeze({ ...options.env }) } : {}),
     ...(options.owned?{owned:Object.freeze({platform:options.owned.platform,request:Object.freeze(structuredClone(options.owned.request))})}:{}) });
 }
@@ -51,8 +55,10 @@ export class StdioTransport {
   private windowsCapturedRoot: number | undefined;
   private windowsTerminationUncertain = false;
   private windowsInspectionPending = false;
+  private readonly nativeBinary?: string;
 
   constructor(options: StdioOptions, cwd: string) {
+    if (options.nativeBinary !== undefined) this.nativeBinary = options.nativeBinary;
     this.failure = new Promise((resolve) => { this.failResolve = resolve; });
     this.stream = {
       readable: new ReadableStream<AnyMessage>({ start: (controller) => { this.controller = controller; }, cancel: () => this.close() }),
@@ -250,33 +256,46 @@ export class StdioTransport {
     }
     return births;
   }
+  private windowsProcessHelper(): string | undefined {
+    if (this.nativeBinary !== undefined) return this.nativeBinary;
+    if (process.env.VANE_NATIVE_BINARY) return process.env.VANE_NATIVE_BINARY;
+    const candidate = fileURLToPath(new URL('../../../../../target/debug/vane-mcp.exe', import.meta.url));
+    return existsSync(candidate) ? candidate : undefined;
+  }
   private async terminateWindowsOwned(ids: readonly number[]): Promise<void> {
     // Bind a process handle before checking its birth. Kill() reuses that
     // handle, so a concurrent PID replacement cannot become the target.
     // Kill(true) stops each parent before discovering its descendants, checking
     // their births through pinned handles, including children born after capture.
-    const members = ids.map(pid => {
+    const specs = ids.map(pid => {
       const birth = this.windowsBirths?.get(pid);
       if (!birth) throw new Error('cleanup_inspection_failed');
-      return `@{Id=${pid};Birth=[long]${birth}}`;
-    }).join(',');
+      return { pid, birth };
+    });
     const previouslyUncertain = this.windowsTerminationUncertain;
     // Set before starting OS work, including races with the stop deadline.
     // Only acknowledged traversal completion can restore previous certainty.
     this.windowsTerminationUncertain = true;
     try {
-      const { stderr } = await promisify(execFile)('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command',
-        `$ErrorActionPreference='Stop'; $handles=@(); try { foreach ($member in @(${members})) { `
-        + `$p=$null; try { $p=[Diagnostics.Process]::GetProcessById($member.Id) } `
-        + `catch { if ($_.Exception.GetBaseException() -is [ArgumentException]) { continue }; throw }; `
-        + `try { $null=$p.SafeHandle; if ($p.HasExited) { $p.Dispose(); continue }; `
-        + `$ticks=$p.StartTime.ToUniversalTime().Ticks; `
-        + `if (($ticks-($ticks % 10)) -ne $member.Birth) { $p.Dispose(); continue }; $handles+=$p `
-        + `} catch { $p.Dispose(); throw } }; foreach ($p in $handles) { if (!$p.HasExited) { $p.Kill($true) } } `
-        // A handled missing-process exception can leave PowerShell's last
-        // command status false. Acknowledge only a completed traversal.
-        + `} finally { foreach ($p in $handles) { $p.Dispose() } }; exit 0`],
-      { windowsHide: true, timeout: 2500, maxBuffer: 1_048_576 });
+      const helper = this.windowsProcessHelper();
+      const { stderr } = helper
+        ? await promisify(execFile)(helper, ['process', 'terminate', ...specs.map(({ pid, birth }) => `${pid}:${birth}`)],
+          { windowsHide: true, timeout: 2500, maxBuffer: 1_048_576 })
+        : await (() => {
+          const members = specs.map(({ pid, birth }) => `@{Id=${pid};Birth=[long]${birth}}`).join(',');
+          return promisify(execFile)('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command',
+            `$ErrorActionPreference='Stop'; $handles=@(); try { foreach ($member in @(${members})) { `
+            + `$p=$null; try { $p=[Diagnostics.Process]::GetProcessById($member.Id) } `
+            + `catch { if ($_.Exception.GetBaseException() -is [ArgumentException]) { continue }; throw }; `
+            + `try { $null=$p.SafeHandle; if ($p.HasExited) { $p.Dispose(); continue }; `
+            + `$ticks=$p.StartTime.ToUniversalTime().Ticks; `
+            + `if (($ticks-($ticks % 10)) -ne $member.Birth) { $p.Dispose(); continue }; $handles+=$p `
+            + `} catch { $p.Dispose(); throw } }; foreach ($p in $handles) { if (!$p.HasExited) { $p.Kill($true) } } `
+            // A handled missing-process exception can leave PowerShell's last
+            // command status false. Acknowledge only a completed traversal.
+            + `} finally { foreach ($p in $handles) { $p.Dispose() } }; exit 0`],
+          { windowsHide: true, timeout: 2500, maxBuffer: 1_048_576 });
+        })();
       if (stderr.trim()) throw new Error('cleanup_failed');
       this.windowsTerminationUncertain = previouslyUncertain;
     } catch {
@@ -298,26 +317,35 @@ export class StdioTransport {
     let reason = 'query';
     try {
       if (!ids.length || ids.some(pid => !Number.isSafeInteger(pid) || pid < 1)) throw new Error();
-      // Enumerate only the captured cohort. A full Win32_Process scan also
-      // fetches unrelated providers and can exhaust the fixed CIM deadline.
-      // Discover each generation before killing the still-live supervisor;
-      // this is a new OS query on every inspection, never a retained snapshot.
-      const projection = `ProcessId,ParentProcessId,@{Name='CreationTicks';Expression={ if ($null -ne $_.CreationDate) { $_.CreationDate.ToUniversalTime().Ticks.ToString() } }}`;
-      const filter = ids.map(pid => `ProcessId=${pid}`).join(' OR ');
-      const collect = inventory === 'ids'
-        ? `Get-CimInstance Win32_Process -Filter '${filter}' | Select-Object ${projection} | Select-Object ProcessId,CreationTicks`
-        : `$pending=@(${ids.join(',')}); $seen=@{}; $rows=@(); while ($pending.Count -gt 0) { `
-          + `$filter=($pending | ForEach-Object { 'ProcessId='+$_+' OR ParentProcessId='+$_ }) -join ' OR '; `
-          + `$found=@(Get-CimInstance Win32_Process -Filter $filter | Select-Object ${projection}); $pending=@(); `
-          + `foreach ($row in $found) { if ($seen.ContainsKey($row.ProcessId) -and $seen[$row.ProcessId] -ne $row.CreationTicks) { throw 'generation_changed' } }; `
-          + `foreach ($row in $found) { if (@(${ids.join(',')}) -contains $row.ProcessId) { $seen[$row.ProcessId]=$row.CreationTicks } }; `
-          + `foreach ($row in $found) { if (!$row.CreationTicks) { throw 'missing_identity' }; `
-          + `if (!($rows.ProcessId -contains $row.ProcessId) -and ($seen.ContainsKey($row.ProcessId) `
-          + `-or ($seen.ContainsKey($row.ParentProcessId) -and [long]$row.CreationTicks -ge [long]$seen[$row.ParentProcessId]))) { `
-          + `$seen[$row.ProcessId]=$row.CreationTicks; $rows+=$row; $pending+=$row.ProcessId } } }; $rows`;
-      const { stdout, stderr } = await promisify(execFile)('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command',
-        `$ErrorActionPreference = "Stop"; ConvertTo-Json -Compress -InputObject @(${collect})`],
-      { windowsHide: true, timeout: 2500, maxBuffer: 1_048_576 });
+      const helper = this.windowsProcessHelper();
+      const { stdout, stderr } = await (helper
+        ? (() => {
+          if (inventory === 'tree' && ids.length !== 1) throw new Error();
+          return promisify(execFile)(helper, ['process', inventory, ...ids.map(String)],
+            { windowsHide: true, timeout: 2500, maxBuffer: 1_048_576 });
+        })()
+        : (() => {
+          // Enumerate only the captured cohort. A full Win32_Process scan also
+          // fetches unrelated providers and can exhaust the fixed CIM deadline.
+          // Discover each generation before killing the still-live supervisor;
+          // this is a new OS query on every inspection, never a retained snapshot.
+          const projection = `ProcessId,ParentProcessId,@{Name='CreationTicks';Expression={ if ($null -ne $_.CreationDate) { $_.CreationDate.ToUniversalTime().Ticks.ToString() } }}`;
+          const filter = ids.map(pid => `ProcessId=${pid}`).join(' OR ');
+          const collect = inventory === 'ids'
+            ? `Get-CimInstance Win32_Process -Filter '${filter}' | Select-Object ${projection} | Select-Object ProcessId,CreationTicks`
+            : `$pending=@(${ids.join(',')}); $seen=@{}; $rows=@(); while ($pending.Count -gt 0) { `
+              + `$filter=($pending | ForEach-Object { 'ProcessId='+$_+' OR ParentProcessId='+$_ }) -join ' OR '; `
+              + `$found=@(Get-CimInstance Win32_Process -Filter $filter | Select-Object ${projection}); $pending=@(); `
+              + `foreach ($row in $found) { if ($seen.ContainsKey($row.ProcessId) -and $seen[$row.ProcessId] -ne $row.CreationTicks) { throw 'generation_changed' } }; `
+              + `foreach ($row in $found) { if (@(${ids.join(',')}) -contains $row.ProcessId) { $seen[$row.ProcessId]=$row.CreationTicks } }; `
+              + `foreach ($row in $found) { if (!$row.CreationTicks) { throw 'missing_identity' }; `
+              + `if (!($rows.ProcessId -contains $row.ProcessId) -and ($seen.ContainsKey($row.ProcessId) `
+              + `-or ($seen.ContainsKey($row.ParentProcessId) -and [long]$row.CreationTicks -ge [long]$seen[$row.ParentProcessId]))) { `
+              + `$seen[$row.ProcessId]=$row.CreationTicks; $rows+=$row; $pending+=$row.ProcessId } } }; $rows`;
+          return promisify(execFile)('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command',
+            `$ErrorActionPreference = "Stop"; ConvertTo-Json -Compress -InputObject @(${collect})`],
+          { windowsHide: true, timeout: 2500, maxBuffer: 1_048_576 });
+        })());
       reason = 'stderr';
       if (stderr.trim()) throw new Error();
       reason = 'json';

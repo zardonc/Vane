@@ -1,6 +1,7 @@
 mod fault;
 mod locks;
 mod platform;
+mod process;
 mod runtime;
 
 use locks::{Acquire, Attempt, HeldLock};
@@ -64,10 +65,14 @@ fn acquired(lock: &HeldLock) -> io::Result<()> {
     )
 }
 fn run() -> io::Result<()> {
-    if std::env::args().skip(1).collect::<Vec<_>>() == ["runtime"] {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["runtime"] {
         return runtime::run();
     }
-    if std::env::args().skip(1).collect::<Vec<_>>() != ["lock"] {
+    if args.first().map(String::as_str) == Some("process") {
+        return process::run(&args[1..]);
+    }
+    if args != ["lock"] {
         return error("", "usage_vane_mcp_lock_stdin_json", None);
     }
     let (send, receive) = mpsc::sync_channel(32);

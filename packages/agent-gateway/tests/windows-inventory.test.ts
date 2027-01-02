@@ -16,7 +16,7 @@ vi.mock('node:child_process', async () => {
     value: async (file: string, args: readonly string[], options: {
       windowsHide: boolean; timeout: number; maxBuffer: number;
     }) => {
-      const selected = !query.fallbackOnly || args.some(arg => arg.includes('Select-Object ProcessId,CreationTicks'));
+      const selected = !query.fallbackOnly || args.some(arg => arg.includes('Select-Object ProcessId,CreationTicks')) || (args[0] === 'process' && args[1] === 'ids');
       const mode = query.mode, pause = query.pauseNext; query.pauseNext = undefined;
       if(pause){pause.started();await pause.released;}
       if (selected && mode === 'stderr') {
@@ -24,7 +24,7 @@ vi.mock('node:child_process', async () => {
       }
       if (selected && mode === 'empty') return { stdout: '[]\r\n', stderr: '' };
       const command = selected && mode === 'query_failure'
-        ? args.map(arg => arg.replace('Get-CimInstance Win32_Process', 'Get-CimInstance VaneReviewMissingClass'))
+        ? (args[0] === 'process' ? ['process', 'invalid-query'] : args.map(arg => arg.replace('Get-CimInstance Win32_Process', 'Get-CimInstance VaneReviewMissingClass')))
         : args;
       return execute(file, command, options);
     },

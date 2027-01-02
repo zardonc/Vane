@@ -11,20 +11,35 @@ vi.mock('node:child_process', async () => {
   const execFile = vi.fn(actual.execFile);
   Object.defineProperty(execFile, promisify.custom, {
     value: async (file: string, args: readonly string[], options: object) => {
-      if (interruption.beforeTraversal && args.some(arg => arg.includes('$p.Kill($true)'))) {
+      const isTerminate = args.some(arg => arg.includes('$p.Kill($true)')) || (args[0] === 'process' && args[1] === 'terminate');
+      if (interruption.beforeTraversal && isTerminate) {
         interruption.beforeTraversal = false;
         throw new Error('failed_before_tree_traversal');
       }
-      if (interruption.absentCohort && args.some(arg => arg.includes('$p.Kill($true)'))) {
+      if (interruption.absentCohort && isTerminate) {
         interruption.absentCohort = false;
         // A confirmed absent old cohort makes a retry a successful no-op.
         return { stdout: '', stderr: '' };
       }
-      if (interruption.nextTraversal && args.some(arg => arg.includes('$p.Kill($true)'))) {
+      if (interruption.nextTraversal && isTerminate) {
         interruption.nextTraversal = false;
-        // Drive the real handle-bound termination, then interrupt before the
-        // recursive descendant visit. The captured cohort really exits.
-        await execute(file, args.map(arg => arg.replace('$p.Kill($true)', '$p.Kill()')), options);
+        if (args[0] === 'process' && args[1] === 'terminate') {
+          const pids = args.slice(2).map(spec => Number(spec.split(':')[0])).filter(pid => Number.isSafeInteger(pid) && pid > 0);
+          for (const pid of pids) {
+            try { process.kill(pid, 'SIGKILL'); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error; }
+          }
+          const deadline = Date.now() + 2000;
+          for (const pid of pids) {
+            while (Date.now() < deadline) {
+              try { process.kill(pid, 0); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ESRCH') break; throw error; }
+              await new Promise<void>(done => setTimeout(done, 10));
+            }
+          }
+        } else {
+          // Drive the real handle-bound termination, then interrupt before the
+          // recursive descendant visit. The captured cohort really exits.
+          await execute(file, args.map(arg => arg.replace('$p.Kill($true)', '$p.Kill()')), options);
+        }
         throw Object.assign(new Error('interrupted_tree_traversal'), { killed: true });
       }
       return execute(file, args, options);

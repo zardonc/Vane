@@ -177,3 +177,24 @@ test.skipIf(process.platform !== 'win32')('Windows stdio acknowledges completed 
     await closed;
   }
 });
+
+test.skipIf(process.platform !== 'win32')('Windows stdio fails closed when an explicit nativeBinary does not exist', async () => {
+  const transport = new StdioTransport({
+    command: process.execPath,
+    args: ['-e', 'process.stdout.write(JSON.stringify({method:"ready",params:{}})+"\\n");setInterval(()=>{},1000)'],
+    nativeBinary: 'C:\\vane-missing-native-helper\\vane-mcp.exe',
+  }, process.cwd());
+  const cleaner = Object.create(StdioTransport.prototype) as Reader;
+  const input = transport.stream.readable.getReader();
+  let owned: number[] = [];
+  try {
+    expect((await input.read()).value).toMatchObject({ method: 'ready' });
+    owned = await cleaner.windowsTree(transport.processId!);
+    await expect(transport.close()).rejects.toThrow('cleanup_inspection_failed');
+    process.kill(transport.processId!, 0);
+    await expect(transport.send({ method: 'must_remain_fenced' })).rejects.toThrow('transport_closed');
+  } finally {
+    if (owned.length) await cleaner.terminateWindowsOwned(owned).catch(() => {});
+    input.releaseLock();
+  }
+});

@@ -125,12 +125,13 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
         ? JSON.parse(readFileSync(runner.command[0],'utf8')) as ReplayStep[] : []);
       if(runner.driverType==='codex_app_server')return new CodexAppServerDriver({command:runner.command[0]??'codex',
         args:runner.command.length>1?runner.command.slice(1):['app-server'],sandbox:owned?'workspace-write':'read-only',approvalPolicy:'never',
+        nativeBinary:options.nativeBinary,
         ...(owned?{owned}:{}),env:{...taskCredentials.get(task.id)?.env,...ownedRequest?.env},
         vaneMcp:{url:`${origin}/mcp`,bearerTokenEnvironment:'VANE_SESSION_TOKEN',bridge:{command:process.execPath,
           args:import.meta.url.endsWith('.ts')?['--import',new URL('../../../node_modules/tsx/dist/loader.mjs',import.meta.url).href,fileURLToPath(new URL('./bridge.ts',import.meta.url))]:[fileURLToPath(new URL('./bridge.js',import.meta.url))],
           env:taskCredentials.get(task.id)?.env??{}}},
         ...(runner.defaultModel?{model:runner.defaultModel}:{})});
-      if(runner.driverType==='acp')return new AcpDriver({command:runner.command[0]??'agent',args:runner.command.slice(1),env:taskCredentials.get(task.id)?.env??{},
+      if(runner.driverType==='acp')return new AcpDriver({command:runner.command[0]??'agent',args:runner.command.slice(1),nativeBinary:options.nativeBinary,env:taskCredentials.get(task.id)?.env??{},
         vaneMcp:{url:`${origin}/mcp`,bearerTokenEnvironment:'VANE_SESSION_TOKEN',bridge:{command:process.execPath,
           args:import.meta.url.endsWith('.ts')?['--import',new URL('../../../node_modules/tsx/dist/loader.mjs',import.meta.url).href,fileURLToPath(new URL('./bridge.ts',import.meta.url))]:[fileURLToPath(new URL('./bridge.js',import.meta.url))],
           env:taskCredentials.get(task.id)?.env??{}}}});
@@ -174,7 +175,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       createTaskRoutes({dataDir,tasks,projects,workspaces},credentials),
       createRunnerRoutes(registry,credentials),
       createProposalRoutes({ledger,projects,proposals},{credentials,projectAccess,proposalAccess}),
-      createProjectRoutes(projects,proposals,{credentials,projectAccess,sourceCwd},{invoke,observations,notify}),
+      createProjectRoutes(projects,proposals,{credentials,projectAccess,sourceCwd},{invoke,observations,notify},options.nativeBinary),
     ];
     const server = createServer((request, response) => {
       pending++; lastActivity = Date.now(); response.once('close', () => { pending--; lastActivity = Date.now(); });

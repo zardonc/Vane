@@ -31,7 +31,7 @@ test.skipIf(!supported)('owned stdio retries a conflicting native stop without d
     expect(JSON.parse(await readFile(join(root,'owner.json'),'utf8'))).toMatchObject({ writerStopped: true });
   } finally { await transport.close(); reader.releaseLock(); }
 });
-async function fixture(){const parent=resolve('target/issue-27/ts-fixtures');await mkdir(parent,{recursive:true});return mkdtemp(join(parent,'runtime-'));}
+async function fixture(){const parent=resolve('target/issue-27/ts-fixtures');await mkdir(parent,{recursive:true});const run=await mkdtemp(join(parent,'runtime-'));const dir=join(run,'workspace');await mkdir(dir);return dir;}
 async function barrier(path:string){const end=Date.now()+5000;while(true){try{await access(path);return;}catch{if(Date.now()>=end)throw new Error('fixture_barrier_timeout');await new Promise(resolve=>setTimeout(resolve,10));}}}
 const providerScript=`
 const fs=require('node:fs'),net=require('node:net'),readline=require('node:readline');

@@ -25,7 +25,7 @@ function doctorLaunch(file:string,action:'--version'|'app-server',env:NodeJS.Pro
   }
   return {command:file,args:[action],env};
 }
-export async function diagnose(cwd: string) {
+export async function diagnose(cwd: string, nativeBinary?: string) {
   const path = await loginPath();
   const env={...process.env};
   if(process.platform==='win32')for(const key of Object.keys(env))if(key.toUpperCase()==='PATH')delete env[key];
@@ -40,7 +40,7 @@ export async function diagnose(cwd: string) {
     authenticate: async () => ({ status: 'unknown', guidance: 'Use the installed CLI login command; handshake readiness is shown separately.' }),
     handshake: async file => {
       // Only Codex's documented native handshake is invoked. No prompt or script execution.
-      const driver = new CodexAppServerDriver({ ...doctorLaunch(file,'app-server',env), timeoutMs: 3000 });
+      const driver = new CodexAppServerDriver({ ...doctorLaunch(file,'app-server',env), ...(nativeBinary ? { nativeBinary } : {}), timeoutMs: 3000 });
       const session = await driver.startSession({ taskId: 'doctor', runnerId: 'doctor', cwd });
       await driver.closeSession(session);
       return { status: 'ok', guidance: 'Native handshake passed; authentication remains independently unverified.' };
