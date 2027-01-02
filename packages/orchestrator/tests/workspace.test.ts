@@ -290,6 +290,8 @@ test('W12 Setup cannot make a ready workspace with mutable dependencies linked t
 test('W12 active local attributes downgrade before Git can execute an unapproved clean filter',async()=>{
   const f=fixture();writeFileSync(join(f.source,'.git','info','attributes'),'hello.txt filter=unapproved\n');
   f.git('config','filter.unapproved.clean',`node -e "require('fs').writeFileSync('filter-executed','bad');process.stdin.pipe(process.stdout)"`);
+  // Dirty the tracked file so Git cannot skip filter evaluation via stat-cache certainty.
+  writeFileSync(join(f.source,'hello.txt'),'modified baseline\n');
   const service=new WorkspaceService(f.store,{locks:f.locks});
   try{await expect(service.prepare(f.request)).rejects.toThrow('WORKSPACE_DOWNGRADE_LFS_OR_FILTER');expect(existsSync(join(f.source,'filter-executed'))).toBe(false);}
   finally{await service.close();f.close();}

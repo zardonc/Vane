@@ -263,12 +263,10 @@ export class WorkspaceService implements WorkspacePort {
     const record=this.get(id);if(!record)throw new Error('WORKSPACE_NOT_FOUND');return this.advance(record,!this.leases.has(id),signal);
   }
   private async preflight(source:string,commit:string,signal?:AbortSignal){
-    const [typeRes,sparseRes,treeRes,grepRes,statusRes]=await Promise.allSettled([
+    const [typeRes,sparseRes,treeRes]=await Promise.allSettled([
       git(source,['cat-file','-t',commit],signal),
       optionalGit(source,['config','--get','core.sparseCheckout'],signal),
       git(source,['ls-tree','-r','-z',commit],signal),
-      optionalGit(source,['grep','-I','-l','-z','-E','^version https://git-lfs.github.com/spec/v1$',commit],signal),
-      git(source,['status','--porcelain=v1','-z','--untracked-files=all'],signal),
     ]);
     if(typeRes.status==='rejected')throw typeRes.reason;
     if(typeRes.value.trim()!=='commit')throw new Error('WORKSPACE_LOCAL_COMMIT_REQUIRED');
@@ -283,6 +281,11 @@ export class WorkspaceService implements WorkspacePort {
       for(let index=0;index+2<attributes.length;index+=3)
         if(['filter','working-tree-encoding'].includes(attributes[index+1]!)&&!['unset','unspecified'].includes(attributes[index+2]!))throw new Error('WORKSPACE_DOWNGRADE_LFS_OR_FILTER');
     }
+    // Only inspect working-tree status and LFS content after check-attr rejects active filters.
+    const [grepRes,statusRes]=await Promise.allSettled([
+      optionalGit(source,['grep','-I','-l','-z','-E','^version https://git-lfs.github.com/spec/v1$',commit],signal),
+      git(source,['status','--porcelain=v1','-z','--untracked-files=all'],signal),
+    ]);
     if(grepRes.status==='rejected')throw grepRes.reason;
     const pointers=grepRes.value.split('\0').filter(Boolean);
     for(const pointer of pointers)if((await git(source,['show',pointer],signal)).startsWith('version https://git-lfs.github.com/spec/v1\n'))throw new Error('WORKSPACE_DOWNGRADE_LFS_OR_FILTER');
