@@ -3,7 +3,7 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     environment: 'node',
-    include: ['packages/*/src/**/*.test.ts', 'packages/*/tests/**/*.test.ts', 'apps/*/src/**/*.test.ts'],
+    include: ['packages/*/src/**/*.test.ts', 'packages/*/tests/**/*.test.ts', 'apps/*/src/**/*.test.ts', 'apps/*/tests/**/*.test.ts'],
     testTimeout: 60_000,
     projects: [
       {
@@ -11,7 +11,7 @@ export default defineConfig({
           name: 'correctness',
           environment: 'node',
           testTimeout: 60_000,
-          include: ['packages/*/src/**/*.test.ts', 'packages/*/tests/**/*.test.ts', 'apps/*/src/**/*.test.ts'],
+          include: ['packages/*/src/**/*.test.ts', 'packages/*/tests/**/*.test.ts', 'apps/*/src/**/*.test.ts', 'apps/*/tests/**/*.test.ts'],
           exclude: ['packages/knowledge-factory/tests/freshness.test.ts', '**/node_modules/**'],
           // Each worker launches real supervisor/provider trees and CIM probes.
           // Bound cross-worker Windows contention without weakening stop deadlines

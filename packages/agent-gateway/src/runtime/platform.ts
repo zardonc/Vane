@@ -1,4 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
+import { stdioLaunchDigest, stdioLaunchEnvironment } from './stdio-launch.js';
 import { sameExecutionIdentity,isExecutionIdentity, type AgentDriver, type ExecutionIdentity, type NormalizedAgentEvent, type TurnHandle } from '../driver/contracts.js';
 
 export interface ProcessIdentity { readonly pid:number; readonly birth:string; readonly bootId:string }
@@ -7,8 +10,8 @@ export interface RuntimeStart {
   readonly recordPath:string; readonly command:string; readonly args?:readonly string[]; readonly cwd:string;
   readonly env?:Readonly<Record<string,string>>; readonly mode:'cooperative'|'os_sandbox';
   readonly cliTemporaryPaths?:readonly string[]; readonly gitMetadataPaths?:readonly string[]; readonly outputPath?:string;
-  /** Engineering exercises system primitives; it never authorizes a production write task. */
-  readonly purpose:'engineering';
+  /** Code writes additionally require trusted host authorization; native evidence alone never grants it. */
+  readonly purpose:'engineering'|'code_write';
   readonly executionIdentity:ExecutionIdentity;
   /** The selected CLI's declared staging dependencies; absence remains unknown. */
   readonly cliGitDependencies?:{readonly gitAdd:boolean;readonly gitCommit:boolean;readonly indexLock:boolean};
@@ -37,6 +40,8 @@ export interface OwnedRuntime {
 }
 export interface RuntimePlatformPort {
   start(request:RuntimeStart):Promise<OwnedRuntime>;
+  /** Authorize the provider, then adapt it through the fixed native stdio supervisor. */
+  startStdio?(request:RuntimeStart,channel:{readonly port:number;readonly token:string}):Promise<OwnedRuntime>;
   capabilities():Promise<RuntimeEvidence>;
   reconcile(request:{readonly recordPath:string;readonly ownerIncarnation:string;readonly workspaceId:string}):Promise<RuntimeEvidence>;
 }
@@ -100,13 +105,28 @@ class Peer {
   }
 }
 
-/** Single vane-mcp executable. No scheduling, sandbox or R09 approval is inferred. */
+/** Single vane-mcp executable. A trusted dispatch callback gates code writes; no sandbox or R09 approval is inferred. */
 export class NativeRuntimePlatform implements RuntimePlatformPort {
   private readonly knownWorkspaceRoots:readonly string[];
-  constructor(private readonly binary:string,knownWorkspaceRoots:readonly string[]=[]) {this.knownWorkspaceRoots=Object.freeze([...knownWorkspaceRoots]);}
+  constructor(private readonly binary:string,knownWorkspaceRoots:readonly string[]=[],private readonly authorizeCodeWrite?:(request:RuntimeStart)=>Promise<boolean>) {this.knownWorkspaceRoots=Object.freeze([...knownWorkspaceRoots]);}
   async start(input:RuntimeStart):Promise<OwnedRuntime> {
     const request=freezeRuntime(structuredClone({...input,discoveryRoots:[...this.knownWorkspaceRoots,...(input.discoveryRoots??[])]}));
-    if(request.purpose!=='engineering')throw new Error('CODE_WRITE_DISABLED');
+    if(request.purpose!=='engineering'&&(request.purpose!=='code_write'||!await this.authorizeCodeWrite?.(request)))throw new Error('CODE_WRITE_DISABLED');
+    return this.startNative(request);
+  }
+  async startStdio(input:RuntimeStart,channel:{readonly port:number;readonly token:string}):Promise<OwnedRuntime> {
+    const request=freezeRuntime(structuredClone({...input,discoveryRoots:[...this.knownWorkspaceRoots,...(input.discoveryRoots??[])]}));
+    if(request.purpose!=='engineering'&&(request.purpose!=='code_write'||!await this.authorizeCodeWrite?.(request)))throw new Error('CODE_WRITE_DISABLED');
+    if(!Number.isSafeInteger(channel.port)||channel.port<1||channel.port>65535||!channel.token)throw new Error('OWNED_STDIO_CHANNEL_INVALID');
+    const source=import.meta.url.endsWith('.ts');
+    const env=stdioLaunchEnvironment(request.env);
+    const native=freezeRuntime({...request,command:process.execPath,
+      args:[...(source?['--import',pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href]:[]),fileURLToPath(new URL(`../drivers/stdio/supervisor.${source?'ts':'js'}`,import.meta.url))],
+      env:{...env,VANE_OWNED_STDIO_PORT:String(channel.port),VANE_OWNED_STDIO_TOKEN:channel.token,
+        VANE_OWNED_STDIO_LAUNCH_SHA256:stdioLaunchDigest(request.command,request.args??[],request.cwd,env)}});
+    return this.startNative(native);
+  }
+  private async startNative(request:RuntimeStart):Promise<OwnedRuntime> {
     if(!isExecutionIdentity(request.executionIdentity))throw new Error('EXECUTION_IDENTITY_REQUIRED');
     const {purpose,...native}=request;void purpose;
     const peer=new Peer(this.binary);

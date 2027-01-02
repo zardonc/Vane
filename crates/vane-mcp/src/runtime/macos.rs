@@ -1,8 +1,11 @@
 //! macOS group control is cooperative, never an OS sandbox. Real-host evidence is required.
+use super::macos_diagnostics::{ProofState, Stage, StopProof, at, stop_proof};
+use super::stop_observation::SignalFailure;
 use super::{ProcessIdentity, Start, invalid};
 use std::ffi::{CString, c_char, c_int, c_void};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::ExitStatusExt;
 use std::ptr::null_mut;
 #[repr(C)]
 #[derive(Default)]
@@ -42,6 +45,7 @@ unsafe extern "C" {
     fn proc_listpids(kind: u32, info: u32, buffer: *mut c_void, size: c_int) -> c_int;
 }
 unsafe extern "C" {
+    fn __error() -> *mut c_int;
     fn sysctlbyname(
         name: *const c_char,
         old: *mut c_void,
@@ -91,16 +95,20 @@ fn info(pid: u32) -> io::Result<BsdInfo> {
         proc_pidinfo(
             pid as i32,
             3,
-            0,
+            // PROC_PIDTBSDINFO's nonzero argument includes zombies. Their
+            // start time still has to match: ESRCH alone is not stop evidence.
+            // xnu/bsd/kern/proc_info.c: proc_pidinfo's findzomb branch.
+            1,
             (&mut info as *mut BsdInfo).cast(),
             size as i32,
         )
     } != size as i32
     {
-        return Err(io::Error::last_os_error());
+        return at(Stage::PidInfo, Err(io::Error::last_os_error()));
     }
     Ok(info)
 }
+
 fn boot_id() -> io::Result<String> {
     let mut boot = Timeval { sec: 0, usec: 0 };
     let mut size = std::mem::size_of::<Timeval>();
@@ -114,7 +122,7 @@ fn boot_id() -> io::Result<String> {
         )
     } != 0
     {
-        return Err(io::Error::last_os_error());
+        return at(Stage::BootIdentity, Err(io::Error::last_os_error()));
     }
     if size != std::mem::size_of::<Timeval>() || boot.sec <= 0 {
         return Err(invalid("boot_identity_unknown"));
@@ -129,26 +137,37 @@ pub fn identity(pid: u32) -> io::Result<ProcessIdentity> {
         boot_id: boot_id()?,
     })
 }
-pub fn has_exited(expected: &ProcessIdentity) -> io::Result<bool> {
+pub fn observe(expected: &ProcessIdentity) -> io::Result<super::ProcessObservation> {
     if boot_id()? != expected.boot_id {
         return Err(invalid("boot_identity_changed"));
     }
     match info(expected.pid) {
         Ok(current) => {
             if format!("{}:{}", current.start_sec, current.start_usec) != expected.birth {
-                return Err(invalid("process_identity_changed"));
+                return Ok(super::ProcessObservation::IdentityReplaced);
             }
-            Ok(current.status == 5)
+            Ok(if current.status == 5 {
+                super::ProcessObservation::Exited
+            } else {
+                super::ProcessObservation::Running
+            })
         }
         Err(error) => {
             if unsafe { kill(expected.pid as i32, 0) } != 0
                 && io::Error::last_os_error().raw_os_error() == Some(3)
             {
-                Ok(true)
+                Ok(super::ProcessObservation::Exited)
             } else {
                 Err(error)
             }
         }
+    }
+}
+pub fn has_exited(expected: &ProcessIdentity) -> io::Result<bool> {
+    match observe(expected)? {
+        super::ProcessObservation::Exited => Ok(true),
+        super::ProcessObservation::Running => Ok(false),
+        super::ProcessObservation::IdentityReplaced => Err(invalid("process_identity_changed")),
     }
 }
 struct Attr(*mut c_void);
@@ -179,8 +198,9 @@ pub struct Owned {
     birth: ProcessIdentity,
     released: bool,
     reaped: std::cell::Cell<bool>,
-    exit_status: std::cell::Cell<Option<u32>>,
+    exit_status: std::cell::Cell<Option<std::process::ExitStatus>>,
     known: std::cell::RefCell<Vec<ProcessIdentity>>,
+    diagnose_stop: std::cell::Cell<bool>,
 }
 impl Owned {
     pub fn launch(request: &Start) -> io::Result<Self> {
@@ -266,6 +286,7 @@ impl Owned {
                 pid: pid as u32,
                 birth,
                 released: false,
+                diagnose_stop: std::cell::Cell::new(false),
                 reaped: std::cell::Cell::new(false),
                 exit_status: std::cell::Cell::new(None),
                 known: std::cell::RefCell::new(vec![]),
@@ -284,38 +305,95 @@ impl Owned {
     }
     pub fn exit_code(&self) -> io::Result<Option<u32>> {
         self.reap()?;
-        Ok(self.exit_status.get())
+        Ok(self
+            .exit_status
+            .get()
+            .and_then(|status| status.code())
+            .map(|code| code as u32))
+    }
+    pub fn exit_signal(&self) -> io::Result<Option<i32>> {
+        self.reap()?;
+        Ok(self.exit_status.get().and_then(|status| status.signal()))
     }
     pub fn container(&self) -> String {
         format!("pgid:{}", self.pid)
     }
     fn signal(&self, signal: i32) -> io::Result<()> {
-        if !self.reaped.get() && identity(self.pid)? != self.birth {
-            return Err(invalid("process_identity_changed"));
+        self.signal_with(signal, Self::send_signal)
+    }
+    fn send_signal(pid: i32, signal: i32) -> io::Result<()> {
+        if unsafe { kill(pid, signal) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    fn signal_with(
+        &self,
+        signal: i32,
+        send: impl FnOnce(i32, i32) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.signal_attempt(signal, send, true)
+            .map_err(SignalFailure::into_error)
+    }
+    fn signal_attempt(
+        &self,
+        signal: i32,
+        send: impl FnOnce(i32, i32) -> io::Result<()>,
+        immediate_proof: bool,
+    ) -> Result<(), SignalFailure> {
+        // XNU killpg1 excludes zombies and can return EPERM for a group
+        // with no signalable members. Prove the complete stop before sending
+        // another stop signal; a permission error is never exit evidence.
+        if signal != 19 && at(Stage::SignalPrecheck, self.stopped())? {
+            return Ok(());
+        }
+        if !self.reaped.get() && at(Stage::SignalRootIdentity, identity(self.pid))? != self.birth {
+            return Err(invalid("process_identity_changed").into());
         }
         if self.reaped.get() {
             let mut anchor = false;
             for member in self.known.borrow().iter() {
-                if !has_exited(member)? {
-                    if info(member.pid)?.pgid != self.pid {
-                        return Err(invalid("known_member_escaped_group"));
+                if !at(Stage::SignalKnownExit, has_exited(member))? {
+                    if at(Stage::SignalKnownGroup, info(member.pid))?.pgid != self.pid {
+                        return Err(invalid("known_member_escaped_group").into());
                     }
                     anchor = true;
                 }
             }
             if !anchor {
+                if signal == 19 {
+                    return Err(invalid("release_container_exited").into());
+                }
                 if unsafe { kill(-(self.pid as i32), 0) } != 0
                     && io::Error::last_os_error().raw_os_error() == Some(3)
                 {
                     return Ok(());
                 }
-                return Err(invalid("group_identity_unknown"));
+                return Err(invalid("group_identity_unknown").into());
             }
         }
-        if unsafe { kill(-(self.pid as i32), signal) } != 0 {
-            let error = io::Error::last_os_error();
-            if error.raw_os_error() != Some(3) {
-                return Err(error);
+        let stage = match signal {
+            19 => Stage::SignalRelease,
+            15 => Stage::SignalGraceful,
+            _ => Stage::SignalTerminate,
+        };
+        if let Err(error) = at(stage, send(-(self.pid as i32), signal)) {
+            if signal != 19 {
+                self.diagnose_stop.set(true);
+            }
+            // The last live member can exit after the precheck. Only a fresh
+            // complete proof (reaped root, successful inventory and known birth
+            // identities) can supersede the signal error. Unknown stays failed.
+            // Release must never turn an error into instruction authorization.
+            if immediate_proof
+                && signal != 19
+                && at(Stage::SignalPostcheck, self.stopped()).unwrap_or(false)
+            {
+                return Ok(());
+            }
+            if signal == 19 || !immediate_proof || error.raw_os_error() != Some(3) {
+                return Err(SignalFailure::sent(signal, error));
             }
         }
         Ok(())
@@ -331,14 +409,16 @@ impl Owned {
     pub fn members(&self) -> io::Result<Vec<ProcessIdentity>> {
         let mut pids = vec![0i32; 65536];
         let capacity = (pids.len() * 4) as i32;
+        // libproc maps syscall failure to zero, which is also the successful
+        // empty-list result. Clear this thread's errno and capture it before
+        // any other syscall; kill(-pgid, 0) cannot distinguish these outcomes.
+        unsafe { *__error() = 0 };
         let bytes = unsafe { proc_listpids(2, self.pid, pids.as_mut_ptr().cast(), capacity) };
-        if bytes == 0
-            && unsafe { kill(-(self.pid as i32), 0) } != 0
-            && io::Error::last_os_error().raw_os_error() == Some(3)
-        {
-            return Ok(vec![]);
+        let error = io::Error::last_os_error();
+        if bytes == 0 && error.raw_os_error() != Some(0) {
+            return at(Stage::GroupList, Err(error));
         }
-        if bytes <= 0 || bytes >= capacity {
+        if bytes < 0 || bytes >= capacity || bytes % 4 != 0 {
             return Err(invalid("group_members_unknown"));
         }
         let mut members = vec![];
@@ -346,14 +426,14 @@ impl Owned {
             if *pid > 0 {
                 match info(*pid as u32) {
                     Ok(current) if current.pgid == self.pid && current.status != 5 => {
-                        members.push(identity(*pid as u32)?)
+                        members.push(at(Stage::GroupMemberIdentity, identity(*pid as u32))?)
                     }
                     Ok(_) => {}
                     Err(error) => {
                         if unsafe { kill(*pid, 0) } == 0
                             || io::Error::last_os_error().raw_os_error() != Some(3)
                         {
-                            return Err(error);
+                            return at(Stage::GroupMemberInfo, Err(error));
                         }
                     }
                 }
@@ -379,13 +459,32 @@ impl Owned {
     pub fn terminate(&self) -> io::Result<()> {
         self.signal(9)
     }
+    pub(super) fn terminate_for_stop(&self) -> Result<(), SignalFailure> {
+        // The caller checks proof against its original deadline. Do not accept
+        // an unbounded immediate postcheck before handing back the send error.
+        self.signal_attempt(9, Self::send_signal, false)
+    }
     pub fn stopped(&self) -> io::Result<bool> {
-        self.reap()?;
-        let current = self.members()?;
-        let known_exited = self.known.borrow().iter().try_fold(true, |all, member| {
-            Ok::<_, io::Error>(has_exited(member)? && all)
-        })?;
-        Ok(current.is_empty() && self.reaped.get() && known_exited)
+        let report = self.diagnose_stop.replace(false);
+        let mut proof = StopProof::default();
+        let result = (|| {
+            proof.root = ProofState::Error;
+            at(Stage::StopReap, self.reap())?;
+            proof.root = ProofState::from(self.reaped.get());
+            proof.inventory = ProofState::Error;
+            let current = at(Stage::StopInventory, self.members())?;
+            proof.inventory = ProofState::from(current.is_empty());
+            proof.known = ProofState::Error;
+            let known_exited = self.known.borrow().iter().try_fold(true, |all, member| {
+                Ok::<_, io::Error>(at(Stage::StopKnownExit, has_exited(member))? && all)
+            })?;
+            proof.known = ProofState::from(known_exited);
+            Ok(current.is_empty() && self.reaped.get() && known_exited)
+        })();
+        if report {
+            stop_proof(proof);
+        }
+        result
     }
     fn reap(&self) -> io::Result<()> {
         if !self.reaped.get() {
@@ -393,9 +492,10 @@ impl Owned {
             let status = unsafe { waitpid(self.pid as i32, &mut exit_status, 1) };
             if status == self.pid as i32 {
                 self.reaped.set(true);
-                self.exit_status.set(Some(exit_status as u32));
+                self.exit_status
+                    .set(Some(std::process::ExitStatus::from_raw(exit_status)));
             } else if status < 0 {
-                return Err(io::Error::last_os_error());
+                return at(Stage::Reap, Err(io::Error::last_os_error()));
             }
         }
         Ok(())
@@ -407,5 +507,140 @@ impl Drop for Owned {
         unsafe {
             waitpid(self.pid as i32, null_mut(), 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    fn suspended_child() -> Owned {
+        let cwd = std::env::current_dir().unwrap();
+        let request: Start = serde_json::from_value(serde_json::json!({
+            "executionIdentity":{"workspaceId":"workspace","ownerIncarnation":"owner",
+                "runId":"run","runEpoch":1,"expectedTurnId":"turn","requirementRevision":1},
+            "operationId":"run","ownerIncarnation":"owner","workspaceId":"workspace",
+            "recordPath":cwd.join("unused-owner.json"),"command":"/bin/sleep",
+            "args":["30"],"cwd":cwd,"mode":"cooperative"
+        }))
+        .unwrap();
+        Owned::launch(&request).unwrap()
+    }
+
+    fn kill_and_observe_zombie(child: &Owned) {
+        assert_eq!(unsafe { kill(child.pid as i32, 9) }, 0);
+        let end = Instant::now() + Duration::from_secs(2);
+        while info(child.pid).unwrap().status != 5 {
+            assert!(Instant::now() < end, "fixture zombie deadline");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn signal_error_after_the_precheck_requires_a_fresh_complete_stop_proof() {
+        let child = suspended_child();
+        let result = child.signal_with(9, |pid, signal| {
+            assert_eq!((pid, signal), (-(child.pid as i32), 9));
+            // Deterministically exit between the precheck and the signal result.
+            kill_and_observe_zombie(&child);
+            Err(io::Error::from_raw_os_error(1))
+        });
+        result.unwrap();
+        assert!(child.stopped().unwrap());
+        assert_eq!(child.exit_code().unwrap(), None);
+        assert_eq!(child.exit_signal().unwrap(), Some(9));
+    }
+
+    #[test]
+    fn signal_permission_error_preserves_live_or_unknown_member_failure() {
+        for unknown in [false, true] {
+            let child = suspended_child();
+            let result = child.signal_with(9, |_, _| {
+                if unknown {
+                    let mut stale = child.birth.clone();
+                    stale.birth = "stale_birth".into();
+                    child.known.borrow_mut().push(stale);
+                }
+                Err(io::Error::from_raw_os_error(1))
+            });
+            // Remove the injected stale identity before task-owned cleanup.
+            child.known.borrow_mut().clear();
+            kill_and_observe_zombie(&child);
+            child.reap().unwrap();
+            assert_eq!(result.unwrap_err().raw_os_error(), Some(1));
+        }
+    }
+
+    #[test]
+    fn release_signal_error_is_never_converted_into_release_authorization() {
+        let child = suspended_child();
+        let result = child.signal_with(19, |_, _| {
+            kill_and_observe_zombie(&child);
+            Err(io::Error::from_raw_os_error(1))
+        });
+        child.reap().unwrap();
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(1));
+        assert!(!child.released);
+    }
+
+    #[test]
+    fn release_missing_process_error_is_never_converted_into_authorization() {
+        let child = suspended_child();
+        let result = child.signal_with(19, |_, _| {
+            kill_and_observe_zombie(&child);
+            Err(io::Error::from_raw_os_error(3))
+        });
+        child.reap().unwrap();
+        assert_eq!(result.unwrap_err().raw_os_error(), Some(3));
+        assert!(!child.released);
+    }
+
+    #[test]
+    fn reaped_missing_container_never_acknowledges_release() {
+        let child = suspended_child();
+        kill_and_observe_zombie(&child);
+        child.reap().unwrap();
+        let result = child.signal_with(19, |_, _| panic!("gone container must not be released"));
+        assert_eq!(result.unwrap_err().to_string(), "release_container_exited");
+        assert!(!child.released);
+        assert!(child.stopped().unwrap());
+    }
+
+    #[test]
+    fn an_unreaped_zombie_keeps_its_birth_identity_and_proves_execution_exit() {
+        let mut child = Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let expected = identity(child.id()).unwrap();
+        // EOF is the deterministic exit barrier; keep wait() until after the
+        // identity/exit assertions so this child remains an unreaped zombie.
+        drop(child.stdin.take());
+        let end = Instant::now() + Duration::from_secs(2);
+        let result = (|| {
+            loop {
+                if info(child.id())?.status == 5 {
+                    break;
+                }
+                if Instant::now() >= end {
+                    return Err(invalid("fixture_zombie_not_observed"));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(identity(child.id())?, expected);
+            assert!(has_exited(&expected)?);
+            let mut stale = expected;
+            stale.birth = "stale_birth".into();
+            assert_eq!(
+                has_exited(&stale).unwrap_err().to_string(),
+                "process_identity_changed"
+            );
+            Ok::<_, io::Error>(())
+        })();
+        child.wait().unwrap();
+        result.unwrap();
     }
 }

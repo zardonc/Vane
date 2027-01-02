@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "status": "pending",
+  "binding": {
+    "sourceCommit": null,
+    "taskSetSha256": null,
+    "baselineSha": null,
+    "knowledgeSha256": null,
+    "factsSha256": null,
+    "pitfallsSha256": null,
+    "configSha256": null,
+    "qualitySha256": null
+  },
+  "taskSet": null,
+  "baseline": null,
+  "knowledgeSnapshot": null,
+  "factsSnapshot": null,
+  "pitfallsSnapshot": null,
+  "cli": { "path": null, "version": null, "sha256": null },
+  "model": null,
+  "configuration": null,
+  "qualityCriterion": null,
+  "qualityReviewer": null,
+  "platform": null,
+  "criteria": { "continue": null, "trim": null, "allowedOverhead": null, "confirmedAt": null, "provenance": null },
+  "plannedBlocks": null,
+  "familiarity": null,
+  "order": "six permutations per crossover cycle; counterbalance cold/warm block order; record incomplete cycles",
+  "coldWarm": { "fixture": null, "application": null, "osCache": "uncontrolled; never purged", "vendorCache": "unknown until visible" },
+  "humanTimeDefinition": "Record active organization, dispatch, approval, recovery and manual integration separately; concurrent/overlapping intervals must not be summed as wall elapsed.",
+  "realPlatformModelVm": "unverified"
+}

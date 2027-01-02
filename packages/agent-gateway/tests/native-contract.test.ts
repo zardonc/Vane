@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { expect, test, vi } from 'vitest';
 import { alive, ownedTree } from './owned-processes.js';
+import { captureCleanup } from './cleanup-evidence.js';
 import { AcpDriver, CodexAppServerDriver, ReplayDriver, StdioTransport, type AgentDriver, type ExecutionIdentity, type SessionHandle } from '../src/index.js';
 const identity: ExecutionIdentity = { workspaceId: 'workspace-1', ownerIncarnation: 'owner-1', runId: 'run-1', runEpoch: 1, expectedTurnId: 'turn-1', requirementRevision: 1 };
 const options = { taskId: 'task-1', runnerId: 'runner-1', cwd: process.cwd() };
@@ -41,7 +42,7 @@ test.each(['missing', 'null', 'array', 'scalar'])('Codex ignores unknown request
     expect(events).toContainEqual(expect.objectContaining({type: 'text_delta', text: 'Hello'}));
     expect(events).toContainEqual(expect.objectContaining({type: 'turn_completed', status: 'completed'}));
     expect(events.some(event => event.type === 'turn_completed' && event.reason === 'invalid_provider_event')).toBe(false);
-  } finally { await driver.closeSession(session); }
+  } finally { await captureCleanup(`codex-future-request-${shape}`,()=>driver.closeSession(session)); }
 });
 
 test('Codex answers unknown requests before the peer replies to turn/start', async () => {
@@ -75,7 +76,7 @@ test.each(['codex', 'acp'])('%s selects HTTP MCP only with advertised support an
       const events = [];
       for await (const event of turn.events) events.push(event);
       expect(events).toContainEqual(expect.objectContaining({ type: 'text_delta', text: 'MCP injected' }));
-    } finally { await driver.closeSession(session); }
+    } finally { await captureCleanup(`${protocol}-${mode}`,()=>driver.closeSession(session)); }
   }
 });
 
@@ -151,7 +152,7 @@ test.each(['no-resume', 'resume-error', 'load-only'])('ACP honors advertised res
       await expect(driver.resumeSession(session, options)).rejects.toThrow(mode === 'no-resume' ? 'resume_unsupported' : 'acp_request_failed');
       await expect(driver.startTurn(session, { identity, prompt: 'Do not silently replace' })).rejects.toThrow('session_not_reusable');
     }
-  } finally { await driver.closeSession(session); }
+  } finally { await captureCleanup(`acp-${mode}`, () => driver.closeSession(session)); }
 });
 test.skipIf(process.platform !== 'win32')('owned descendants are removed even when the provider exits before cleanup', async () => {
   let root = 0;

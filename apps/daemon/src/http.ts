@@ -23,6 +23,7 @@ export function json(response: ServerResponse, status: number, value: unknown): 
 export function requestError(response:ServerResponse,error:unknown):void {
   if(response.headersSent){response.end();return;}
   const code=error instanceof Error?error.message:'';
+  if(/^(WORKSPACE|DELIVERY)_[A-Z_]+$/.test(code)){json(response,409,{error:code});return;}
   const safe=/^(UNAUTHORIZED|FORBIDDEN(?:_ORIGIN)?|PROJECT_NOT_FOUND|NOT_FOUND|METHOD_NOT_ALLOWED|REQUEST_TOO_LARGE|CONTEXT_CHANGED_RETRY|DAEMON_UNAVAILABLE|MOUNT_CHANGED_RETRY)$/.test(code)?code:'INVALID_REQUEST';
   json(response,safe==='UNAUTHORIZED'?401:safe.startsWith('FORBIDDEN')?403:safe.endsWith('NOT_FOUND')?404:400,{error:safe});
 }

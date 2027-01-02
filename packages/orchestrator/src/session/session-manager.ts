@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { sameExecutionIdentity as sameIdentity } from '@vane/agent-gateway';
+import { OwnedExecutionController,sameExecutionIdentity as sameIdentity } from '@vane/agent-gateway';
 import type { AgentDriver, ExecutionIdentity, NormalizedAgentEvent, SessionHandle, SteerResult, TurnHandle, TurnRequest } from '@vane/agent-gateway';
 import type { RuntimeStore,TaskBinding } from '../store/runtime-store.js';
 import type { RunnerRegistry } from './runner-registry.js';
@@ -16,6 +16,7 @@ export interface StartRunRequest extends Omit<TurnRequest, 'handoff'> {
   readonly resetSession?: boolean;
   readonly deadlineAt?: number;
   readonly canStart?: () => boolean;
+  readonly beforeDriverStart?:()=>Promise<void>;
 }
 export type StartRunResult =
   | { readonly status: 'existing'; readonly run: RunRecord }
@@ -28,6 +29,9 @@ function fingerprint(runner: RunnerConfig): string { return JSON.stringify([runn
 /** Owns driver handles in this process; persistent IDs never fabricate a resumable handle. */
 export class SessionManager {
   private readonly live = new Map<string, LiveSession>();
+  /** Only successful close in this owner process is evidence; never infer it from persisted Session status. */
+  private readonly physicallyClosed=new Set<string>();
+  private readonly ownedControllers=new Map<string,OwnedExecutionController>();
   private closed = false;
   constructor(private readonly store: RuntimeStore, private readonly registry: RunnerRegistry,
     private readonly driverForRunner: (runner: RunnerConfig,task:TaskBinding) => AgentDriver) {}
@@ -42,7 +46,12 @@ export class SessionManager {
     const run = this.store.getRun(id);
     if (!run || !sameIdentity(run.identity, identity)) throw new Error('stale_identity');
     const live = run.sessionId ? this.live.get(run.sessionId) : undefined;
+    const controller=this.ownedControllers.get(id);
+    if(controller){const evidence=await controller.stop(identity,{graceMs:200,deadlineMs:5000});if(!evidence.writerStopped)throw new Error('PHYSICAL_STOP_UNCONFIRMED');return;}
     if (!live?.turn || !['running', 'waiting_human'].includes(run.status)) throw new Error('turn_not_active');
+    const runtime=live.driver.ownedRuntimeFor?.(live.turn);
+    if(runtime){const owned=new OwnedExecutionController(live.driver,live.turn,runtime,event=>this.store.recordDriverAudit(id,event));this.ownedControllers.set(id,owned);
+      const evidence=await owned.stop(identity,{graceMs:200,deadlineMs:5000});if(!evidence.writerStopped)throw new Error('PHYSICAL_STOP_UNCONFIRMED');return;}
     await live.driver.interruptTurn(live.turn, identity);
   }
   async reconcileRun(id:string,identity:ExecutionIdentity):Promise<boolean> {
@@ -56,6 +65,7 @@ export class SessionManager {
     }
     if(isExecutingRun(run.status))return false;
     if(!session)return run.status==='queued';
+    if(this.physicallyClosed.has(session.id))return true;
     if(this.live.has(session.id)){await this.retire(session,'closed');return true;}
     // Replay owns no process. Lost native ownership is left for the platform gate.
     return run.driverType==='replay';
@@ -87,6 +97,9 @@ export class SessionManager {
     if (reserved.status === 'queued') return { status: 'queued', run: reserved, blockedReason: reserved.blockedReason! };
     let session: SessionRecord | undefined;
     try {
+      if(request.canStart?.()===false)throw new Error('dispatch_canceled_before_start');
+      await request.beforeDriverStart?.();
+      if(request.canStart?.()===false)throw new Error('dispatch_canceled_before_start');
       const runner = this.registry.get(request.runnerId)!;
       const task = this.store.getTask(request.taskId)!;
       const sessionRequest = { taskId: task.id, runnerId: runner.id, cwd: task.cwd };
@@ -231,7 +244,14 @@ export class SessionManager {
     const terminal = current?.status === 'tainted' || current?.status === 'closed' || current?.status === 'rotated' ? current.status : status;
     this.store.retireSession({ ...session, status: terminal, updatedAt: now, closedAt: now });
     const live = this.live.get(session.id);
-    if (live) { await live.driver.closeSession(live.handle); this.live.delete(session.id); }
+    if (live) {
+      // A protocol terminal event can arrive while the native controller is stopping.
+      // Join that one stop before closing its channel; concurrent native stop commands are rejected.
+      for(const run of this.store.listRuns().filter(run=>run.sessionId===session.id)){
+        const controller=this.ownedControllers.get(run.id);if(controller){const evidence=await controller.stop(run.identity,{graceMs:200,deadlineMs:5000});if(!evidence.writerStopped)throw new Error('PHYSICAL_STOP_UNCONFIRMED');}
+      }
+      await live.driver.closeSession(live.handle); this.physicallyClosed.add(session.id);this.live.delete(session.id);
+    }
   }
   async close(): Promise<void> {
     this.closed = true;

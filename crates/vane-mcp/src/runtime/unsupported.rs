@@ -9,6 +9,9 @@ pub fn identity(_: u32) -> io::Result<ProcessIdentity> {
 pub fn has_exited(_: &ProcessIdentity) -> io::Result<bool> {
     Err(unsupported())
 }
+pub fn observe(_: &ProcessIdentity) -> io::Result<super::ProcessObservation> {
+    Err(unsupported())
+}
 pub struct Owned;
 impl Owned {
     pub fn launch(_: &Start) -> io::Result<Self> {

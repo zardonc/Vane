@@ -23,7 +23,7 @@ export interface FreshnessReport {
   readonly notices: readonly string[];
   readonly mount?: { readonly state: 'confirmed' | 'unknown' | 'changed'; readonly snapshotSha256: string };
 }
-export interface FreshnessConfig { anchors: OkfAnchor[]; conflicted: boolean; invalid: boolean; expires: number | null; invalidDeadline: boolean; sha256: string; pitfall: boolean; shared: boolean; relPath: string; layer: 'L2' | 'L3' | null; status: string | null; overrides: string | null; superseded: boolean; appliesTo: readonly string[]; declared: DeclaredProvenance }
+export interface FreshnessConfig { anchors: OkfAnchor[]; conflicted: boolean; invalid: boolean; expires: number | null; invalidDeadline: boolean; sha256: string; pitfall: boolean; shared: boolean; relPath: string; layer: 'L2' | 'L3' | null; status: string | null; overrides: string | null; superseded: boolean; replacementTarget?:string|null; appliesTo: readonly string[]; declared: DeclaredProvenance }
 interface Row { id: number; pack_id: string; concept_id: string; rel_path: string; config_json: string; report_json: string | null }
 export function registerFreshness(db: Database.Database, id: number | bigint, document: OkfDocument): void {
   const time = deadline(document.frontmatter.stale_after);
@@ -32,6 +32,7 @@ export function registerFreshness(db: Database.Database, id: number | bigint, do
     shared: document.console.layer === 'L3', relPath: document.relPath,
     layer: document.console.layer === 'L2' || document.console.layer === 'L3' ? document.console.layer : null,
     status: document.status, overrides: document.console.overrides, superseded: document.supersededBy !== null, appliesTo: document.console.appliesTo,
+    replacementTarget:document.supersededBy?.kind==='concept'?normalizeConceptId(document.supersededBy.conceptId):null,
     declared: declaredProvenance(document.key![0], document.relPath, document.frontmatter.sources),
     invalid: document.console.conflicted || document.warnings.some(w => w.code === 'invalid-anchor' || w.code === 'invalid-anchors') };
   db.prepare('INSERT INTO node_freshness(node_id, config_json) VALUES (?, ?)').run(id, JSON.stringify(config));
@@ -58,6 +59,16 @@ export function refreshFreshness(db: Database.Database, sources?: AnchorSourcePo
     const values = confirmationsByKey.get(key) ?? []; values.push(confirmation); confirmationsByKey.set(key, values);
   }
   const configurations = new Map(rows.map(row => [row.id, captured?.get(identity(row.pack_id, row.rel_path)) ?? JSON.parse(row.config_json) as FreshnessConfig]));
+  const byKey=new Map(rows.map(row=>[identity(row.pack_id,row.concept_id),configurations.get(row.id)!]));
+  const replacementUnknown=(packId:string,conceptId:string):boolean=>{
+    const seen=new Set<string>();let current=conceptId;
+    for(let hops=0;hops<=5;hops++){
+      if(seen.has(current))return true;seen.add(current);const config=byKey.get(identity(packId,current));
+      if(!config)return true;if(!config.superseded)return false;
+      if(config.status!=='deprecated'||!config.replacementTarget||hops===5)return true;current=config.replacementTarget;
+    }
+    return true;
+  };
   const sharedPacks = [...new Set(rows.filter(row => configurations.get(row.id)!.shared).map(row => row.pack_id))];
   const sourceHashes = new Map<string, string | null>();
   const mounts = readMountEvidence(db, sharedPacks, evidence, approved?.mounts ?? [], sources, sourceHashes);
@@ -80,9 +91,11 @@ export function refreshFreshness(db: Database.Database, sources?: AnchorSourcePo
     const content = contentEvidence({ key: [row.pack_id, row.concept_id], sha256: config.sha256, pitfall: config.pitfall,
       port: evidence, confirmations: confirmationsByKey.get(identity(row.pack_id, row.concept_id)) ?? [], sources, sourceHashes, fallback, declared: config.declared });
     const missingBaseline = (!anchors.length || config.pitfall || config.declared.invalid || config.declared.dependencies.length > 0) && !content;
-    const baseState = config.conflicted ? 'unknown' : expired || mount?.state === 'changed' || content?.state === 'stale' || anchors.some(a => a.state === 'stale') ? 'stale'
+    const unknownReplacement=config.superseded&&replacementUnknown(row.pack_id,row.concept_id);
+    const baseState = config.conflicted || unknownReplacement ? 'unknown' : expired || mount?.state === 'changed' || content?.state === 'stale' || anchors.some(a => a.state === 'stale') ? 'stale'
       : config.invalid || config.invalidDeadline || mount?.state === 'unknown' || missingBaseline || content?.state === 'unknown' || anchors.some(a => a.state === 'unknown') ? 'unknown' : 'fresh';
     const notices = [...(config.conflicted ? ['Conflicting extension or source-anchor baselines'] : []),
+      ...(unknownReplacement?['Replacement chain unknown: missing, cyclic, invalid or beyond max_hops=5']:[]),
       ...(config.invalid ? ['Invalid anchor baseline'] : []), ...(!anchors.length && !content ? ['No anchor validation baseline'] : []),
       ...(config.pitfall && !content ? ['Pitfall requires confirmed source and environment evidence'] : []), ...(content?.notices ?? []),
       ...(mount?.notices ?? []),

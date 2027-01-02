@@ -1,9 +1,28 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { expect, test } from 'vitest';
 import { RuntimeStore } from '@vane/orchestrator';
 import { Projects } from './projects.js';
+
+test('an ancestor path alias reopens the registered physical project without changing its files', async () => {
+  const evidence = resolve('target/projects-index-tests');
+  mkdirSync(evidence, { recursive: true });
+  const root = realpathSync(mkdtempSync(join(evidence, 'identity-')));
+  const physical = join(root, 'physical'), alias = join(root, 'alias'), source = join(physical, 'project'), data = join(root, 'data');
+  mkdirSync(source, { recursive: true });
+  writeFileSync(join(source, 'source.txt'), 'untouched source\n');
+  symlinkSync(physical, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const store = new RuntimeStore(join(data, 'runtime.sqlite')), projects = new Projects(store, data);
+  store.putProject({ id: 'registered-physical', name: 'project', cwd: source });
+  try {
+    const { project } = await projects.open(join(alias, 'project'));
+    expect(project.id).toBe('registered-physical');
+    expect(project.cwd).toBe(source);
+    expect(store.listProjects()).toHaveLength(1);
+    expect(readFileSync(join(source, 'source.txt'), 'utf8')).toBe('untouched source\n');
+  } finally { projects.close(); store.close(); rmSync(root, { recursive: true, force: true }); }
+});
 
 test('a failed index rebuild can recover after the Git baseline returns to its previous value', async () => {
   const evidence = resolve('target/projects-index-tests');

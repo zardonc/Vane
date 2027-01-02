@@ -4,7 +4,7 @@ import type { Credentials } from './auth.js';
 import { body, json, type RouteHandler } from './http.js';
 
 const runnerSchema = z.object({
-  id: z.string().min(1), name: z.string().min(1), driverType: z.enum(['replay', 'codex_app_server']),
+  id: z.string().min(1), name: z.string().min(1), driverType: z.enum(['replay', 'codex_app_server', 'acp']),
   command: z.array(z.string()).default([]), maxConcurrency: z.number().int().min(1).max(32).default(1),
   contextPolicy: z.object({contextWindowTokens: z.number().int().min(1), maxSessionTurns: z.number().int().min(1).optional()}).strict(),
 }).strict();

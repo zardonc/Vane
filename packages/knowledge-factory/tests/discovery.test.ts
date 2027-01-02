@@ -14,6 +14,9 @@ test('ProjectPreflightCard discovers an existing clean Git project without chang
     }
     const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();
     git('init', '--quiet');
+    // Keep fixture commits from launching background Git maintenance during snapshots.
+    git('config', 'gc.auto', '0');
+    git('config', 'maintenance.auto', 'false');
     git('add', '.');
     git('-c', 'user.name=Vane Test', '-c', 'user.email=test@example.invalid', 'commit', '--quiet', '-m', 'fixture');
     const snapshot = async () => {
@@ -55,6 +58,9 @@ test('discovery prevents a repository fsmonitor hook from writing during Git sta
   try {
     const git = (...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();
     git('init', '--quiet');
+    // Keep fixture commits from launching background Git maintenance during snapshots.
+    git('config', 'gc.auto', '0');
+    git('config', 'maintenance.auto', 'false');
     await writeFile(join(root, 'README.md'), 'fixture\n');
     git('add', '.');
     git('-c', 'user.name=Vane Test', '-c', 'user.email=test@example.invalid', 'commit', '--quiet', '-m', 'fixture');

@@ -2,7 +2,7 @@ import { mkdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import type { TaskService } from '@vane/orchestrator';
+import type { TaskService,WorkspaceService } from '@vane/orchestrator';
 import type { Credentials } from './auth.js';
 import type { Projects } from './projects.js';
 import { body, json, type RouteHandler } from './http.js';
@@ -10,12 +10,13 @@ import { identitySchema, triggerMetaSchema } from './request-schemas.js';
 import { taskKnowledgeSchema } from './context-input.js';
 
 const createTaskSchema = z.object({
+  deliveryContract:z.enum(['branch','baseline_patch']).default('branch'),
   projectId: z.string(), runnerId: z.string(), goal: z.string().min(1).max(16000),
   knowledge: taskKnowledgeSchema.optional(),
   acceptance: z.array(z.string().max(4000)).max(32).default([]),
   kind: z.enum(['general', 'kb_maintenance']).default('general'),
   frozenPaths: z.array(z.string().min(1).max(512)).max(100).default([]),
-  workspaceMode: z.enum(['read_only', 'external_proposal']).default('read_only'),
+  workspaceMode: z.enum(['read_only', 'external_proposal','worktree']).default('read_only'),
   completionPolicy: z.enum(['automatic', 'human_review']).default('automatic'),
   quotas: z.object({
     turns: z.number().int().min(1).max(1000).optional(),
@@ -26,8 +27,8 @@ const createTaskSchema = z.object({
   dispatchMode: z.enum(['single', 'batch', 'preempt']).default('single'),
 }).strict();
 
-interface TaskServices { readonly dataDir: string; readonly tasks: TaskService; readonly projects: Projects }
-export function createTaskRoutes({dataDir, tasks, projects}: TaskServices, credentials: Credentials): RouteHandler {
+interface TaskServices { readonly dataDir: string; readonly tasks: TaskService; readonly projects: Projects;readonly workspaces:WorkspaceService }
+export function createTaskRoutes({dataDir, tasks, projects,workspaces}: TaskServices, credentials: Credentials): RouteHandler {
   return async ({request, response, url, method, principal}) => {
     if (url.pathname === '/api/tasks') {
       credentials.managementOnly(principal);
@@ -35,7 +36,7 @@ export function createTaskRoutes({dataDir, tasks, projects}: TaskServices, crede
       if (method !== 'POST') throw new Error('METHOD_NOT_ALLOWED');
       const input = createTaskSchema.parse(await body(request)), project = projects.require(input.projectId);
       const sourceCwd = realpathSync(project.cwd), id = randomUUID();
-      const cwd = input.workspaceMode === 'read_only' ? sourceCwd : join(dataDir, 'proposals', id);
+      const cwd = input.workspaceMode === 'external_proposal' ? join(dataDir, 'proposals', id):sourceCwd;
       if (input.workspaceMode === 'external_proposal') mkdirSync(cwd, {recursive: true});
       const {knowledge, ...taskInput} = input;
       const task = tasks.create({
@@ -49,7 +50,7 @@ export function createTaskRoutes({dataDir, tasks, projects}: TaskServices, crede
       json(response, 201, tasks.view(task.id));
       return true;
     }
-    const route = /^\/api\/tasks\/([^/]+)(?:\/(dispatch|stop|answer|continue|review|budget|revise|reconcile))?$/.exec(url.pathname);
+    const route = /^\/api\/tasks\/([^/]+)(?:\/(dispatch|stop|answer|continue|review|budget|revise|reconcile|workspace))?$/.exec(url.pathname);
     if (!route) return false;
     credentials.managementOnly(principal);
     const id = decodeURIComponent(route[1]!);
@@ -58,6 +59,10 @@ export function createTaskRoutes({dataDir, tasks, projects}: TaskServices, crede
     if (method !== 'POST') throw new Error('METHOD_NOT_ALLOWED');
     const payload = route[2] ? await body(request) : undefined;
     switch (route[2]) {
+      case 'workspace':{
+        const input=z.object({workspaceId:z.string(),cwd:z.string(),baselineSha:z.string(),writeBoundary:z.string()}).strict().parse(payload);
+        const record=await workspaces.validateExecution(input);tasks.bindWorkspace(id,record,input);break;
+      }
       case 'dispatch': {
         const input = z.object({mode: z.enum(['single', 'batch', 'preempt']).default('single')}).strict().parse(payload);
         tasks.dispatch(id, input.mode); break;

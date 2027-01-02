@@ -61,7 +61,8 @@ fn root() -> PathBuf {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
-        ));
+        ))
+        .join("case");
     std::fs::create_dir_all(&root).unwrap();
     root.canonicalize().unwrap()
 }
@@ -93,6 +94,60 @@ fn service_leaf() -> &'static str {
     "const fs=require('node:fs'); const net=require('node:net'); const s=net.createServer(); s.listen(0,'127.0.0.1',()=>{fs.writeFileSync('service.json.next',JSON.stringify({pid:process.pid,port:s.address().port}));fs.renameSync('service.json.next','service.json')})"
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn inspection_reports_the_child_exit_code_and_preserves_it_after_reaping() {
+    let root = root();
+    let mut peer = Peer::new();
+    let mut request = launch(&root);
+    request["args"] = json!(["-e", "process.exit(9)"]);
+    peer.send(request);
+    assert_eq!(peer.read()["type"], "starting");
+    peer.send(json!({"type":"release","operationId":"op","ownerIncarnation":"owner-a"}));
+    assert_eq!(peer.read()["type"], "running");
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        peer.send(json!({"type":"inspect","operationId":"op","ownerIncarnation":"owner-a"}));
+        let state = peer.read();
+        assert_eq!(state["type"], "inspection", "{state}");
+        if !state["exitCode"].is_null() {
+            assert_eq!(state["exitCode"], 9, "{state}");
+            assert!(state["exitSignal"].is_null(), "{state}");
+            break;
+        }
+        assert!(Instant::now() < end, "actual child exit missing: {state}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    peer.send(json!({"type":"inspect","operationId":"op","ownerIncarnation":"owner-a"}));
+    let repeated = peer.read();
+    assert_eq!(repeated["type"], "inspection", "{repeated}");
+    assert_eq!(repeated["exitCode"], 9, "{repeated}");
+    assert!(repeated["exitSignal"].is_null(), "{repeated}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn inspection_reports_signal_exit_without_inventing_a_numeric_exit_code() {
+    let root = root();
+    let mut peer = Peer::new();
+    peer.send(launch(&root));
+    assert_eq!(peer.read()["type"], "starting");
+    peer.send(json!({"type":"release","operationId":"op","ownerIncarnation":"owner-a"}));
+    assert_eq!(peer.read()["type"], "running");
+    wait_file(&root.join("ran"));
+    peer.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":1000,"deadlineMs":2000}));
+    let stopped = peer.read();
+    assert_eq!(stopped["writerStopped"], true, "{stopped}");
+    assert_eq!(stopped["takeoverAllowed"], false, "{stopped}");
+    for _ in 0..2 {
+        peer.send(json!({"type":"inspect","operationId":"op","ownerIncarnation":"owner-a"}));
+        let state = peer.read();
+        assert_eq!(state["type"], "inspection", "{state}");
+        assert!(state["exitCode"].is_null(), "{state}");
+        assert_eq!(state["exitSignal"], 15, "{state}");
+    }
+}
+
 #[test]
 fn service_fixture_is_published_only_after_payload_write() {
     let root = root();
@@ -121,6 +176,55 @@ fn service_fixture_is_published_only_after_payload_write() {
     assert!(std::net::TcpStream::connect(format!("127.0.0.1:{}", service["port"])).is_ok());
     peer.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":0,"deadlineMs":2000}));
     assert_eq!(peer.read()["writerStopped"], true);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn stopping_an_empty_group_preserves_verified_exit_and_never_releases_a_suspended_child() {
+    for released in [false, true] {
+        let root = root();
+        let mut peer = Peer::new();
+        let mut request = launch(&root);
+        request["args"] = json!([
+            "-e",
+            "require('node:fs').writeFileSync('ran','yes');process.exit(0)"
+        ]);
+        peer.send(request);
+        let starting = peer.read();
+        assert_eq!(starting["type"], "starting", "{starting}");
+        if released {
+            peer.send(json!({"type":"release","operationId":"op","ownerIncarnation":"owner-a"}));
+            assert_eq!(peer.read()["type"], "running");
+            let end = Instant::now() + Duration::from_secs(5);
+            loop {
+                peer.send(
+                    json!({"type":"inspect","operationId":"op","ownerIncarnation":"owner-a"}),
+                );
+                let inspected = peer.read();
+                assert_eq!(inspected["type"], "inspection", "{inspected}");
+                if !inspected["exitCode"].is_null() {
+                    assert_eq!(inspected["exitCode"], 0, "{inspected}");
+                    break;
+                }
+                assert!(
+                    Instant::now() < end,
+                    "actual child exit missing: {inspected}"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        for _ in 0..2 {
+            peer.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":0,"deadlineMs":2000}));
+            let stopped = peer.read();
+            assert_eq!(stopped["type"], "stopped", "released={released}: {stopped}");
+            assert_eq!(
+                stopped["writerStopped"], true,
+                "released={released}: {stopped}"
+            );
+            assert_eq!(stopped["takeoverAllowed"], false, "{stopped}");
+        }
+        assert_eq!(root.join("ran").exists(), released);
+    }
 }
 
 #[test]
@@ -281,7 +385,8 @@ fn rejected_start_never_probes_a_workspace_with_an_existing_owner_or_record() {
             assert_eq!(prior.read()["type"], "starting");
             if gate != "live" {
                 prior.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":0,"deadlineMs":2000}));
-                assert_eq!(prior.read()["writerStopped"], true);
+                let stopped = prior.read();
+                assert_eq!(stopped["writerStopped"], true, "{gate}: {stopped}");
             }
         }
         let mut live = if gate == "live" {
@@ -320,7 +425,8 @@ fn rejected_start_never_probes_a_workspace_with_an_existing_owner_or_record() {
         assert_eq!(watch.finish(), 0, "{gate}: rejected start wrote a probe");
         if let Some(prior) = &mut live {
             prior.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":0,"deadlineMs":2000}));
-            assert_eq!(prior.read()["writerStopped"], true);
+            let stopped = prior.read();
+            assert_eq!(stopped["writerStopped"], true, "{gate}: {stopped}");
         }
     }
 }
@@ -346,7 +452,8 @@ fn admitted_start_checks_temporary_dependency_writability_and_removes_the_probe(
             .starts_with(".vane-preflight-")
     }));
     peer.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":0,"deadlineMs":2000}));
-    assert_eq!(peer.read()["writerStopped"], true);
+    let stopped = peer.read();
+    assert_eq!(stopped["writerStopped"], true, "{stopped}");
 }
 
 #[test]
@@ -377,7 +484,8 @@ fn missing_registered_inventory_does_not_authorize_a_relocated_workspace_launch(
     peer.send(launch(&original));
     assert_eq!(peer.read()["type"], "starting");
     peer.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":0,"deadlineMs":2000}));
-    assert_eq!(peer.read()["writerStopped"], true);
+    let stopped = peer.read();
+    assert_eq!(stopped["writerStopped"], true, "{stopped}");
     drop(peer);
     std::fs::rename(&original, &moved).unwrap();
     std::fs::rename(prior.join(".meta"), prior.join("retained-meta")).unwrap();
@@ -407,7 +515,8 @@ fn an_initialized_empty_registered_inventory_preserves_first_workspace_launch() 
     peer.send(request);
     assert_eq!(peer.read()["type"], "starting");
     peer.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":0,"deadlineMs":2000}));
-    assert_eq!(peer.read()["writerStopped"], true);
+    let stopped = peer.read();
+    assert_eq!(stopped["writerStopped"], true, "{stopped}");
 }
 
 #[test]
@@ -420,7 +529,8 @@ fn renamed_physical_workspace_still_discovers_its_preserved_owner_sidecar() {
     peer.send(launch(&original));
     assert_eq!(peer.read()["type"], "starting");
     peer.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":0,"deadlineMs":2000}));
-    assert_eq!(peer.read()["writerStopped"], true);
+    let stopped = peer.read();
+    assert_eq!(stopped["writerStopped"], true, "{stopped}");
     drop(peer);
     std::fs::rename(&original, &moved).unwrap();
     let mut next = Peer::new();
@@ -574,26 +684,59 @@ fn descendants_first_observed_during_stop_remain_in_recovery_after_owner_loss() 
         }
     }
     let _finish = Finish(root.clone());
-    let python = "import os,time,pathlib,json,signal\nsignal.signal(signal.SIGTERM,signal.SIG_IGN)\npid=os.getpid()\npathlib.Path('member').write_text(str(pid))\nwhile True:\n try:\n  record=json.loads(pathlib.Path('owner.json').read_text())\n  if any(member['pid']==pid for member in record['members']): break\n except (OSError,ValueError,KeyError): pass\n time.sleep(.01)\nos.setsid()\npathlib.Path('escaped').write_text('yes')\nwhile not pathlib.Path('finish').exists(): time.sleep(.01)";
+    // Load the interpreter before the readiness barrier. Only fork the child
+    // on SIGTERM, after the native stop's initial inventory. The child still
+    // waits for its birth identity to be persisted before escaping the group.
+    let python = r#"import os,time,pathlib,json,signal
+def descendant():
+ signal.signal(signal.SIGTERM,signal.SIG_IGN)
+ pid=os.getpid()
+ pathlib.Path('member').write_text(str(pid))
+ while not pathlib.Path('finish').exists():
+  try:
+   record=json.loads(pathlib.Path('owner.json').read_text())
+   if any(member['pid']==pid for member in record['members']): break
+  except (OSError,ValueError,KeyError): pass
+  time.sleep(.01)
+ if pathlib.Path('finish').exists(): os._exit(0)
+ os.setsid()
+ pathlib.Path('escaped').write_text('yes')
+ while not pathlib.Path('finish').exists(): time.sleep(.01)
+ os._exit(0)
+def stopping(signum,frame):
+ if os.fork()==0:
+  try: descendant()
+  except BaseException as error:
+   pathlib.Path('escape-exit').write_text(repr(error))
+   raise
+signal.signal(signal.SIGTERM,stopping)
+pathlib.Path('root-ready').write_text('yes')
+while not pathlib.Path('finish').exists(): time.sleep(.01)
+"#;
     let mut request = launch(&root);
-    request["args"] = json!([
-        "-e",
-        format!(
-            "const fs=require('node:fs');process.once('SIGTERM',()=>require('node:child_process').spawn('/usr/bin/python3',['-c',{}],{{stdio:'ignore'}}));fs.writeFileSync('root-ready','yes');setInterval(()=>{{if(fs.existsSync('finish'))process.exit(0)}},10)",
-            serde_json::to_string(python).unwrap()
-        )
-    ]);
+    request["command"] = json!("/usr/bin/python3");
+    request["args"] = json!(["-c", python]);
     let mut peer = Peer::new();
     peer.send(request);
     assert_eq!(peer.read()["type"], "starting");
     peer.send(json!({"type":"release","operationId":"op","ownerIncarnation":"owner-a"}));
-    peer.read();
+    assert_eq!(peer.read()["type"], "running");
     wait_file(&root.join("root-ready"));
+    assert!(!root.join("member").exists());
+    assert!(!root.join("escaped").exists());
     // No inspect captures this descendant before the stop grace period.
     peer.send(json!({"type":"stop","operationId":"op","ownerIncarnation":"owner-a","graceMs":1000,"deadlineMs":2000}));
     let stopped = peer.read();
-    assert_eq!(stopped["writerStopped"], false, "{stopped}");
-    assert!(root.join("escaped").exists());
+    let escape_stderr = std::fs::read_to_string(root.join("child.log")).unwrap_or_default();
+    let escape_exit = std::fs::read_to_string(root.join("escape-exit")).unwrap_or_default();
+    assert_eq!(
+        stopped["writerStopped"], false,
+        "{stopped}; escape stderr={escape_stderr}; exit={escape_exit}"
+    );
+    assert!(
+        root.join("escaped").exists(),
+        "escape stderr={escape_stderr}; exit={escape_exit}"
+    );
     let pid: u32 = std::fs::read_to_string(root.join("member"))
         .unwrap()
         .parse()

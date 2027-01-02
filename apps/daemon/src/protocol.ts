@@ -3,6 +3,7 @@ import type { KnowledgeSearchHit, ProjectFactHit } from '@vane/knowledge-factory
 import type { ManagedTask, TaskAction } from '@vane/orchestrator';
 export type { KnowledgeProposal } from '@vane/orchestrator';
 export type { ExecutionIdentity } from '@vane/agent-gateway';
+export type { WorkspaceRecord } from '@vane/orchestrator';
 export type TaskView=ManagedTask & {readonly primaryAction:TaskAction|null;readonly occupancy?:{readonly executionSlot:boolean;readonly service:string;readonly sessionId:string|null}};
 
 export interface PreviewEntry {

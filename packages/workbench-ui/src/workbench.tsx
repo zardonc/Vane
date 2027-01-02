@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {KnowledgeDiff} from './knowledge-diff.js';
 import { DockviewReact, DockviewDefaultTab, type IDockviewPanelHeaderProps, type DockviewReadyEvent } from 'dockview-react';
-import type { ContextPreview, KnowledgeHit, MountPreview, Project, WorkbenchClient, TaskView, KnowledgeProposal } from './client.js';
+import type { ContextPreview, KnowledgeHit, MountPreview, Project, WorkbenchClient, TaskView, KnowledgeProposal, WorkspaceRecord } from './client.js';
 import 'dockview-react/dist/styles/dockview.css';
 import './workbench.css';
 
@@ -48,6 +48,9 @@ function TaskControls({knowledge}:{knowledge:NonNullable<TaskView['knowledge']>}
   const {client,selected,projects,report}=useWorkbench();
   const {value:taskList,load}=useProjectResource<readonly TaskView[]>('/api/tasks');
   const tasks=(taskList??[]).filter(task=>task.projectId===selected?.id);
+  const {value:workspaceList,load:loadWorkspaces}=useProjectResource<readonly WorkspaceRecord[]>('/api/workspaces');
+  const [selectedCommit,setSelectedCommit]=useState('');
+  const [codeTask,setCodeTask]=useState(false);
   const [runners,setRunners]=useState<readonly {id:string;name:string}[]>([]);
   const [runnerId,setRunnerId]=useState(''),[goal,setGoal]=useState(''),[acceptance,setAcceptance]=useState(''),[reason,setReason]=useState('');
   const [dispatchMode,setDispatchMode]=useState<'single'|'batch'|'preempt'>('single'),[review,setReview]=useState(false),[librarian,setLibrarian]=useState(false),[recordRejection,setRecordRejection]=useState(false);
@@ -56,7 +59,7 @@ function TaskControls({knowledge}:{knowledge:NonNullable<TaskView['knowledge']>}
     return()=>{active=false;};},[client,selected,projects,report]);
   const act=(task:TaskView,action:string,body:unknown={})=>{void client.request(`/api/tasks/${task.id}/${action}`,body).then(load).catch(report);};
   return <details open><summary>Tasks & handoff</summary><form onSubmit={event=>{event.preventDefault();if(selected)void client.request('/api/tasks',{
-    projectId:selected.id,runnerId,goal,knowledge,acceptance:acceptance.split('\n').filter(Boolean),dispatch:true,dispatchMode,
+    projectId:selected.id,runnerId,goal,knowledge,acceptance:acceptance.split('\n').filter(Boolean),dispatch:!codeTask,workspaceMode:codeTask?'worktree':'read_only',dispatchMode,
     kind:librarian?'kb_maintenance':'general',completionPolicy:review?'human_review':'automatic'}).then(load).catch(report);}}>
     <label>Dispatch goal<input required value={goal} onChange={event=>setGoal(event.target.value)}/></label>
     <label>Acceptance conditions<textarea value={acceptance} onChange={event=>setAcceptance(event.target.value)}/></label>
@@ -66,20 +69,22 @@ function TaskControls({knowledge}:{knowledge:NonNullable<TaskView['knowledge']>}
     <label>Dispatch mode<select aria-label="Dispatch mode" value={dispatchMode} onChange={event=>setDispatchMode(event.target.value as typeof dispatchMode)}>
       <option value="single">Read-only · send immediately</option><option value="batch">Batch · five seconds to cancel</option><option value="preempt">Preempt · five seconds to cancel</option></select></label>
     <label><input type="checkbox" checked={review} onChange={event=>setReview(event.target.checked)}/>Require human review</label>
+    <label><input type="checkbox" checked={codeTask} onChange={event=>setCodeTask(event.target.checked)}/>Write code in an independent copy; prepare and confirm it before dispatch</label>
     <label><input type="checkbox" checked={librarian} onChange={event=>setLibrarian(event.target.checked)}/>Fresh Librarian session for a starter-card proposal</label>
-    <button disabled={!selected||!runnerId}>Create read-only task</button></form>
+    <button disabled={!selected||!runnerId}>{codeTask?'Create code task':'Create read-only task'}</button></form>
     <label>New constraints or reason to continue<textarea value={reason} onChange={event=>setReason(event.target.value)}/></label>
     <label><input type="checkbox" checked={recordRejection} onChange={event=>setRecordRejection(event.target.checked)}/>Record a requested change as an L1 note</label>
     <ul>{tasks.map(task=><li key={task.id}><strong>{task.goal}</strong><span> · {task.state} · {task.primaryAction??'No pending action'}</span>
       <small>{task.turns}/{task.quotas.turns} turns · {task.resource.status} · {task.pauseReason} · stop: {task.stopStatus??'not requested'} · service: {task.occupancy?.service??'unknown'}<br/>
-        Same failed basis: {task.repeatMetrics?.sameBasisRepeats??0} · Necessary rechecks: {task.repeatMetrics?.necessaryRechecks??0}</small>
+        Waiting reason: {task.resource.reason??'none'}<br/>Same failed basis: {task.repeatMetrics?.sameBasisRepeats??0} · Necessary rechecks: {task.repeatMetrics?.necessaryRechecks??0}</small>
+      {task.state==='draft'&&task.resource.status==='idle'&&task.workspace.mode==='worktree'&&task.workspace.confirmation?<button onClick={()=>act(task,'dispatch',{mode:dispatchMode})}>Dispatch confirmed code task</button>:null}
       {task.primaryAction==='pending_dispatch'?<button onClick={()=>act(task,'stop')}>Cancel dispatch</button>:null}
       {task.primaryAction==='resend'?<button onClick={()=>act(task,'dispatch')}>Resend confirmed unsent task</button>:null}
       {task.state==='queued'&&!task.dispatch&&task.resource.status==='idle'?<button onClick={()=>act(task,'dispatch')}>Dispatch revised task</button>:null}
       {task.primaryAction==='waiting_human'?<><p>{task.waitingHuman?.description}</p><button onClick={()=>act(task,'answer',{identity:task.dispatch!.identity,requestId:task.waitingHuman!.requestId,decision:'allow'})}>Allow requested action</button>
         <button onClick={()=>act(task,'answer',{identity:task.dispatch!.identity,requestId:task.waitingHuman!.requestId,decision:'deny'})}>Deny requested action</button></>:null}
       {(task.primaryAction==='in_review'||task.primaryAction==='paused')?<button disabled={!reason.trim()||task.resource.status!=='idle'||!task.dispatch||task.turns>=task.quotas.turns||task.elapsedMs>=task.quotas.wallClockMs} onClick={()=>act(task,'continue',{identity:task.dispatch!.identity,reason})}>Continue with constraints</button>:null}
-      {task.primaryAction==='in_review'?<><button disabled={!reason.trim()} onClick={()=>act(task,'review',{identity:task.dispatch!.identity,decision:'accept',note:reason})}>Accept reviewed task</button>
+      {task.primaryAction==='in_review'?<>{task.workspace.mode!=='worktree'?<button disabled={!reason.trim()} onClick={()=>act(task,'review',{identity:task.dispatch!.identity,decision:'accept',note:reason})}>Accept reviewed task</button>:<p>Approve the delivery manifest below.</p>}
         <button disabled={!reason.trim()} onClick={()=>act(task,'review',{identity:task.dispatch!.identity,decision:'revise',note:reason,recordObservation:recordRejection})}>Request changes</button></>:null}
       {task.dispatch&&task.resource.status==='idle'&&!['done','canceled'].includes(task.state)&&task.primaryAction!=='recovery'?<button disabled={!reason.trim()} onClick={()=>act(task,'budget',{
         identity:task.dispatch!.identity,reason,turns:task.quotas.turns+1,wallClockMs:task.quotas.wallClockMs+60000,automaticContinuations:task.quotas.automaticContinuations+1})}>Grant one more round & minute</button>:null}
@@ -87,9 +92,47 @@ function TaskControls({knowledge}:{knowledge:NonNullable<TaskView['knowledge']>}
       {task.dispatch&&task.resource.status==='idle'&&task.primaryAction!=='recovery'&&task.state!=='canceled'?<button disabled={!goal.trim()||!runnerId} onClick={()=>act(task,'revise',{
         identity:task.dispatch!.identity,goal,acceptance:acceptance.split('\n').filter(Boolean),runnerId})}>Revise requirements / switch runner</button>:null}
       {task.resource.status==='active'?<button onClick={()=>act(task,'stop',{identity:task.dispatch!.identity})}>Request stop</button>:null}
+      <details><summary>Independent workspaces</summary>
+        <label>Selected local commit<input value={selectedCommit} onChange={event=>setSelectedCommit(event.target.value)} placeholder="Full local commit SHA"/></label>
+        <button disabled={!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(selectedCommit)} onClick={()=>{void client.request('/api/workspaces',{
+          taskId:task.id,workspaceId:crypto.randomUUID(),operationId:crypto.randomUUID(),selectedCommit}).then(loadWorkspaces).catch(report);}}>Prepare independent copy</button>
+        <ul>{(workspaceList??[]).filter(workspace=>workspace.taskId===task.id).map(workspace=><li key={workspace.id}>
+          <p>cwd: <code>{workspace.cwd}</code></p><p>Baseline: <code>{workspace.baselineSha}</code></p><p>Preparation: {workspace.phase}</p>
+          <p>Code writes are confined cooperatively to this copy. Native ownership and physical stop are checked; arbitrary Agent commands are not OS sandboxed.</p>
+          {workspace.error?<p>{workspace.error}</p>:null}
+          <button disabled={workspace.phase!=='ready'} onClick={()=>{void client.request(`/api/workspaces/${workspace.id}/ide`,{}).catch(report);}}>Open copy in IDE</button>
+          <button disabled={workspace.phase!=='ready'||task.resource.status!=='idle'||!!task.dispatch} onClick={()=>{void client.request(`/api/tasks/${task.id}/workspace`,{
+            workspaceId:workspace.id,cwd:workspace.cwd,baselineSha:workspace.baselineSha,writeBoundary:workspace.cwd}).then(load).catch(report);}}>Confirm directory, baseline & code write boundary</button>
+          <button onClick={()=>{void client.request(`/api/workspaces/${workspace.id}/reconcile`,{}).then(loadWorkspaces).catch(report);}}>Reconcile preparation</button>
+          <DeliveryControls workspace={workspace} task={task} reload={()=>{void load();void loadWorkspaces();}}/>
+        </li>)}</ul></details>
       <div className="vane-handoff"><details><summary>Substrate evidence & verification levels</summary><pre>{JSON.stringify(task.handoff.verified,null,2)}</pre></details>
         <details><summary>Unverified Agent claims</summary><pre>{task.handoff.claims.join('\n')}</pre></details>
         <details><summary>Unresolved issues & new constraints</summary><pre>{task.handoff.unresolved.join('\n')}</pre></details></div></li>)}</ul></details>;
+}
+function DeliveryControls({workspace,task,reload}:{workspace:WorkspaceRecord;task:TaskView;reload:()=>void}){
+  const {client,report}=useWorkbench(),delivery=workspace.payload.delivery;
+  const [targetRef,setTargetRef]=useState('refs/heads/main'),[targetSha,setTargetSha]=useState(workspace.baseHeadSha);
+  const [command,setCommand]=useState(''),[args,setArgs]=useState('[]'),[note,setNote]=useState(''),[busy,setBusy]=useState(false);
+  const approvalRequest=useRef<{basis:string;id:string}>(undefined);
+  const invoke=(action:string,payload:unknown)=>{setBusy(true);void client.request(`/api/workspaces/${workspace.id}/${action}`,payload).then(reload).catch(report).finally(()=>setBusy(false));};
+  const identity=task.dispatch?.identity,bound={identity,manifestSha256:delivery?.manifestSha256};
+  return <details><summary>Frozen delivery · {delivery?.phase??'not frozen'}</summary>
+    {delivery?<><p>Baseline {delivery.manifest?.baselineSha}<br/>Result {delivery.manifest?.resultSha}<br/>Target {delivery.manifest?.targetSha}</p>
+      <p>{delivery.branch??'Baseline patch awaits delivery'} · command exit {delivery.candidate?.exitCode??'unverified'}</p><small>Manifest {delivery.manifestSha256}</small>{delivery.error?<p>{delivery.error}</p>:null}
+      {delivery.phase==='frozen'?<><label>Verification command<input value={command} onChange={e=>setCommand(e.target.value)}/></label><label>Arguments (JSON array)<input value={args} onChange={e=>setArgs(e.target.value)}/></label>
+        <button disabled={busy||!identity||!command} onClick={()=>{try{invoke('verify',{...bound,command,args:JSON.parse(args)});}catch(error){report(error);}}}>Verify actual candidate</button></>:null}
+      {['verified','pending'].includes(delivery.phase)?<><label>Delivery approval note<input value={note} onChange={e=>setNote(e.target.value)}/></label>
+        <button disabled={busy||!identity||!note.trim()} onClick={()=>{
+          const basis=JSON.stringify([workspace.id,bound,note]);
+          if(approvalRequest.current?.basis!==basis)approvalRequest.current={basis,id:crypto.randomUUID()};
+          invoke('approve',{...bound,note,approvalRequestId:approvalRequest.current.id});
+        }}>Approve this manifest</button></>:null}
+      <button disabled={busy} onClick={()=>invoke('cleanup',{})}>Check retention</button>
+      {delivery.phase==='cleanup_pending'?<button disabled={busy||!identity} onClick={()=>invoke('recycle',{...bound,authorization:'recycle_verified_workspace'})}>Authorize verified Workspace recycle</button>:null}
+    </>:<><label>Target ref<input value={targetRef} onChange={e=>setTargetRef(e.target.value)}/></label><label>Exact target commit<input value={targetSha} onChange={e=>setTargetSha(e.target.value)}/></label>
+      <button disabled={busy||!identity||task.resource.status!=='idle'||task.stopStatus!=='confirmed'} onClick={()=>invoke('freeze',{identity,artifactId:crypto.randomUUID(),targetRef,targetSha})}>Freeze stopped result</button></>}
+  </details>;
 }
 function InitializationControls({reload}:{reload:()=>Promise<void>}){
   const {client,selected,projects,report}=useWorkbench();const [tasks,setTasks]=useState<readonly TaskView[]>([]),[taskId,setTaskId]=useState('');

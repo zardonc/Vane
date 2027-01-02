@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["status", "binding", "criteria", "user", "evidence", "riskDisposition"],
+  "properties": {
+    "status": { "enum": ["pending", "continue", "trim"] },
+    "binding": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/binding" }] },
+    "criteria": { "type": "object", "required": ["continue", "trim", "allowedOverhead", "confirmedAt", "provenance"] },
+    "user": { "type": "object", "required": ["actor", "decidedAt", "provenance"] },
+    "evidence": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "object", "required": ["kind", "binding", "path", "sha256", "track", "complete", "recordedAt"] } }
+  },
+  "allOf": [{
+    "if": { "properties": { "status": { "enum": ["continue", "trim"] } } },
+    "then": {
+      "properties": {
+        "binding": { "$ref": "#/$defs/binding" },
+        "criteria": { "properties": { "continue": { "$ref": "#/$defs/text" }, "trim": { "$ref": "#/$defs/text" }, "allowedOverhead": { "$ref": "#/$defs/text" }, "confirmedAt": { "$ref": "#/$defs/text" }, "provenance": { "$ref": "#/$defs/text" } } },
+        "user": { "properties": { "actor": { "$ref": "#/$defs/text" }, "decidedAt": { "$ref": "#/$defs/text" }, "provenance": { "$ref": "#/$defs/text" } } },
+        "evidence": { "items": { "properties": { "binding": { "$ref": "#/$defs/binding" }, "complete": { "const": true }, "track": { "const": "real-authenticated" }, "sha256": { "$ref": "#/$defs/hash" }, "path": { "$ref": "#/$defs/text" }, "recordedAt": { "$ref": "#/$defs/text" } } } },
+        "riskDisposition": { "$ref": "#/$defs/text" }
+      }
+    }
+  }],
+  "$defs": {
+    "text": { "type": "string", "minLength": 1 },
+    "hash": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "binding": { "type": "object", "required": ["sourceCommit", "baselineSha", "taskSetSha256", "knowledgeSha256", "factsSha256", "pitfallsSha256", "configSha256", "qualitySha256"], "properties": { "sourceCommit": { "type": "string", "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$" }, "baselineSha": { "type": "string", "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$" }, "taskSetSha256": { "$ref": "#/$defs/hash" }, "knowledgeSha256": { "$ref": "#/$defs/hash" }, "factsSha256": { "$ref": "#/$defs/hash" }, "pitfallsSha256": { "$ref": "#/$defs/hash" }, "configSha256": { "$ref": "#/$defs/hash" }, "qualitySha256": { "$ref": "#/$defs/hash" } } }
+  }
+}

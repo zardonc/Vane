@@ -25,7 +25,8 @@ interface ProjectQueries {
   readonly notify: () => void;
 }
 export function createProjectRoutes(projects: Projects, proposals: ProposalService,
-  {credentials, projectAccess, sourceCwd}: ProjectAccess, {invoke, observations, notify}: ProjectQueries): RouteHandler {
+  {credentials, projectAccess, sourceCwd}: ProjectAccess, {invoke, observations, notify}: ProjectQueries,
+  nativeBinary?: string): RouteHandler {
   return async ({request, response, url, method, principal}) => {
     if (url.pathname === '/api/projects' && method === 'GET') {
       json(response, 200, principal.kind === 'management' ? projects.store.listProjects() : [projects.require(principal.scope.projectId)]);
@@ -65,7 +66,7 @@ export function createProjectRoutes(projects: Projects, proposals: ProposalServi
     }
     if (method !== 'GET') throw new Error('METHOD_NOT_ALLOWED');
     if (route[2] === 'preflight') { json(response, 200, await discoverProject(cwd)); return true; }
-    if (route[2] === 'doctor') { credentials.managementOnly(principal); json(response, 200, await diagnose(project.cwd)); return true; }
+    if (route[2] === 'doctor') { credentials.managementOnly(principal); json(response, 200, await diagnose(project.cwd, nativeBinary)); return true; }
     json(response, 200, await invoke(principal, route[2] === 'search' ? 'search_knowledge' : 'lookup_facts', {
       projectId, query: url.searchParams.get('query') ?? '', mode: url.searchParams.get('mode') ?? 'default',
       ...(route[2] === 'search' ? {scope: {

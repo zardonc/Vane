@@ -1,0 +1,157 @@
+{
+  "base": "e14022c642c72cfc38562bd8cf7c50bc03e47dbabe93429b72688d23438fbe24",
+  "files": [
+    {
+      "path": "apps/daemon/src/delivery-routes.test.ts",
+      "sha256": "3171b9373a3f36db4ea5fc1be12cb6378dc41d37e6234eae12808b7523d1cc78",
+      "bytes": 7258,
+      "gitBlobOid": "c17dbbdda6b16780e5da8f144ccded7b19e4803e6a1068e76596940bb2fd9bcd"
+    },
+    {
+      "path": "apps/daemon/src/delivery-routes.ts",
+      "sha256": "e8094d55c86a3787744cb5a7c2423d731764740eda726ba32e20cf8afa5fc2e9",
+      "bytes": 1762,
+      "gitBlobOid": "618eff3a17ad3321e76d3fc5492944c1acb901e08f15a26456e59acb5e999208"
+    },
+    {
+      "path": "apps/daemon/src/http.ts",
+      "sha256": "8be92cc16a72470cc4d91ace26860d70f19cc7f44c512f9bd0c90810a4a194c3",
+      "bytes": 2418,
+      "gitBlobOid": "ab2e4fb158d2a27ccafa2ddb021d12132d404979325412ba3c11c95f8ff94ed2"
+    },
+    {
+      "path": "apps/daemon/src/server.ts",
+      "sha256": "2b3353f23dc23fe5bc64aeac72ecef41f5df59c40f7d6aeb74743dd2885882eb",
+      "bytes": 22286,
+      "gitBlobOid": "4f06e9830993929f39cb1eec937b51269541a0abb92669959ee60f151c85e68f"
+    },
+    {
+      "path": "apps/daemon/src/task-routes.ts",
+      "sha256": "ff34b8c5519231eca6c9a64aacd3eded238775227461bedff179c6c203c90e19",
+      "bytes": 6692,
+      "gitBlobOid": "8c24fee07f3854a725aba195b9a1b35844780f0918d1bcd7b217f4fb4950b8a8"
+    },
+    {
+      "path": "packages/orchestrator/src/index.ts",
+      "sha256": "3f0311a62f82bb49c5a51dff0cd20b09e46e14c60ddabe3a89c9ed0c3dd03efe",
+      "bytes": 729,
+      "gitBlobOid": "5690fe11230350cc47a16cca905465b8ad44d5d6ec344bc446ce360df4d31ae5"
+    },
+    {
+      "path": "packages/orchestrator/src/store/runtime-store.ts",
+      "sha256": "1f6f741b27d6cc0e12d3a37f37309dd81741680e59090e34f37119a564d6688e",
+      "bytes": 21465,
+      "gitBlobOid": "d24e3d3bc506057da53b7943d959217669cd0430eb255094a603626c5f689e8a"
+    },
+    {
+      "path": "packages/orchestrator/src/tasks/task-service.ts",
+      "sha256": "f40bc8c86e3ff91d85c500836193bcaa42fe6cd1dd0e0bc095ebbc9d18332242",
+      "bytes": 32662,
+      "gitBlobOid": "79dfbbe11e3ea1272b199b471b01fe9ea8b04a10c21282a0673d4fb8805b4361"
+    },
+    {
+      "path": "packages/orchestrator/src/workspace/delivery-git.ts",
+      "sha256": "f82f6e45b56e1784172c4da41e35c7bc4cc9a572018a63c55f33fae8ce4ee2ba",
+      "bytes": 4236,
+      "gitBlobOid": "c72b5e1d2de89ee8e9968907d217e28362bd6e3d7add1512cab086b38b01b5c2"
+    },
+    {
+      "path": "packages/orchestrator/src/workspace/delivery-types.ts",
+      "sha256": "f123403663f05eedc3f274abd70d00fc6a32cff99345010b54855b95fd0e2c35",
+      "bytes": 2492,
+      "gitBlobOid": "858b265b37d8eadfb9d7b5a2e1b3f4a69777536415c5defb3e9cf67ebc8448bb"
+    },
+    {
+      "path": "packages/orchestrator/src/workspace/delivery.ts",
+      "sha256": "0455b61671d5a4d4ba5d624f6fb48575e3e951472ddc480b59398816ca48fb0e",
+      "bytes": 35203,
+      "gitBlobOid": "9a8de272c4f98da1b3d47f6a8cd2c712fb57aa313ae102b96bbd8845b71d1c89"
+    },
+    {
+      "path": "packages/orchestrator/src/workspace/dispatch.ts",
+      "sha256": "7eb770a2b0de93edb75c6642350d57f2607d30317f1803bdd0bcfa34cc3679f2",
+      "bytes": 10919,
+      "gitBlobOid": "63832ccf3ff7e6431913e9685929a6036bd678bad6eb388f160a908a790ab828"
+    },
+    {
+      "path": "packages/orchestrator/src/workspace/service.ts",
+      "sha256": "9fb50d2f649a32591ee3fa3a45bdd6f1065e4700470ae69bb05b6b6139259cb2",
+      "bytes": 36845,
+      "gitBlobOid": "35b354b3e4c8a4343d29f352ab41ae9054eb4d73dd0dd48df276f3b08ff03465"
+    },
+    {
+      "path": "packages/orchestrator/src/workspace/types.ts",
+      "sha256": "8d3928680f0bb4a39bcfa0fb01018e24bfdd5dc2cdbbe45689c2a0586e8ad406",
+      "bytes": 2614,
+      "gitBlobOid": "aa436aeeb756d0d0604c3fdae7232d423f9ef832f3eacb4a9396c930aa4458d4"
+    },
+    {
+      "path": "packages/orchestrator/tests/delivery-crash-peer.ts",
+      "sha256": "37ef74c1c83f7d87c4b71e9a0f02262823fa55fe3234145eb0fca8e0e3c842e3",
+      "bytes": 454,
+      "gitBlobOid": "27a2a0a2ff10a29fddd914799ae43e93921bf718c961b0061ffc5ee4e6b406e2"
+    },
+    {
+      "path": "packages/orchestrator/tests/delivery-diff.test.ts",
+      "sha256": "176b20ca35fc23ed88140b36cbd1ad8056311208b96b258aef860048c3ad2a6c",
+      "bytes": 900,
+      "gitBlobOid": "b01167cfaa3c469d8f374ee3350432c2246f97d54f7f7d0a203ccf80e2141b62"
+    },
+    {
+      "path": "packages/orchestrator/tests/delivery-fixture.ts",
+      "sha256": "562e5d299022737fcd31fe386a69407b50b9330f54ee7401efd2cace0b67cfac",
+      "bytes": 5564,
+      "gitBlobOid": "1bab5e2ba055e726d4f99f38ac8f1de8212813771af037a2488986066388e961",
+      "testedSha256": "a6dc5a8731665443c947a45b105858b8b45ecfc25b48f0ff853beaae3712246d",
+      "postValidationChange": "Removed one trailing blank line; no executable change."
+    },
+    {
+      "path": "packages/orchestrator/tests/delivery-interruption.test.ts",
+      "sha256": "10679a5202fd1bf3d908b77c226c7f3f7a7118799acb887b8a1a063c9ee4d8a5",
+      "bytes": 2780,
+      "gitBlobOid": "a0ad192d0cb355c0b88391861006e5fd9c10187657cbbe07c60ef337470ff9f8"
+    },
+    {
+      "path": "packages/orchestrator/tests/delivery-object-tamper.test.ts",
+      "sha256": "e2c774175ae795ac817d53f6870ae96bdc76d5e85391ed241ec91cc3b441b057",
+      "bytes": 2985,
+      "gitBlobOid": "2b5dad9e31b4ecafc3b1464479099ff6fb3f943fdaaa53211175645cbd460f01"
+    },
+    {
+      "path": "packages/orchestrator/tests/delivery-safety.test.ts",
+      "sha256": "7fab2b1f2e6a1182883c4979dadca349ab2e910015efd5eb2956ea387e58c42f",
+      "bytes": 5575,
+      "gitBlobOid": "4c11d63d30a0d108db8683c668fdb80f8ee13bb8a670ec0ea6e7bebc9aabe177"
+    },
+    {
+      "path": "packages/orchestrator/tests/delivery-staged.test.ts",
+      "sha256": "c416664ad1f334e2d2edb6c2d845dc982e6b43e00d6796f84e6c75846f32cd14",
+      "bytes": 2641,
+      "gitBlobOid": "8322158b823899700ab223643d190e8f641e2a4a5f1cc0282395ecb151a913df"
+    },
+    {
+      "path": "packages/orchestrator/tests/delivery-start-failure.test.ts",
+      "sha256": "136ae0d274498f7f4560ffdf1107507aa1e75de3c20d3441bcdf3a1f55b04a6e",
+      "bytes": 1723,
+      "gitBlobOid": "946e7d0ccd0612c77088d7874cd4bdde6de42c4e06ea8c586516d979ff59fccc"
+    },
+    {
+      "path": "packages/orchestrator/tests/delivery.test.ts",
+      "sha256": "e2a19de7b26e1b2128889af7f56dae93f86a2b93d64c5b97dd21c4ae091a64f5",
+      "bytes": 12196,
+      "gitBlobOid": "62b636da61d1cb4a3259acee98cac90bb525fd4987011967ac7c95d84deaed20"
+    },
+    {
+      "path": "packages/workbench-ui/src/client.ts",
+      "sha256": "a6677786a6edc272b3700fd2f98ce9edda126c843593f94af914b38f75b53991",
+      "bytes": 2668,
+      "gitBlobOid": "d66790f15b658cf59b98d07ba1f25ca004fe9991d2bd1a7a35ca28910fb54ff6"
+    },
+    {
+      "path": "packages/workbench-ui/src/workbench.tsx",
+      "sha256": "7358d6c2aa02bcbe2a49508aadc41df072ce0f95a8d606314f75174f1fb6e606",
+      "bytes": 33614,
+      "gitBlobOid": "868b9d696898944a39b736050addf3f0fa41aff253a012f4e1c00f96230cb634"
+    }
+  ]
+}

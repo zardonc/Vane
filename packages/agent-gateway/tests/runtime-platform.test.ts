@@ -31,7 +31,7 @@ test.skipIf(!supported)('owned stdio retries a conflicting native stop without d
     expect(JSON.parse(await readFile(join(root,'owner.json'),'utf8'))).toMatchObject({ writerStopped: true });
   } finally { await transport.close(); reader.releaseLock(); }
 });
-async function fixture(){const parent=resolve('target/issue-27/ts-fixtures');await mkdir(parent,{recursive:true});return mkdtemp(join(parent,'runtime-'));}
+async function fixture(){const parent=resolve('target/issue-27/ts-fixtures');await mkdir(parent,{recursive:true});const run=await mkdtemp(join(parent,'runtime-'));const dir=join(run,'workspace');await mkdir(dir);return dir;}
 async function barrier(path:string){const end=Date.now()+5000;while(true){try{await access(path);return;}catch{if(Date.now()>=end)throw new Error('fixture_barrier_timeout');await new Promise(resolve=>setTimeout(resolve,10));}}}
 const providerScript=`
 const fs=require('node:fs'),net=require('node:net'),readline=require('node:readline');
@@ -85,6 +85,7 @@ test.skipIf(!supported)('public native port records ownership before release and
     await expect(access(join(root,'ran'))).rejects.toThrow();
     await owned.release();await barrier(join(root,'ran'));
     expect(await owned.stop({graceMs:0,deadlineMs:2000})).toMatchObject({writerStopped:true,takeoverAllowed:false,codeWriteAuthorized:false});
+    expect(await owned.stop({graceMs:0,deadlineMs:2000})).toMatchObject({writerStopped:true,takeoverAllowed:false,codeWriteAuthorized:false});
   }finally{await owned.close();}
 });
 
@@ -101,7 +102,12 @@ test.skipIf(!supported)('actual public Codex provider and descendant belong to t
     const controller=new OwnedExecutionController(f.driver,f.turn,f.runtime,()=>{});
     expect(await controller.stop(identity,{graceMs:1000,deadlineMs:2000})).toMatchObject({writerStopped:true});
     for(const port of [provider.port,descendant.port])await expect(fetch(`http://127.0.0.1:${port}`)).rejects.toThrow();
-    expect((await f.runtime.inspect()).exitCode).not.toBeNull();
+    expect(await readFile(join(f.root,'graceful-finished'),'utf8')).toBe('yes');
+    // Owned stdio launches a supervisor as the native root. On macOS that
+    // supervisor takes SIGTERM while the provider finishes its RPC interrupt.
+    const exit=await f.runtime.inspect();
+    if(process.platform==='darwin')expect(exit).toMatchObject({exitCode:null,exitSignal:15});
+    else expect(exit.exitCode).not.toBeNull();
   }finally{await f.driver.closeSession(f.session);}
 });
 
